@@ -1,0 +1,129 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+process.env.OOBEE_DISABLE_TELEMETRY = '1';
+
+const { buildResumeRequest } = await import('../dist/resume/request.js');
+const { initializeScanState } = await import('../dist/resume/scanState.js');
+const { ScannerTypes } = await import('../dist/constants/constants.js');
+
+const startArgs = {
+  scanner: ScannerTypes.WEBSITE,
+  url: 'https://example.com',
+  'scan-id': 'scan-001',
+  'checkpoint-dir': './checkpoints/scan-001',
+};
+
+async function fixture(t) {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-scan-state-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const request = buildResumeRequest(startArgs, directory);
+  const answers = {
+    scanner: ScannerTypes.WEBSITE,
+    url: startArgs.url,
+    maxpages: undefined,
+    strategy: 'same-domain',
+    additional: 'none',
+    ruleset: ['disable-oobee'],
+    specifiedMaxConcurrency: 1,
+    header: 'X-Test fixture',
+    nameEmail: 'GovTech Accessibility:accessibility@tech.gov.sg',
+    clonedBrowserDataDir: '/old/profile',
+    playwrightDeviceDetailsObject: { viewport: { width: 800, height: 600 } },
+    finalUrl: 'https://stale.example.com',
+  };
+  const data = {
+    type: ScannerTypes.WEBSITE,
+    entryUrl: 'https://example.com/',
+    randomToken: 'initial-run-001',
+    browser: 'chromium',
+    deviceChosen: 'Desktop',
+    maxRequestsPerCrawl: 100,
+  };
+  return { directory, request, answers, data };
+}
+
+test('ordinary scan arguments do not opt into checkpoint setup', () => {
+  assert.equal(buildResumeRequest({ scanner: ScannerTypes.WEBSITE, url: startArgs.url }), undefined);
+});
+
+test('local website starts work without a preview flag and retain default limits', () => {
+  const request = buildResumeRequest(startArgs, os.tmpdir());
+  assert.equal(request.mode, 'start');
+  assert.equal(request.scan.maxPages, 100);
+  assert.equal(request.scan.checkpointEveryOutcomes, 20);
+  assert.equal(request.checkpoint.directory, path.resolve(os.tmpdir(), startArgs['checkpoint-dir']));
+});
+
+test('unsupported execution remains blocked while previews are accepted', () => {
+  for (const args of [
+    { ...startArgs, scanner: 'resume', url: undefined },
+    { ...startArgs, 'checkpoint-dir': undefined, 'checkpoint-s3': 's3://bucket/scan-001' },
+    { ...startArgs, scanner: ScannerTypes.SITEMAP },
+  ]) {
+    assert.throws(() => buildResumeRequest(args), /not implemented|website scans only/);
+    assert.ok(buildResumeRequest({ ...args, 'resume-preview': true }));
+  }
+});
+
+test('scan ID and exactly one checkpoint location remain required', () => {
+  assert.throws(() => buildResumeRequest({ ...startArgs, 'scan-id': undefined }), /scan-id/);
+  assert.throws(() => buildResumeRequest({ ...startArgs, 'checkpoint-dir': undefined }), /exactly one/);
+  assert.throws(() => buildResumeRequest({ ...startArgs, 'checkpoint-s3': 's3://bucket/scan-001' }), /exactly one/);
+});
+
+test('saved configuration survives reopening and uses effective scan settings', async t => {
+  const { request, answers, data } = await fixture(t);
+  const originalAnswers = structuredClone(answers);
+  const state = await initializeScanState(request, answers, data, 'poc-test');
+  const saved = JSON.parse(await fs.readFile(state.configurationPath, 'utf8'));
+  assert.equal(saved.schemaVersion, 1);
+  assert.equal(saved.scanId, 'scan-001');
+  assert.equal(saved.oobeeVersion, 'poc-test');
+  assert.ok(Number.isFinite(Date.parse(saved.createdAt)));
+  assert.equal(saved.scanOptions.scanner, ScannerTypes.WEBSITE);
+  assert.equal(saved.scanOptions.maxpages, 100);
+  assert.equal(saved.scanOptions.browserToRun, 'chromium');
+  assert.equal(saved.scanOptions.deviceChosen, 'Desktop');
+  assert.equal(saved.scanOptions.header, answers.header);
+  assert.deepEqual(saved.scanOptions.ruleset, answers.ruleset);
+  assert.equal(saved.checkpointEveryOutcomes, 20);
+  assert.equal(saved.entryUrl, data.entryUrl);
+  assert.equal(saved.initialRunToken, data.randomToken);
+  assert.deepEqual(saved.checkpoint, request.checkpoint);
+  for (const key of ['nameEmail', 'clonedBrowserDataDir', 'playwrightDeviceDetailsObject', 'finalUrl']) {
+    assert.equal(key in saved.scanOptions, false);
+  }
+  assert.deepEqual(answers, originalAnswers);
+  assert.deepEqual((await fs.readdir(request.checkpoint.directory)).sort(), ['scan-config.json', 'working']);
+  assert.deepEqual(await fs.readdir(state.workingDirectory), []);
+});
+
+test('another start cannot overwrite existing configuration or working files', async t => {
+  const { request, answers, data } = await fixture(t);
+  const first = await initializeScanState(request, answers, data, 'poc-test');
+  const before = await fs.readFile(first.configurationPath, 'utf8');
+  const findingsPath = path.join(first.workingDirectory, 'retained.json');
+  await fs.writeFile(findingsPath, 'retained findings');
+  await assert.rejects(
+    initializeScanState({ ...request, scanId: 'different-scan' }, answers, data, 'poc-test'),
+    /Scan directory already exists/,
+  );
+  assert.equal(await fs.readFile(first.configurationPath, 'utf8'), before);
+  assert.equal(await fs.readFile(findingsPath, 'utf8'), 'retained findings');
+});
+
+test('concurrent starts reserve the directory for exactly one caller', async t => {
+  const { request, answers, data } = await fixture(t);
+  const results = await Promise.allSettled([
+    initializeScanState(request, answers, data, 'poc-test'),
+    initializeScanState(request, answers, data, 'poc-test'),
+  ]);
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+  assert.match(results.find(result => result.status === 'rejected').reason.message, /already exists/);
+  const saved = JSON.parse(await fs.readFile(path.join(request.checkpoint.directory, 'scan-config.json'), 'utf8'));
+  assert.equal(saved.scanId, request.scanId);
+});
