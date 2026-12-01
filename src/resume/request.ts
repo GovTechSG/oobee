@@ -15,11 +15,11 @@ type CheckpointLocation =
   | { kind: 'local'; directory: string }
   | { kind: 's3'; bucket: string; prefix: string };
 
-export type ResumePreviewRequest = {
-  mode: 'start' | 'resume';
+export type NewScanRequest = {
+  mode: 'start';
   scanId: string;
   checkpoint: CheckpointLocation;
-  scan?: {
+  scan: {
     scanner: ScannerTypes;
     entryUrl: string;
     maxPages: number;
@@ -33,11 +33,19 @@ export type ResumePreviewRequest = {
   };
 };
 
-/** Build a preview from the existing CLI parser; no separate parser or runtime. */
-export function buildResumePreview(
+export type ResumeRequest =
+  | NewScanRequest
+  | {
+      mode: 'resume';
+      scanId: string;
+      checkpoint: CheckpointLocation;
+    };
+
+/** Validate values from the existing CLI parser for previews and opted-in scans. */
+export function buildResumeRequest(
   args: ResumeCliArgs,
   cwd = process.cwd(),
-): ResumePreviewRequest | undefined {
+): ResumeRequest | undefined {
   const hasResumeOptions =
     args.scanner === 'resume' ||
     [
@@ -47,14 +55,7 @@ export function buildResumePreview(
       args['checkpoint-every-outcomes'],
     ].some(value => value !== undefined);
 
-  if (!args['resume-preview']) {
-    if (hasResumeOptions) {
-      throw new Error(
-        'Resume execution is not implemented yet. Add --resume-preview to inspect the request.',
-      );
-    }
-    return undefined;
-  }
+  if (!hasResumeOptions && !args['resume-preview']) return undefined;
 
   if (!args['scan-id'] || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(args['scan-id'])) {
     throw new Error(
@@ -72,7 +73,7 @@ export function buildResumePreview(
     if (!local.trim()) throw new Error('--checkpoint-dir must not be empty.');
     checkpoint = { kind: 'local', directory: path.resolve(cwd, local) };
   } else {
-    const match = /^s3:\/\/([a-z0-9][a-z0-9.-]*)\/([^?#\s\\]+)$/.exec(remote);
+    const match = /^s3:\/\/([a-z0-9][a-z0-9.-]*)\/([^?#\s\\]+)$/.exec(remote ?? '');
     if (!match || match[2].split('/').some(part => part === '.' || part === '..')) {
       throw new Error(
         '--checkpoint-s3 must be an s3://bucket/prefix URI without query, fragment or dot path segments.',
@@ -84,6 +85,11 @@ export function buildResumePreview(
   }
 
   if (args.scanner === 'resume') {
+    if (!args['resume-preview']) {
+      throw new Error(
+        'Resume execution is not implemented yet. Add --resume-preview to inspect the request.',
+      );
+    }
     if (
       args.url !== undefined ||
       args.maxpages !== undefined ||
@@ -101,6 +107,18 @@ export function buildResumePreview(
   }
   if (args.scanner === ScannerTypes.CUSTOM) {
     throw new Error('Custom flow resume is outside this POC.');
+  }
+  if (!args['resume-preview']) {
+    if (checkpoint.kind === 's3') {
+      throw new Error(
+        'S3 checkpoints are not implemented yet. Add --resume-preview to inspect the request.',
+      );
+    }
+    if (args.scanner !== ScannerTypes.WEBSITE) {
+      throw new Error(
+        'Checkpoint setup currently supports website scans only. Add --resume-preview to inspect other scan types.',
+      );
+    }
   }
   const interval = args['checkpoint-every-outcomes'] ?? 20;
   if (!Number.isSafeInteger(interval) || interval < 1) {

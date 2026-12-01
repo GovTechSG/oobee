@@ -29,11 +29,14 @@ import { cliOptions, messageOptions } from './constants/cliFunctions.js';
 import combineRun from './combine.js';
 import { Answers } from './index.js';
 import { consoleLogger } from './logs.js';
-import { buildResumePreview, type ResumeCliArgs, type ResumePreviewRequest } from './resume/preview.js';
+import { buildResumeRequest, type ResumeCliArgs, type ResumeRequest } from './resume/request.js';
+import { initializeScanState } from './resume/scanState.js';
+
+type ParsedCliOptions = Answers & Pick<ResumeCliArgs, 'resume-preview'>;
 
 const appVersion = getVersion();
 const yargs = _yargs(hideBin(process.argv));
-let resumePreview: ResumePreviewRequest | undefined;
+let resumeRequest: ResumeRequest | undefined;
 
 const options = yargs
   .version(false)
@@ -49,8 +52,8 @@ Resume preview: npm run cli -- -c 6 --resume-preview -k "GovTech Accessibility:a
     u: { ...cliOptions.u, demandOption: false },
   })
   .check(argvs => {
-    resumePreview = buildResumePreview(argvs as unknown as ResumeCliArgs);
-    const cliOptionsAllowedToBeOmittedForResume = new Set(resumePreview?.mode === 'resume' ? ['u'] : []);
+    resumeRequest = buildResumeRequest(argvs as unknown as ResumeCliArgs);
+    const cliOptionsAllowedToBeOmittedForResume = new Set(resumeRequest?.mode === 'resume' ? ['u'] : []);
     const missingRequiredCliOptions = Object.entries(cliOptions)
       .filter(([optionName, optionDefinition]) =>
         optionDefinition.demandOption &&
@@ -163,7 +166,7 @@ Resume preview: npm run cli -- -c 6 --resume-preview -k "GovTech Accessibility:a
     }
   })
   .coerce('i', option => {
-    const { choices } = cliOptions.i;
+    const { choices = [] } = cliOptions.i;
     if (!choices.includes(option)) {
       printMessage(
         [`Invalid value for fileTypes. Please provide valid keywords: ${choices.join(', ')}.`],
@@ -176,13 +179,13 @@ Resume preview: npm run cli -- -c 6 --resume-preview -k "GovTech Accessibility:a
   .coerce('j', option => {
     const { isValid, errorMessage } = validateCustomFlowLabel(option);
     if (!isValid) {
-      printMessage([errorMessage], messageOptions);
+      printMessage([errorMessage ?? 'Invalid custom flow label.'], messageOptions);
       cleanUpAndExit(1);
     }
     return option;
   })
   .coerce('a', option => {
-    const { choices } = cliOptions.a;
+    const { choices = [] } = cliOptions.a;
     if (!choices.includes(option)) {
       printMessage(
         [`Invalid value for additional. Please provide valid keywords: ${choices.join(', ')}.`],
@@ -213,7 +216,7 @@ Resume preview: npm run cli -- -c 6 --resume-preview -k "GovTech Accessibility:a
     return true;
   })
   .check(argvs => {
-    if (resumePreview?.mode === 'resume') return true;
+    if (resumeRequest?.mode === 'resume') return true;
     const scanner = String(argvs.scanner ?? '');
 
     if (argvs.strategy && scanner !== ScannerTypes.WEBSITE && scanner !== ScannerTypes.CUSTOM && scanner !== ScannerTypes.INTELLIGENT && scanner !== ScannerTypes.SITEMAP && scanner !== ScannerTypes.LOCALFILE) {
@@ -236,7 +239,7 @@ Resume preview: npm run cli -- -c 6 --resume-preview -k "GovTech Accessibility:a
     return duration;
   })
   .check(argvs => {
-    if (resumePreview?.mode === 'resume') return true;
+    if (resumeRequest?.mode === 'resume') return true;
     if (argvs.scanner !== ScannerTypes.WEBSITE && argvs.scanner !== ScannerTypes.CUSTOM && argvs.scanner !== ScannerTypes.INTELLIGENT && argvs.scanner !== ScannerTypes.SITEMAP && argvs.scanner !== ScannerTypes.LOCALFILE && argvs.strategy) {
       throw new Error('-s or --strategy is only available in website, custom flow, intelligent, sitemap, and local file scans.');
     }
@@ -246,13 +249,13 @@ Resume preview: npm run cli -- -c 6 --resume-preview -k "GovTech Accessibility:a
     return true;
   })
   .conflicts('d', 'w')
-  .parse() as unknown as Answers;
+  .parse() as unknown as ParsedCliOptions;
 
 if (options.websiteTag) {
   process.env.OOBEE_TAGGED_WEBSITE = options.websiteTag;
 }
 
-const scanInit = async (argvs: Answers): Promise<string> => {
+const scanInit = async (argvs: Answers): Promise<string | undefined> => {
   const updatedArgvs = { ...argvs };
 
   // Cannot use data.browser and data.isHeadless as the connectivity check comes first before prepareData
@@ -263,8 +266,10 @@ const scanInit = async (argvs: Answers): Promise<string> => {
   try {
     data = await prepareData(updatedArgvs);
   } catch (e) {
-    consoleLogger.error(`Error preparing data: ${e.message}\n${e.stack}`);
-    cleanUpAndExit(1);
+    const errorDetails = e instanceof Error ? `${e.message}\n${e.stack ?? ''}` : String(e);
+    consoleLogger.error(`Error preparing data: ${errorDetails}`);
+    await cleanUpAndExit(1);
+    return;
   }
 
   // Executes cleanUp script if error encountered
@@ -274,7 +279,7 @@ const scanInit = async (argvs: Answers): Promise<string> => {
     data.type,
     data.entryUrl,
     data.browser,
-    data.userDataDirectory,
+    data.userDataDirectory ?? '',
     data.playwrightDeviceDetailsObject,
     data.extraHTTPHeaders,
     data.fileTypes,
@@ -329,6 +334,29 @@ const scanInit = async (argvs: Answers): Promise<string> => {
 
   const screenToScan = getScreenToScan(data.deviceChosen, data.customDevice, data.viewportWidth);
 
+  if (resumeRequest?.mode === 'start') {
+    try {
+      const { configuration, configurationPath, workingDirectory } = await initializeScanState(
+        resumeRequest, argvs, data, appVersion,
+      );
+      console.log(JSON.stringify({
+        event: 'resume.scan.initialized',
+        scanId: configuration.scanId,
+        scanner: configuration.scanOptions.scanner,
+        maxPages: configuration.scanOptions.maxpages,
+        checkpoint: configuration.checkpoint,
+        configurationPath,
+        workingDirectory,
+      }, null, 2));
+      console.log('[resume-poc] Configuration saved. Page tracking and checkpoint publication are not implemented yet.');
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      consoleLogger.error(`Error initializing scan state: ${errorMessage}`);
+      await cleanUpAndExit(1, data.randomToken);
+      return;
+    }
+  }
+
   printMessage([`Oobee version: ${appVersion}`, 'Starting scan...'], messageOptions);
   consoleLogger.info(`Oobee version: ${appVersion}`);
 
@@ -366,12 +394,13 @@ const optionsAnswer: Answers = {
   ruleset: options.ruleset,
   generateJsonFiles: options.generateJsonFiles,
   scanDuration: options.scanDuration,
+  websiteTag: options.websiteTag,
 };
 
-if (resumePreview) {
+if (options['resume-preview']) {
   console.log('[resume-poc] Hello world — CLI preview only.');
   console.log('[resume-poc] Checkpoint reads/writes and resume execution are not implemented in this milestone.');
-  console.log(JSON.stringify({ event: 'resume.preview', milestone: 1, request: resumePreview }, null, 2));
+  console.log(JSON.stringify({ event: 'resume.preview', milestone: 1, request: resumeRequest }, null, 2));
 } else {
   await scanInit(optionsAnswer);
   cleanUpAndExit(0);

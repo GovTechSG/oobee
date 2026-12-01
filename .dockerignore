@@ -17,6 +17,7 @@ npm-debug.log
 screenshots/
 logs/
 results
+checkpoints
 dist
 gsb-test
 ImageMagick-*/

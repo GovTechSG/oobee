@@ -454,6 +454,30 @@ Examples:
 
 ```
 
+### Resume POC: save scan configuration
+
+For a new website scan, supply a stable scan ID and a fresh local checkpoint directory:
+
+```shell
+npm run cli -- -c 2 -u https://example.com -p 5 \
+  -k "GovTech Accessibility:accessibility@tech.gov.sg" \
+  --scan-id scan-001 \
+  --checkpoint-dir ./checkpoints/scan-001 \
+  --checkpoint-every-outcomes 2
+```
+
+After URL validation succeeds, Oobee creates:
+
+```text
+checkpoints/scan-001/
+  scan-config.json
+  working/
+```
+
+`scan-config.json` records the scan ID, creation time, original scanner and CLI settings, effective browser and page limit, resolved entry URL, initial run token and checkpoint location/interval. `working/` is reserved for the progress and findings stores added in later milestones. The existing scan and report generation then continue normally; reports still use their existing results directory.
+
+At this milestone, these files only retain configuration. SQLite page tracking, checkpoints every X outcomes and resume execution are not implemented yet. Reusing an existing checkpoint directory for a new scan is refused. `--resume-preview` remains read-only; S3 and other scanner types currently support previews only when opting into this POC.
+
 ### Basic Auth
 
 For sites behind HTTP Basic Authentication, you can provide credentials in two ways:
