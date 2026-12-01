@@ -99,6 +99,7 @@ RUN npm install --omit=dev
 
 # Copy source and compile TypeScript
 COPY --chown=purple:purple . .
+RUN npm run verify:sqlite
 RUN npm run build || true # true exits with code 0 - workaround for TS errors
 
 # Distrust the 8 compromised eMudhra intermediate CA certificates in Chrome's

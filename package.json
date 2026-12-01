@@ -3,6 +3,9 @@
   "main": "dist/npmIndex.js",
   "version": "0.11.27",
   "type": "module",
+  "engines": {
+    "node": ">=24.22.1"
+  },
   "author": "Government Technology Agency <info@tech.gov.sg>",
   "bin": {
     "oobee": "./dist/cli.js"
@@ -108,6 +111,7 @@
     "copyfiles": "node --use-system-ca ./scripts/copyFiles.js src/static/ejs dist/static && node --use-system-ca ./scripts/copyFiles.js src/constants/errorMeta.json dist/constants && node --use-system-ca ./scripts/copyFiles.js exclusions.txt dist",
     "start": "node --use-system-ca --max-old-space-size=10000 dist/index.js",
     "cli": "node --use-system-ca --max-old-space-size=10000 dist/cli.js",
+    "verify:sqlite": "node scripts/verify-sqlite.mjs",
     "test": "npm run test:unit",
     "test:unit": "node --use-system-ca --test tests/core.test.mjs tests/unit.test.mjs tests/socks.test.mjs tests/ssrfRedirect.test.mjs tests/customFlowUrlGuard.test.mjs tests/safeBrowsingZip.test.mjs tests/pdfEgressGuard.test.mjs tests/readabilityBound.test.mjs tests/pdfLocationBound.test.mjs tests/clientScannerSri.test.mjs tests/dohCacheBound.test.mjs tests/pageCaptureBound.test.mjs tests/familyDnsEnv.test.mjs tests/proxiedServerAddr.test.mjs tests/asgard20261009.test.mjs tests/hostKindCache.test.mjs",
     "test:e2e": "node --use-system-ca --test tests/e2e.test.mjs",

@@ -63,7 +63,7 @@ jobs:
           ref: refs/tags/${{ inputs.release_tag }}
       - uses: actions/setup-node@v5
         with:
-          node-version: '22.x'
+          node-version: '24.x'
           registry-url: 'https://registry.npmjs.org'
 
       - name: Upgrade npm (trusted publishing needs >= 11.5.1)
@@ -115,7 +115,7 @@ jobs:
 
       - uses: actions/setup-node@v5
         with:
-          node-version: '22.x'
+          node-version: '24.x'
           registry-url: 'https://registry.npmjs.org'
 
       - run: npm install -g npm@latest
