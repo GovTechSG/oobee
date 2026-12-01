@@ -56,19 +56,29 @@ const worker = `
   const crawl = config.domain ? crawlDomain : config.sitemapDefaults || config.remote ? crawlSitemap : crawlLocalFile;
   constants.exportDirectory = path.join(config.dir, 'results');
   process.env.CRAWLEE_STORAGE_DIR = constants.exportDirectory;
+  let scanProgress;
+  if (config.trackProgress) {
+    const { ScanProgressTracker } = await load('resume/progress.js');
+    scanProgress = await ScanProgressTracker.open('discovery-test', path.join(config.dir, 'working'));
+  }
   const { urlsCrawled } = await crawl({
     ...(config.domain ? { url: config.url, safeMode: true } : config.sitemapDefaults || config.remote
       ? { sitemapUrl: config.sitemap, crawledFromLocalFile: !config.remote }
       : { url: config.sitemap }),
     randomToken: 'redirect-test', host: '',
     viewportSettings: { playwrightDeviceDetailsObject: { viewport: { width: 1280, height: 720 } } },
-    maxRequestsPerCrawl: 10, browser: process.env.OOBEE_REDIRECT_TEST_BROWSER || 'chromium',
+    maxRequestsPerCrawl: config.maxPages || 10, browser: process.env.OOBEE_REDIRECT_TEST_BROWSER || 'chromium',
     userDataDirectory: path.join(config.dir, 'profile'), specifiedMaxConcurrency: 1,
     fileTypes: FileTypes.HtmlOnly, blacklistedPatterns: [],
     includeScreenshots: false, extraHTTPHeaders: {},
     ...(config.strategy && { strategy: config.strategy }),
+    ...(scanProgress && { scanProgress }),
   });
-  fs.writeFileSync(path.join(config.dir, 'outcome.json'), JSON.stringify(urlsCrawled));
+  fs.writeFileSync(path.join(config.dir, 'outcome.json'), JSON.stringify({
+    ...urlsCrawled,
+    ...(scanProgress && { progress: scanProgress.getPages() }),
+  }));
+  scanProgress?.close();
   // Crawlee's shared local proxy keeps the worker alive after run() resolves.
   process.exit(0);
 `;
@@ -232,6 +242,40 @@ for (const strategy of [undefined, 'same-hostname']) {
     } else {
       assert.ok(result.scanned.some(p => p.url === proxy && p.actualUrl === destination), JSON.stringify(result));
       assert.deepEqual(result.notScannedRedirects, []);
+    }
+  });
+}
+
+for (const strategy of ['same-domain', 'same-hostname']) {
+  test(`website progress: ${strategy} records accepted URLs after scope filtering`, async () => {
+    // Discover all links from the seed, then stop after one more successful page.
+    const internalUrls = Array.from({ length: strategy === 'same-domain' ? 1001 : 2 },
+      (_, index) => `https://proxy.example.test/pending-${index}`);
+    const externalUrl = 'https://unrelated.test/external';
+    const excludedUrl = 'mailto:ignored@example.test';
+    const links = [...internalUrls, internalUrls[0], proxy, destination, externalUrl, excludedUrl];
+    const result = await crawl({
+      url: proxy, domain: true, trackProgress: true, maxPages: 2, strategy,
+      routes: {
+        [proxy]: {
+          contentType: 'text/html',
+          body: '<!doctype html><html lang="en"><title>Discovery fixture</title><main><h1>Discovery</h1><div hidden>' +
+            links.map(url => `<a href="${url}">Discovered link</a>`).join('') + '</div></main></html>',
+        },
+        [internalUrls[0]]: page('Second scanned page'),
+      },
+    });
+    assert.deepEqual(result.scanned.map(page => page.url).sort(), [proxy, internalUrls[0]].sort());
+    const scannedUrls = new Set(result.scanned.map(page => page.url));
+    const expectedUrls = [proxy, ...internalUrls, ...(strategy === 'same-domain' ? [destination] : [])];
+    assert.deepEqual(result.progress.map(page => page.url).sort(), expectedUrls.sort());
+    for (const page of result.progress) {
+      assert.equal(page.status, scannedUrls.has(page.url) ? 'scanned' : 'pending');
+      assert.equal(page.attempts, scannedUrls.has(page.url) ? 1 : 0);
+      if (page.status === 'pending') {
+        assert.equal(page.http_status, null);
+        assert.equal(page.findings_file, null);
+      }
     }
   });
 }

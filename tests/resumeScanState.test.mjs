@@ -67,6 +67,7 @@ test('unsupported execution remains blocked while previews are accepted', () => 
     assert.throws(() => buildResumeRequest(args), /not implemented|website scans only/);
     assert.ok(buildResumeRequest({ ...args, 'resume-preview': true }));
   }
+  assert.throws(() => buildResumeRequest({ ...startArgs, fileTypes: 'all' }), /html-only/);
 });
 
 test('scan ID and exactly one checkpoint location remain required', () => {

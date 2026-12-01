@@ -499,7 +499,7 @@ Any other terminal or OS language, or an unsupported `OOBEE_LANG` value, falls b
 | Windows (PowerShell / cmd) | Regional format 日本語 (日本), or `$env:OOBEE_LANG="ja"` | add `--lang ja` or `$env:OOBEE_LANG="ja"` |
 
 
-### Resume POC: save scan configuration
+### Resume POC: local page tracking
 
 For a new website scan, supply a stable scan ID and a fresh local checkpoint directory:
 
@@ -517,11 +517,29 @@ After URL validation succeeds, Oobee creates:
 checkpoints/scan-001/
   scan-config.json
   working/
+    progress.sqlite
+    findings/
+      <hash>.json
 ```
 
-`scan-config.json` records the scan ID, creation time, original scanner and CLI settings, effective browser and page limit, resolved entry URL, initial run token and checkpoint location/interval. `working/` is reserved for the progress and findings stores added in later milestones. The existing scan and report generation then continue normally; reports still use their existing results directory.
+`scan-config.json` records the scan ID, creation time, original scanner and CLI settings, effective browser and page limit, resolved entry URL, initial run token and checkpoint location/interval. The existing scan and report generation continue normally; reports still use their existing results directory.
 
-At this milestone, these files only retain configuration. SQLite page tracking, checkpoints every X outcomes and resume execution are not implemented yet. Reusing an existing checkpoint directory for a new scan is refused. `--resume-preview` remains read-only; S3 and other scanner types currently support previews only when opting into this POC.
+`working/progress.sqlite` tracks known URLs as `pending`, `in_progress`, `scanned`, `failed` or `excluded`, including navigation attempt counts, actual HTTP status, reason and findings reference. Domain discovery adds URLs as they become known; it does not know every URL at startup. HTTP failures such as 403, 404, 429 and 500 are recorded as failed; HTTP 410 is excluded. Policy exclusions, such as unsupported content, remain separate from HTTP failures.
+
+`working/findings/<hash>.json` retains one page's axe result payload, including passed results, with its scan ID, URL, resolved URL and scan time. Oobee finishes writing the JSON before SQLite marks the page scanned. SQLite references identify the accepted findings; files without a reference are not accepted page results. Failed pages have no successful findings reference.
+
+To inspect progress after a scan (no separate SQLite CLI installation needed):
+
+```shell
+node --input-type=module -e "
+  import { DatabaseSync } from 'node:sqlite';
+  const db = new DatabaseSync('./checkpoints/scan-001/working/progress.sqlite', { readOnly: true });
+  console.table(db.prepare('SELECT url, status, attempts, http_status, findings_file FROM pages').all());
+  db.close();
+"
+```
+
+This milestone supports HTML-only website scans. Crawlee queue restoration, checkpoints every X outcomes and resume execution are not implemented yet; the checkpoint interval is saved for later use. Reusing an existing checkpoint directory for a new scan is refused. `--resume-preview` remains read-only; S3 and other scanner types currently support previews only when opting into this POC.
 
 ### Basic Auth
 
