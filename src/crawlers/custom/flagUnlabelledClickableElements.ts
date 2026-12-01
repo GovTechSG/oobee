@@ -49,7 +49,9 @@ export async function flagUnlabelledClickableElements() {
 
   function getXPath(element: Node): string {
     if (!element) return null;
-    if (element instanceof HTMLElement && element.id) {
+    // Only shortcut via ids xPathToCss can convert; others (e.g. OutSystems
+    // `$b1`, `b1-$b2`) fall through to a positional path.
+    if (element instanceof HTMLElement && element.id && /^[A-Za-z_][-\w]*$/.test(element.id)) {
       return `//*[@id="${element.id}"]`;
     }
     if (element === element.ownerDocument.body) {
