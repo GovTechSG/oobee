@@ -339,6 +339,8 @@ const scanInit = async (argvs: Answers): Promise<string | undefined> => {
       const { configuration, configurationPath, workingDirectory } = await initializeScanState(
         resumeRequest, argvs, data, appVersion,
       );
+      const { ScanProgressTracker } = await import('./resume/progress.js');
+      data.scanProgress = await ScanProgressTracker.open(configuration.scanId, workingDirectory);
       console.log(JSON.stringify({
         event: 'resume.scan.initialized',
         scanId: configuration.scanId,
@@ -347,8 +349,9 @@ const scanInit = async (argvs: Answers): Promise<string | undefined> => {
         checkpoint: configuration.checkpoint,
         configurationPath,
         workingDirectory,
+        progressDatabasePath: path.join(workingDirectory, 'progress.sqlite'),
       }, null, 2));
-      console.log('[resume-poc] Configuration saved. Page tracking and checkpoint publication are not implemented yet.');
+      console.log('[resume-poc] Local page tracking enabled. Checkpoint publication and resume execution are not implemented yet.');
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       consoleLogger.error(`Error initializing scan state: ${errorMessage}`);
@@ -360,7 +363,11 @@ const scanInit = async (argvs: Answers): Promise<string | undefined> => {
   printMessage([`Oobee version: ${appVersion}`, 'Starting scan...'], messageOptions);
   consoleLogger.info(`Oobee version: ${appVersion}`);
 
-  await combineRun(data, screenToScan);
+  try {
+    await combineRun(data, screenToScan);
+  } finally {
+    data.scanProgress?.close();
+  }
 
   return getStoragePath(data.randomToken);
 };

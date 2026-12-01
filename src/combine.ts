@@ -305,6 +305,7 @@ const combineRun = async (details: Data, deviceToScan: string) => {
         scanDuration: effectiveScanDuration,
         safeMode,
         ruleset,
+        scanProgress: envDetails.scanProgress,
       });
       urlsCrawledObj = websiteResult.urlsCrawled;
       durationExceeded = websiteResult.durationExceeded;

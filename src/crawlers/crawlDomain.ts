@@ -56,8 +56,10 @@ import { ViewportSettingsClass } from '../combine.js';
 import { capturePageData } from './pageCapture.js';
 import { registerCrawler, unregisterCrawler, isShutdownRequested } from '../shutdownController.js';
 import { addUrlGuardScript } from './guards/urlGuard.js';
+import type { ScanProgressTracker } from '../resume/progress.js';
 
 const ALLOWED_NAV_PROTOCOLS = new Set(['http:', 'https:']);
+const CLICK_PASS_LABEL_PREFIX = '__clickpass__';
 
 const isBlacklisted = (url: string, blacklistedPatterns: string[]) => {
   if (!blacklistedPatterns) {
@@ -97,6 +99,7 @@ const crawlDomain = async ({
   urlsCrawledFromIntelligent = null,
   ruleset = [],
   requestQueueName,
+  scanProgress,
 }: {
   url: string;
   randomToken: string;
@@ -119,6 +122,7 @@ const crawlDomain = async ({
   urlsCrawledFromIntelligent?: UrlsCrawled;
   ruleset?: RuleFlags[];
   requestQueueName?: string;
+  scanProgress?: ScanProgressTracker;
 }) => {
   const crawlStartTime = Date.now();
   let dataset: crawlee.Dataset;
@@ -162,11 +166,12 @@ const crawlDomain = async ({
     queuedUrlSet.add(url);
 
     try {
-      await requestQueue.addRequest({
+      const queueOperation = await requestQueue.addRequest({
         url,
         skipNavigation,
         label,
       });
+      if (!queueOperation.wasAlreadyPresent) scanProgress?.discover(url);
     } catch (error) {
       queuedUrlSet.delete(url);
       throw error;
@@ -403,11 +408,13 @@ const crawlDomain = async ({
       }
     })();
     try {
-      await enqueueLinks({
+      const { processedRequests } = await enqueueLinks({
         // set selector matches anchor elements with href but not contains # or starting with mailto:
         selector: `a:not(${disallowedSelectorPatterns})`,
         strategy: isIpv6Host ? EnqueueStrategy.All : strategy,
         requestQueue,
+        // Tracking needs the accepted URLs from every batch, after scope filters.
+        waitForAllRequestsToBeAdded: Boolean(scanProgress),
         transformRequestFunction: (req: RequestOptions): RequestOptions | null => {
           if (isIpv6Host && !isFollowStrategy(req.url, url, strategy)) return null;
           try {
@@ -432,6 +439,14 @@ const crawlDomain = async ({
           return req;
         },
       });
+
+      if (scanProgress) {
+        for (const acceptedRequest of processedRequests) {
+          if (acceptedRequest.wasAlreadyPresent) continue;
+          const queuedRequest = await requestQueue.getRequest(acceptedRequest.requestId);
+          if (queuedRequest) scanProgress.discover(queuedRequest.url);
+        }
+      }
 
       // If safeMode flag is enabled, skip enqueueLinksByClickingElements
       if (!safeMode) {
@@ -571,6 +586,11 @@ const crawlDomain = async ({
       requestQueue,
       maxRequestRetries: 3,
       preNavigationHooks: [
+        async ({ request }) => {
+          if (!request.label?.startsWith(CLICK_PASS_LABEL_PREFIX)) {
+            scanProgress?.beginAttempt(request.url);
+          }
+        },
         // asgard-0008: preNavigationHooks copies its headers onto
         // request.headers, which Crawlee applies page-wide. When scoping, give
         // it only Authorization (already origin-gated) and attach the rest
@@ -715,7 +735,16 @@ const crawlDomain = async ({
           }
         },
       ],
-      errorHandler: async ({ request }, error) => {
+      errorHandler: async ({ request, response }, error) => {
+        if (scanProgress?.failure) {
+          request.noRetry = true;
+          isAbortingScanNow = true;
+          crawler.autoscaledPool?.abort();
+          return;
+        }
+        if (!request.label?.startsWith(CLICK_PASS_LABEL_PREFIX)) {
+          scanProgress?.recordFailure(request.url, response?.status() ?? 0, error.message, request.loadedUrl || request.url);
+        }
         const msg = error?.message || '';
         if (msg.includes('ERR_BLOCKED_BY_CLIENT') || msg.includes('ERR_BLOCKED_BY_RESPONSE')) {
           request.noRetry = true;
@@ -733,6 +762,8 @@ const crawlDomain = async ({
         const pageStatusCode = response?.status();
         const pageMessage = response?.statusText() || '';
         const browserContext: BrowserContext = page.context();
+        const errorsBeforeRequest = urlsCrawled.error.length;
+        const exclusionsBeforeRequest = urlsCrawled.userExcluded.length;
         try {
           // Blocked responses are recorded (or retried) below without being
           // scanned — don't spend the full page-stability budget on a WAF page.
@@ -804,7 +835,7 @@ const crawlDomain = async ({
           }
 
           // Second-pass requests: only do click-discovery, skip scanning
-          if (request.label?.startsWith('__clickpass__')) {
+          if (request.label?.startsWith(CLICK_PASS_LABEL_PREFIX)) {
             await enqueueProcess(page, enqueueLinks, browserContext);
             return;
           }
@@ -1085,6 +1116,12 @@ const crawlDomain = async ({
               // Page/context was destroyed during navigation — handled by outer catch
             }
 
+            // Keep slot claiming and scanned-set updates synchronous. Findings
+            // are saved first, then SQLite success is committed inside the slot.
+            const savedFindings = scanProgress
+              ? await scanProgress.saveFindings(request.url, actualUrl, pageStatusCode ?? 0, results)
+              : undefined;
+
             if (isRedirected) {
               const isLoadedUrlInCrawledUrls = scannedResolvedUrlSet.has(normUrl(actualUrl));
 
@@ -1097,6 +1134,7 @@ const crawlDomain = async ({
               }
 
               if (rateController.claimSlot()) {
+                if (savedFindings) scanProgress?.markScanned(savedFindings);
                 guiInfoLog(guiInfoStatusTypes.SCANNED, {
                   statusCode: pageStatusCode,
                   message: pageMessage,
@@ -1128,6 +1166,7 @@ const crawlDomain = async ({
                 await dataset.pushData(results);
               }
             } else if (rateController.claimSlot()) {
+              if (savedFindings) scanProgress?.markScanned(savedFindings);
               guiInfoLog(guiInfoStatusTypes.SCANNED, {
                 statusCode: pageStatusCode,
                 message: pageMessage,
@@ -1157,6 +1196,11 @@ const crawlDomain = async ({
             await getUrlsFromRobotsTxt(request.url, browser, userDataDirectory, extraHTTPHeaders, url);
           await enqueueProcess(page, enqueueLinks, browserContext);
         } catch (e) {
+          if (scanProgress?.failure) {
+            isAbortingScanNow = true;
+            activeCrawler.autoscaledPool?.abort();
+            throw e;
+          }
           // asgard-0013: this recovery path used to leak a browser page on every
           // request that threw a non-`page.evaluate` error — the newPage() below
           // was never paired with a close(). Under a long crawl of adversarial
@@ -1227,6 +1271,22 @@ const crawlDomain = async ({
           if (!isAbortingScanNow && !alreadyScanned) {
             throw e;
           }
+        } finally {
+          if (scanProgress && !scanProgress.failure && !request.label?.startsWith(CLICK_PASS_LABEL_PREFIX)) {
+            const pageError = urlsCrawled.error.slice(errorsBeforeRequest).find(item => item.url === request.url);
+            const excludedPage = urlsCrawled.userExcluded.slice(exclusionsBeforeRequest).find(item => item.url === request.url);
+            if (pageError) {
+              scanProgress.recordFailure(request.url, pageStatusCode ?? 0, pageError.metadata || 'Accessibility scan failed', pageError.actualUrl);
+            } else if (excludedPage) {
+              if ((excludedPage.httpStatusCode ?? 0) >= 400) {
+                scanProgress.recordFailure(request.url, pageStatusCode ?? 0, excludedPage.metadata || pageMessage, excludedPage.actualUrl);
+              } else {
+                scanProgress.recordExclusion(request.url, pageStatusCode ?? 0, excludedPage.metadata || 'Page excluded', excludedPage.actualUrl);
+              }
+            } else if (pageStatusCode && pageStatusCode >= 400) {
+              scanProgress.recordFailure(request.url, pageStatusCode, pageMessage || `HTTP ${pageStatusCode}`);
+            }
+          }
         }
       },
       failedRequestHandler: async ({ request, response, error }) => {
@@ -1237,6 +1297,9 @@ const crawlDomain = async ({
           response?.statusText() || '';
         if (isAbortingScanNow) {
           return;
+        }
+        if (!request.label?.startsWith(CLICK_PASS_LABEL_PREFIX)) {
+          scanProgress?.recordFailure(request.url, pageStatusCode ?? 0, pageMessage, request.loadedUrl || request.url);
         }
 
         // Handle download-triggered navigation errors: Playwright throws
@@ -1323,6 +1386,7 @@ const crawlDomain = async ({
           );
 
         if (isSafeBrowsingBlock) {
+          scanProgress?.recordExclusion(request.url, pageStatusCode ?? 0, 'Blocked by Safe Browsing');
           guiInfoLog(guiInfoStatusTypes.SKIPPED, {
             statusCode: pageStatusCode,
             message: pageMessage,
@@ -1447,7 +1511,7 @@ const crawlDomain = async ({
 
         clickPassVisited.add(pageUrl);
         try {
-          const clickPassLabel = `__clickpass__${pageUrl}`;
+          const clickPassLabel = `${CLICK_PASS_LABEL_PREFIX}${pageUrl}`;
           if (!queuedUrlSet.has(clickPassLabel)) {
             queuedUrlSet.add(clickPassLabel);
             await requestQueue.addRequest({
@@ -1499,6 +1563,8 @@ const crawlDomain = async ({
       // Stop looping if no new pages were discovered in this pass
     } while (urlsCrawled.scanned.length > prevScannedCount);
   }
+
+  if (scanProgress?.failure) throw scanProgress.failure;
 
   if (pdfDownloads.length > 0) {
     // wait for pdf downloads to complete

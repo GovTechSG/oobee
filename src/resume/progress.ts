@@ -1,0 +1,220 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, open, rename, rm } from 'node:fs/promises';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+export type PageProgressStatus = 'pending' | 'in_progress' | 'scanned' | 'failed' | 'excluded';
+
+export type PageProgress = {
+  url: string;
+  status: PageProgressStatus;
+  attempts: number;
+  http_status: number | null;
+  reason: string | null;
+  actual_url: string | null;
+  findings_file: string | null;
+  scanned_at: string | null;
+  updated_at: string;
+};
+
+type SavedFindings = {
+  url: string;
+  actualUrl: string;
+  httpStatus: number;
+  scannedAt: string;
+  findingsFile: string;
+};
+
+/** One local database per scan. Crawlee remains responsible for its work queue. */
+export class ScanProgressTracker {
+  private constructor(
+    private readonly database: DatabaseSync,
+    private readonly scanId: string,
+    readonly workingDirectory: string,
+  ) {}
+
+  failure: Error | undefined;
+
+  static async open(scanId: string, workingDirectory: string): Promise<ScanProgressTracker> {
+    await mkdir(path.join(workingDirectory, 'findings'), { recursive: true, mode: 0o700 });
+    const database = new DatabaseSync(path.join(workingDirectory, 'progress.sqlite'));
+    try {
+      const version = database.prepare('PRAGMA user_version').get()?.user_version;
+      if (version !== 0 && version !== 1) {
+        throw new Error(`Unsupported progress database schema: ${version}`);
+      }
+      database.exec(`
+        PRAGMA journal_mode = DELETE;
+        PRAGMA synchronous = FULL;
+        PRAGMA busy_timeout = 5000;
+        CREATE TABLE IF NOT EXISTS scan_metadata (scan_id TEXT NOT NULL PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS pages (
+          url TEXT PRIMARY KEY,
+          status TEXT NOT NULL CHECK (status IN ('pending', 'in_progress', 'scanned', 'failed', 'excluded')),
+          attempts INTEGER NOT NULL DEFAULT 0,
+          http_status INTEGER,
+          reason TEXT,
+          actual_url TEXT,
+          findings_file TEXT,
+          scanned_at TEXT,
+          updated_at TEXT NOT NULL,
+          CHECK (status != 'scanned' OR findings_file IS NOT NULL)
+        );
+      `);
+      const savedIdentity = database.prepare('SELECT scan_id FROM scan_metadata').get();
+      if (savedIdentity && savedIdentity.scan_id !== scanId) {
+        throw new Error('Progress database belongs to a different scan ID.');
+      }
+      database.prepare('INSERT OR IGNORE INTO scan_metadata (scan_id) VALUES (?)').run(scanId);
+      database.exec('PRAGMA user_version = 1');
+      return new ScanProgressTracker(database, scanId, workingDirectory);
+    } catch (error) {
+      database.close();
+      throw error;
+    }
+  }
+
+  private write<T>(operation: () => T): T {
+    if (this.failure) throw this.failure;
+    try {
+      return operation();
+    } catch (error) {
+      this.failure = error instanceof Error ? error : new Error(String(error));
+      throw this.failure;
+    }
+  }
+
+  discover(url: string): void {
+    this.write(() =>
+      this.database
+        .prepare(
+          `
+      INSERT OR IGNORE INTO pages (url, status, updated_at) VALUES (?, 'pending', ?)
+    `,
+        )
+        .run(url, new Date().toISOString()),
+    );
+  }
+
+  beginAttempt(url: string): void {
+    this.discover(url);
+    this.write(() =>
+      this.database
+        .prepare(
+          `
+      UPDATE pages SET status = 'in_progress', attempts = attempts + 1,
+        http_status = NULL, reason = NULL, updated_at = ?
+      WHERE url = ? AND status != 'scanned'
+    `,
+        )
+        .run(new Date().toISOString(), url),
+    );
+  }
+
+  /** Write findings first; the caller commits success only after claiming a scan slot. */
+  async saveFindings(
+    url: string,
+    actualUrl: string,
+    httpStatus: number,
+    findings: unknown,
+  ): Promise<SavedFindings> {
+    if (this.failure) throw this.failure;
+    const scannedAt = new Date().toISOString();
+    let temporaryPath: string | undefined;
+    try {
+      const payload = `${JSON.stringify({
+        schemaVersion: 1,
+        scanId: this.scanId,
+        url,
+        actualUrl,
+        httpStatus,
+        scannedAt,
+        findings,
+      })}\n`;
+      const digest = createHash('sha256').update(payload).digest('hex');
+      const findingsFile = `findings/${digest}.json`;
+      const destination = path.join(this.workingDirectory, findingsFile);
+      temporaryPath = `${destination}.${randomUUID()}.tmp`;
+      const handle = await open(temporaryPath, 'wx', 0o600);
+      try {
+        await handle.writeFile(payload);
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      await rename(temporaryPath, destination);
+      return { url, actualUrl, httpStatus, scannedAt, findingsFile };
+    } catch (error) {
+      this.failure = error instanceof Error ? error : new Error(String(error));
+      throw this.failure;
+    } finally {
+      if (temporaryPath) await rm(temporaryPath, { force: true }).catch(() => {});
+    }
+  }
+
+  markScanned(saved: SavedFindings): void {
+    this.discover(saved.url);
+    this.write(() =>
+      this.database
+        .prepare(
+          `
+      UPDATE pages SET status = 'scanned', http_status = ?, reason = NULL,
+        actual_url = ?, findings_file = ?, scanned_at = ?, updated_at = ?
+      WHERE url = ? AND status != 'scanned'
+    `,
+        )
+        .run(
+          saved.httpStatus,
+          saved.actualUrl,
+          saved.findingsFile,
+          saved.scannedAt,
+          saved.scannedAt,
+          saved.url,
+        ),
+    );
+  }
+
+  recordFailure(url: string, httpStatus: number, reason: string, actualUrl = url): void {
+    this.recordOutcome(
+      url,
+      httpStatus === 410 ? 'excluded' : 'failed',
+      httpStatus,
+      reason,
+      actualUrl,
+    );
+  }
+
+  recordExclusion(url: string, httpStatus: number, reason: string, actualUrl = url): void {
+    this.recordOutcome(url, 'excluded', httpStatus, reason, actualUrl);
+  }
+
+  private recordOutcome(
+    url: string,
+    status: 'failed' | 'excluded',
+    httpStatus: number,
+    reason: string,
+    actualUrl: string,
+  ): void {
+    this.discover(url);
+    this.write(() =>
+      this.database
+        .prepare(
+          `
+      UPDATE pages SET status = ?, http_status = ?, reason = ?, actual_url = ?, updated_at = ?
+      WHERE url = ? AND status != 'scanned'
+    `,
+        )
+        .run(status, httpStatus, reason, actualUrl, new Date().toISOString(), url),
+    );
+  }
+
+  getPages(): PageProgress[] {
+    return this.database
+      .prepare('SELECT * FROM pages ORDER BY url')
+      .all() as unknown as PageProgress[];
+  }
+
+  close(): void {
+    if (this.database.isOpen) this.database.close();
+  }
+}

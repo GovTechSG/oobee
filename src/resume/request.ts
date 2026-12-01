@@ -119,6 +119,9 @@ export function buildResumeRequest(
         'Checkpoint setup currently supports website scans only. Add --resume-preview to inspect other scan types.',
       );
     }
+    if (args.fileTypes && args.fileTypes !== 'html-only') {
+      throw new Error('Progress tracking currently supports html-only website scans.');
+    }
   }
   const interval = args['checkpoint-every-outcomes'] ?? 20;
   if (!Number.isSafeInteger(interval) || interval < 1) {
