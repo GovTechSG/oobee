@@ -92,7 +92,31 @@
     "file-type": "^21.3.3",
     "adm-zip": ">=0.6.1",
     "nanoid": "^3.3.18",
-    "cross-spawn": "^7.1.2"
+    "cross-spawn": "^7.1.2",
+    "eslint": {
+      "minimatch": {
+        ".": "^3.1.5",
+        "brace-expansion": "^1.1.12"
+      }
+    },
+    "@eslint/eslintrc": {
+      "minimatch": {
+        ".": "^3.1.5",
+        "brace-expansion": "^1.1.12"
+      }
+    },
+    "@eslint/config-array": {
+      "minimatch": {
+        ".": "^3.1.5",
+        "brace-expansion": "^1.1.12"
+      }
+    },
+    "eslint-plugin-import": {
+      "minimatch": {
+        ".": "^3.1.5",
+        "brace-expansion": "^1.1.12"
+      }
+    }
   },
   "optionalDependencies": {
     "@napi-rs/canvas-darwin-arm64": "^0.1.53",
