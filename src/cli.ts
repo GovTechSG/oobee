@@ -31,6 +31,7 @@ import { cliOptions, messageOptions } from './constants/cliFunctions.js';
 import combineRun from './combine.js';
 import { Answers } from './index.js';
 import { consoleLogger } from './logs.js';
+import { buildResumePreview, type ResumeCliArgs, type ResumePreviewRequest } from './resume/preview.js';
 import { getLanguage, setLanguage } from './i18n/index.js';
 import {
   initCliLanguage,
@@ -52,6 +53,8 @@ initCliLanguage(rawArgv);
 // which overflows Japanese lines and splits English words mid-token.
 const _yargs = createRequire(import.meta.url)('yargs') as typeof _yargsType;
 const yargs = _yargs(rawArgv);
+let resumePreview: ResumePreviewRequest | undefined;
+const localizedCliOptions = getLocalizedCliOptions();
 
 const options = yargs
   .version(false)
@@ -59,7 +62,25 @@ const options = yargs
   .detectLocale(false)
   .usage(getCliUsage(appVersion))
   .strictOptions(true)
-  .options(getLocalizedCliOptions())
+  .options({
+    ...localizedCliOptions,
+    // Resume loads the saved URL; the check below requires it for new scans.
+    u: { ...localizedCliOptions.u, demandOption: false },
+  })
+  .check(argvs => {
+    resumePreview = buildResumePreview(argvs as unknown as ResumeCliArgs);
+    const cliOptionsAllowedToBeOmittedForResume = new Set(resumePreview?.mode === 'resume' ? ['u'] : []);
+    const missingRequiredCliOptions = Object.entries(cliOptions)
+      .filter(([optionName, optionDefinition]) =>
+        optionDefinition.demandOption &&
+        !cliOptionsAllowedToBeOmittedForResume.has(optionName) &&
+        argvs[optionName] === undefined)
+      .map(([optionName]) => optionName);
+    if (missingRequiredCliOptions.length) {
+      throw new Error(`Missing required argument${missingRequiredCliOptions.length > 1 ? 's' : ''}: ${missingRequiredCliOptions.join(', ')}`);
+    }
+    return true;
+  })
   .epilogue(getCliExamplesEpilogue())
   .coerce('d', option => {
     const device = devices[option];
@@ -175,6 +196,7 @@ const options = yargs
     return true;
   })
   .check(argvs => {
+    if (resumePreview?.mode === 'resume') return true;
     const scanner = String(argvs.scanner ?? '');
 
     if (argvs.strategy && scanner !== ScannerTypes.WEBSITE && scanner !== ScannerTypes.CUSTOM && scanner !== ScannerTypes.INTELLIGENT && scanner !== ScannerTypes.SITEMAP && scanner !== ScannerTypes.LOCALFILE) {
@@ -194,6 +216,7 @@ const options = yargs
     return duration;
   })
   .check(argvs => {
+    if (resumePreview?.mode === 'resume') return true;
     if (argvs.scanner !== ScannerTypes.WEBSITE && argvs.scanner !== ScannerTypes.CUSTOM && argvs.scanner !== ScannerTypes.INTELLIGENT && argvs.scanner !== ScannerTypes.SITEMAP && argvs.scanner !== ScannerTypes.LOCALFILE && argvs.strategy) {
       throw new Error(tc('messages.strategyScanTypes'));
     }
@@ -323,7 +346,13 @@ const optionsAnswer: Answers = {
   lang: getLanguage(),
 };
 
-await scanInit(optionsAnswer);
-cleanUpAndExit(0);
+if (resumePreview) {
+  console.log('[resume-poc] Hello world — CLI preview only.');
+  console.log('[resume-poc] Checkpoint reads/writes and resume execution are not implemented in this milestone.');
+  console.log(JSON.stringify({ event: 'resume.preview', milestone: 1, request: resumePreview }, null, 2));
+} else {
+  await scanInit(optionsAnswer);
+  cleanUpAndExit(0);
+}
 
 export default options;
