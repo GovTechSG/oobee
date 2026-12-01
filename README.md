@@ -40,25 +40,37 @@ Please ensure the following requirements are met:
 
 #### Node.js
 
-- Node.js 22.15 or above (Node 22 LTS or 24 LTS recommended). The npm scripts start Node with `--use-system-ca`, which older versions reject.
+- Node.js 24.22.1 or above. Node.js 24 is the development and CI baseline, matching the Node.js 24 runtime used by Docker and the portable installers.
 - To check your version of Node, go into terminal and paste the command bellow
 
 ```shell
 node -v
 ```
 
-- If you do not have node, or if there is a need to manage your node versions, you can consider using [Node Version Manager (NVM)](https://github.com/nvm-sh/nvm). After NVM is installed, you can then install an LTS version of Node:
+- If you do not have node, or if there is a need to manage your node versions, you can consider using [Node Version Manager (NVM)](https://github.com/nvm-sh/nvm). After NVM is installed, install the latest Node.js 24 release:
 
 ```shell
 # Install NodeJS version with NVM
-nvm install --lts
+nvm install 24
 
 # For subsequent use, you will need to run the command below each time you open a new terminal
-nvm use --lts
+nvm use 24
 ```
 
 - Install the required NPM packages with `npm install`.
 - Build the project with `npm run build` before you try to run it with `npm start`.
+
+#### SQLite runtime verification
+
+The resume POC will use Node.js's built-in [`node:sqlite` module](https://nodejs.org/download/release/latest-v24.x/docs/api/sqlite.html). No separate SQLite installation, npm SQLite dependency or database server is required for local CLI, desktop wrappers or ECS containers using this Node.js runtime. Docker verifies SQLite during its build.
+
+To verify your local runtime:
+
+```shell
+npm run verify:sqlite
+```
+
+This creates a temporary database, writes a value, closes the database and reopens it to verify the saved value. It removes the temporary files afterward. This milestone only verifies runtime support; scan progress tracking and resume execution will be added separately. Container replacement still requires a retained checkpoint outside the container.
 
 #### Java JRE/JDK
 
@@ -690,7 +702,7 @@ const URL_NO_COMMAS_REGEX = RegExp('https?://(www\\.)?[\\p{L}0-9][-\\p{L}0-9@:%.
 SyntaxError: Invalid regular expression: /https?://(www\.)?[\p{L}0-9][-\p{L}0-9@:%\._\+~#=]{0,254}[\p{L}0-9]\.[a-z]{2,63}(:\d{1,5})?(/[-\p{L}0-9@:%_\+.~#?&//=\(\)]*)?/: Invalid escape
 ```
 
-**Solution**: Install Node.js 22.15 or above (Node 22 LTS or 24 LTS).
+**Solution**: Install Node.js 24.22.1 or above. Run `nvm install 24` and `nvm use 24` if using NVM.
 
 ### Compiled against a different Node.js version
 
