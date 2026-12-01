@@ -18,10 +18,10 @@ export const cliOptions: { [key: string]: Options } = {
   c: {
     alias: 'scanner',
     describe:
-      'Type of scan, 1) sitemap, 2) website crawl, 3) custom flow, 4) intelligent 5) local file',
+      'Type of scan, 1) sitemap, 2) website crawl, 3) custom flow, 4) intelligent, 5) local file, 6) resume (preview only)',
     requiresArg: true,
     coerce: option => {
-      const choices = ['sitemap', 'website', 'custom', 'intelligent', 'localfile'];
+      const choices = ['sitemap', 'website', 'custom', 'intelligent', 'localfile', 'resume'];
       let resolvedOption = option;
 
       if (typeof option === 'number') {
@@ -46,6 +46,9 @@ export const cliOptions: { [key: string]: Options } = {
           return ScannerTypes.LOCALFILE;
         case 'intelligent':
           return ScannerTypes.INTELLIGENT;
+        case 'resume':
+          // CLI action only. Restore the original scanner type before scan setup.
+          return 'resume';
         default:
           printMessage(
             [
@@ -348,6 +351,30 @@ To obtain the JSON files, you need to base64-decode the file followed by gunzip.
     type: 'string',
     requiresArg: true,
     demandOption: false,
+  },
+  'resume-preview': {
+    type: 'boolean',
+    describe: 'Print a resume/start request without browser setup or scanning (POC)',
+  }, // Note: Temporary only
+  'scan-id': {
+    type: 'string',
+    requiresArg: true,
+    describe: 'Stable scan identity across resume attempts',
+  },
+  'checkpoint-dir': {
+    type: 'string',
+    requiresArg: true,
+    describe: 'Local checkpoint location for the scan',
+  },
+  'checkpoint-s3': {
+    type: 'string',
+    requiresArg: true,
+    describe: 'S3 checkpoint URI including bucket and prefix',
+  },
+  'checkpoint-every-outcomes': {
+    type: 'number',
+    requiresArg: true,
+    describe: 'New scan checkpoint interval in page outcomes (default: 20)',
   },
 };
 

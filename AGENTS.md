@@ -29,6 +29,14 @@ Reports (HTML, PDF, CSV, JSON, sitemap.xml)
 | npm API | `src/npmIndex.ts` | Programmatic `init()` for external consumers |
 | Orchestrator | `src/combine.ts` | Routes scan type, manages lifecycle, calls `generateArtifacts()` |
 
+### Resume POC (incremental)
+
+- `npm run cli -- --resume-preview ...` uses the existing `src/cli.ts` parser and `cliOptions` definitions. Milestone 1 prints a request before `scanInit()` / `prepareData()`; no profile cloning, URL check, scan, checkpoint access, SQLite or AWS operation runs. Actual resume execution remains blocked until implemented. Ordinary scans retain their required arguments and existing startup path.
+- `src/resume/preview.ts` validates already-parsed CLI values; it contains no separate argument parser or entry point. Resume previews contain only scan identity and one local/S3 checkpoint location. Later integration must load saved configuration before existing setup, preserve the original scanner type and pass optional resume state into the existing crawler.
+- `-c 6` / `-c resume` selects the resume CLI action and replaces the former `--resume` boolean. It requires `--scan-id` and exactly one of `--checkpoint-dir` / `--checkpoint-s3`; URL, page budget and checkpoint interval come from saved configuration. The current milestone still requires `--resume-preview`. Do not add Resume to `ScannerTypes` or pass the action into `prepareData()` / `combineRun()` as a crawler type. Existing values 1–5 keep their meanings.
+- The CLI uses the shared `cliOptions.k` requirement, including start/resume previews: `-k` / `--nameEmail` is required unless telemetry is disabled. Example commands use `-k "GovTech Accessibility:accessibility@tech.gov.sg"`; this is an example value, not an automatic default.
+- Keep each milestone separate and unstaged, then stop for review. Create commits only when explicitly requested.
+
 ## Scanner Types
 
 | Type | File | Behavior |

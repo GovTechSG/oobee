@@ -29,18 +29,39 @@ import { cliOptions, messageOptions } from './constants/cliFunctions.js';
 import combineRun from './combine.js';
 import { Answers } from './index.js';
 import { consoleLogger } from './logs.js';
+import { buildResumePreview, type ResumeCliArgs, type ResumePreviewRequest } from './resume/preview.js';
 
 const appVersion = getVersion();
 const yargs = _yargs(hideBin(process.argv));
+let resumePreview: ResumePreviewRequest | undefined;
 
 const options = yargs
   .version(false)
   .usage(
     `Oobee version: ${appVersion}
-Usage: npm run cli -- -c <crawler> -d <device> -w <viewport> -u <url> OPTIONS`,
+Usage: npm run cli -- -c <crawler> -d <device> -w <viewport> -u <url> OPTIONS
+Resume preview: npm run cli -- -c 6 --resume-preview -k "GovTech Accessibility:accessibility@tech.gov.sg" --scan-id <id> (--checkpoint-dir <path> | --checkpoint-s3 <uri>)`,
   )
   .strictOptions(true)
-  .options(cliOptions)
+  .options({
+    ...cliOptions,
+    // Resume loads the saved URL; the check below requires it for new scans.
+    u: { ...cliOptions.u, demandOption: false },
+  })
+  .check(argvs => {
+    resumePreview = buildResumePreview(argvs as unknown as ResumeCliArgs);
+    const cliOptionsAllowedToBeOmittedForResume = new Set(resumePreview?.mode === 'resume' ? ['u'] : []);
+    const missingRequiredCliOptions = Object.entries(cliOptions)
+      .filter(([optionName, optionDefinition]) =>
+        optionDefinition.demandOption &&
+        !cliOptionsAllowedToBeOmittedForResume.has(optionName) &&
+        argvs[optionName] === undefined)
+      .map(([optionName]) => optionName);
+    if (missingRequiredCliOptions.length) {
+      throw new Error(`Missing required argument${missingRequiredCliOptions.length > 1 ? 's' : ''}: ${missingRequiredCliOptions.join(', ')}`);
+    }
+    return true;
+  })
   .example([
     [
       `To scan sitemap of website:', 'npm run cli -- -c [ 1 | sitemap ] -u <url_link> [ -d <device> | -w <viewport_width> ]`,
@@ -192,6 +213,7 @@ Usage: npm run cli -- -c <crawler> -d <device> -w <viewport> -u <url> OPTIONS`,
     return true;
   })
   .check(argvs => {
+    if (resumePreview?.mode === 'resume') return true;
     const scanner = String(argvs.scanner ?? '');
 
     if (argvs.strategy && scanner !== ScannerTypes.WEBSITE && scanner !== ScannerTypes.CUSTOM && scanner !== ScannerTypes.INTELLIGENT && scanner !== ScannerTypes.SITEMAP && scanner !== ScannerTypes.LOCALFILE) {
@@ -214,6 +236,7 @@ Usage: npm run cli -- -c <crawler> -d <device> -w <viewport> -u <url> OPTIONS`,
     return duration;
   })
   .check(argvs => {
+    if (resumePreview?.mode === 'resume') return true;
     if (argvs.scanner !== ScannerTypes.WEBSITE && argvs.scanner !== ScannerTypes.CUSTOM && argvs.scanner !== ScannerTypes.INTELLIGENT && argvs.scanner !== ScannerTypes.SITEMAP && argvs.scanner !== ScannerTypes.LOCALFILE && argvs.strategy) {
       throw new Error('-s or --strategy is only available in website, custom flow, intelligent, sitemap, and local file scans.');
     }
@@ -345,7 +368,13 @@ const optionsAnswer: Answers = {
   scanDuration: options.scanDuration,
 };
 
-await scanInit(optionsAnswer);
-cleanUpAndExit(0);
+if (resumePreview) {
+  console.log('[resume-poc] Hello world — CLI preview only.');
+  console.log('[resume-poc] Checkpoint reads/writes and resume execution are not implemented in this milestone.');
+  console.log(JSON.stringify({ event: 'resume.preview', milestone: 1, request: resumePreview }, null, 2));
+} else {
+  await scanInit(optionsAnswer);
+  cleanUpAndExit(0);
+}
 
 export default options;
