@@ -111,3 +111,97 @@ describe('dist/cli.js --help', () => {
     assert.match(r.stderr, /必須の引数が見つかりません: c, u/);
   });
 });
+
+describe('npm run start (interactive) and URL check text', () => {
+  const read = (lang, file) =>
+    JSON.parse(fs.readFileSync(path.join(root, 'src/i18n/locales', lang, file), 'utf8'));
+  const leaves = (obj, prefix = '') =>
+    Object.entries(obj).flatMap(([k, v]) =>
+      typeof v === 'object' ? leaves(v, `${prefix}${k}.`) : [[`${prefix}${k}`, v]],
+    );
+
+  test('English urlCheck text matches constants.urlCheckStatuses', async () => {
+    const { default: constants } = await import(dist('constants/constants.js'));
+    const en = read('en', 'cli.json').urlCheck;
+    for (const [key, s] of Object.entries(constants.urlCheckStatuses)) {
+      if ('message' in s) assert.equal(en[key], s.message, key);
+    }
+  });
+
+  test('getUrlCheckMessage English output is unchanged', async () => {
+    const { getUrlCheckMessage } = await import(dist('constants/common.js'));
+    const { default: constants } = await import(dist('constants/constants.js'));
+    const s = constants.urlCheckStatuses;
+    assert.equal(getUrlCheckMessage(s.cannotBeResolved.code, undefined, 'en'), s.cannotBeResolved.message);
+    assert.equal(
+      getUrlCheckMessage(s.errorStatusReceived.code, 404, 'en'),
+      `${s.errorStatusReceived.message}404.`,
+    );
+    assert.equal(getUrlCheckMessage(-12345, undefined, 'en'), 'Unknown error');
+    assert.match(getUrlCheckMessage(s.cannotBeResolved.code, undefined, 'ja'), /[぀-ヿ]/);
+  });
+
+  test('Japanese interactive and urlCheck text is translated', () => {
+    const ja = read('ja', 'cli.json');
+    for (const [key, v] of [...leaves(ja.interactive, 'interactive.'), ...leaves(ja.urlCheck, 'urlCheck.')]) {
+      assert.match(v, /[぀-ヿ一-鿿]/, `${key} is not Japanese`);
+    }
+  });
+
+  test('output parsed by Oobee Desktop stays as English literals in code', () => {
+    const src = f => fs.readFileSync(path.join(root, 'src', f), 'utf8');
+    const all = ['cli.ts', 'mergeAxeResults.ts']
+      .filter(f => fs.existsSync(path.join(root, 'src', f)))
+      .map(src)
+      .join('\n');
+    for (const literal of ['Connectivity Check HTTP Response Code:', 'Starting scan', 'Results directory is at']) {
+      assert.ok(all.includes(literal), `missing English literal: ${literal}`);
+    }
+    const cliJson = JSON.stringify(read('en', 'cli.json'));
+    for (const literal of ['crawling::', 'Results directory is at', 'Connectivity Check', 'Starting scan', 'Logger writing to']) {
+      assert.ok(!cliJson.includes(literal), `${literal} must not be translatable`);
+    }
+  });
+
+  test('npm run start rejects an unsupported --lang', () => {
+    const r = spawnSync(process.execPath, [path.join(root, 'dist/index.js'), '--lang', 'xx'], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, LANG: 'en_US.UTF-8' },
+      input: '',
+      timeout: 30000,
+    });
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stdout, /Unsupported language "xx"/);
+  });
+});
+
+describe('printMessage boxes', () => {
+  const box = async lines => {
+    const { default: printMessage } = await import(dist('printMessage.js'));
+    let out = '';
+    printMessage(lines, { border: true, printFn: s => (out += s) });
+    // eslint-disable-next-line no-control-regex
+    return out.replace(/\u001b\[[0-9;]*m/g, '').split('\n').filter(Boolean);
+  };
+
+  test('Japanese lines line up with the border', async () => {
+    const rows = await box([tc('interactive.title', { version: '1.0.0' }, 'ja'), tc('interactive.recommendChrome', undefined, 'ja'), '', 'Mixed: 日本語 and English']);
+    const widths = new Set(rows.map(r => stringWidth(r)));
+    assert.equal(widths.size, 1, rows.join('\n'));
+  });
+
+  test('ASCII boxes are byte-identical to stock print-message', async () => {
+    const lines = ['Oobee (ver 0.11.28)', 'We recommend using Chrome browser for the best experience.', ''];
+    const patched = await box(lines);
+    const BaseMessage = createRequire(import.meta.url)('print-message/src/messages/BaseMessage');
+    const ours = BaseMessage.getTextLength;
+    // eslint-disable-next-line no-control-regex
+    BaseMessage.getTextLength = text => text.replace(/\u001b\[[0-9;]*m/g, '').length;
+    try {
+      assert.deepEqual(patched, await box(lines));
+    } finally {
+      BaseMessage.getTextLength = ours;
+    }
+  });
+});

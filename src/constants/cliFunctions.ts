@@ -1,5 +1,5 @@
 import { Options } from 'yargs';
-import printMessage from 'print-message';
+import printMessage from '../printMessage.js';
 import { BrowserTypes, RuleFlags, ScannerTypes } from './constants.js';
 import { cleanUpAndExit, isTelemetryDisabled } from '../utils.js';
 import { SUPPORTED_LANGUAGES, isSupportedLanguage, normalizeLanguage } from '../i18n/index.js';

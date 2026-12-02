@@ -471,7 +471,7 @@ Examples:
 
 #### CLI language
 
-`npm run cli -- --help` and the CLI's validation messages are shown in English or Japanese. The language is chosen in this order:
+`npm run cli -- --help`, the CLI's validation messages and the interactive prompts of `npm run start` are shown in English or Japanese (for example `npm run start -- --lang ja`). The language is chosen in this order:
 
 1. `-n, --lang` (for example `--lang ja` or `--lang en`).
 2. The `OOBEE_LANG` environment variable.

@@ -91,7 +91,7 @@ Oobee は英語（`en`）と日本語（`ja`）に対応しています。誤っ
 | `ja/rules.json` | アクセシビリティルールごとの説明と修正方法ガイド（英語の原文: `src/constants/constants.ts`） |
 | `ja/common.json` | WCAG 達成基準の名称と、問題のカテゴリーの説明（英語の原文: `src/constants/constants.ts`、`src/constants/itemTypeDescription.ts`） |
 | `ja/axeOobee.json` | Oobee 独自チェックの問題テキスト |
-| `ja/cli.json` | コマンドラインのヘルプと CLI のメッセージ |
+| `ja/cli.json` | コマンドラインのヘルプと CLI のメッセージ（`npm run cli`）、`npm run start` の対話形式の質問（`interactive.*`）、URL の確認エラー（`urlCheck.*`） |
 | `README.ja.md`、`INTEGRATION.ja.md` | 日本語のドキュメント（`README.md` / `INTEGRATION.md` と同じ構成を保つ） |
 
 axe-core の標準ルールの問題テキスト（axe が出力する help や失敗メッセージそのもの）は `axe-core` パッケージ（`node_modules/axe-core/locales/ja.json`）から読み込まれるため、このリポジトリでは変更できません。[dequelabs/axe-core](https://github.com/dequelabs/axe-core) に報告してください。
@@ -105,12 +105,15 @@ axe-core の標準ルールの問題テキスト（axe が出力する help や�
 - 用語はファイル間で統一してください（例: "Must Fix" は「必須修正」、"Good to Fix" は「修正推奨」）。新しい訳語を決める前に、`ja` のファイルで既存の訳語を検索してください。
 - `cli.json` のヘルプは短く保ってください。`--help` の行が 80 桁を超えるとテストが失敗します（日本語の文字は 2 桁として数えます）。
 - コードに新しいキーを追加する場合は、`en` と `ja` の**両方**に追加してください。
+- Oobee Desktop が読み取る CLI の出力は翻訳しないでください（`crawling::…` の行、`Results directory is at`、`Starting scan`、`Connectivity Check HTTP Response Code:`、ログファイル、`process.send` のメッセージなど）。Desktop はこのテキストを解析するため、コード上で英語のまま残し、`tc()` を通さないでください。
+- `npm run start` の選択肢は、表示用の `name` だけを翻訳してください。`value` はスキャン処理が読み取るため英語のまま残します。
 
 ### 翻訳の確認方法
 
 ```shell
 npm run build                         # ロケールファイルを dist/ にコピー
 npm run cli -- --help --lang ja       # 日本語の CLI ヘルプ
+npm run start -- --lang ja            # 日本語の対話形式の質問（OOBEE_LANG=ja npm run start でも可）
 npm run cli -- -c 2 -u https://example.com -p 5 --lang ja   # 日本語のレポート
 OOBEE_LANG=ja npx tsx dev/runGenerateJustHtmlReport.ts results/<レポートのディレクトリ>   # 既存のレポートを日本語で再生成
 node --use-system-ca --test tests/i18n.test.mjs tests/cliLocale.test.mjs tests/cliHelp.test.mjs

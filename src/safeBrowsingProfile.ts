@@ -4,7 +4,7 @@ import JSZip from 'jszip';
 import path from 'path';
 import os from 'os';
 import crypto from 'crypto';
-import printMessage from 'print-message';
+import printMessage from './printMessage.js';
 import type { Readable } from 'stream';
 import { consoleLogger } from './logs.js';
 import { messageOptions } from './constants/common.js';

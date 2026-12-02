@@ -7,6 +7,7 @@ import {
   getPlaywrightDeviceDetailsObject,
   getUrlMessage,
   getFileSitemap,
+  getUrlCheckMessage,
   sanitizeUrlInput,
   validEmail,
   validName,
@@ -14,48 +15,53 @@ import {
   parseHeaders,
 } from './common.js';
 import constants, { BrowserTypes, FileTypes, ScannerTypes } from './constants.js';
-import { random } from 'lodash';
+import { tc } from '../i18n/cliText.js';
 
 const userData = getUserDataTxt();
 
-const questions: Question[] = [];
-
-const startScanQuestions = [
+const getStartScanQuestions = () => [
   {
     type: 'list',
     name: 'scanner',
-    message: 'What would you like to scan?',
+    message: tc('interactive.scanner'),
     choices: [
-      { name: 'Sitemap', value: ScannerTypes.SITEMAP },
-      { name: 'Website', value: ScannerTypes.WEBSITE },
-      { name: 'Custom', value: ScannerTypes.CUSTOM },
-      { name: 'Intelligent', value: ScannerTypes.INTELLIGENT },
-      { name: 'Localfile', value: ScannerTypes.LOCALFILE },
+      { name: tc('interactive.scannerChoices.sitemap'), value: ScannerTypes.SITEMAP },
+      { name: tc('interactive.scannerChoices.website'), value: ScannerTypes.WEBSITE },
+      { name: tc('interactive.scannerChoices.custom'), value: ScannerTypes.CUSTOM },
+      { name: tc('interactive.scannerChoices.intelligent'), value: ScannerTypes.INTELLIGENT },
+      { name: tc('interactive.scannerChoices.localfile'), value: ScannerTypes.LOCALFILE },
     ],
   },
   {
     type: 'confirm',
     name: 'headless',
-    message: 'Do you want Oobee to run in the background?',
-    choices: ['Yes', 'No'],
+    message: tc('interactive.headless'),
   },
   {
     type: 'list',
     name: 'deviceChosen',
-    message: 'Which screen size would you like to scan? (Use arrow keys)',
-    choices: ['Desktop', 'Mobile', 'Custom'],
+    message: tc('interactive.device'),
+    choices: [
+      { name: tc('interactive.deviceChoices.desktop'), value: 'Desktop' },
+      { name: tc('interactive.deviceChoices.mobile'), value: 'Mobile' },
+      { name: tc('interactive.deviceChoices.custom'), value: 'Custom' },
+    ],
   },
   {
     type: 'list',
     name: 'customDevice',
-    message: 'Custom: (use arrow keys)',
+    message: tc('interactive.customDevice'),
     when: (answers: Answers) => answers.deviceChosen === 'Custom',
-    choices: ['iPhone 11', 'Samsung Galaxy S9+', 'Specify viewport'],
+    choices: [
+      'iPhone 11',
+      'Samsung Galaxy S9+',
+      { name: tc('interactive.specifyViewport'), value: 'Specify viewport' },
+    ],
   },
   {
     type: 'number',
     name: 'viewportWidth',
-    message: 'Specify width of the viewport in pixels (e.g. 360):',
+    message: tc('interactive.viewportWidth'),
     when: (answers: Answers) => answers.customDevice === 'Specify viewport',
     filter: (input) => {
     if (input === '' || input === undefined) {
@@ -66,10 +72,10 @@ const startScanQuestions = [
     },
     validate: (viewport: number) => {
       if (!Number.isInteger(viewport)) {
-        return 'Invalid viewport width. Please provide an integer.';
+        return tc('interactive.viewportInteger');
       }
       if (viewport < 320 || viewport > 1080) {
-        return 'Invalid viewport width! Please provide a viewport width between 320-1080 pixels.';
+        return tc('messages.invalidViewportRange');
       }
       return true;
     },
@@ -98,7 +104,7 @@ const startScanQuestions = [
           answers.finalUrl = finalFilePath;
           return true;
         }
-        return 'Invalid URL';
+        return tc('interactive.invalidUrl');
       }
       
       let resultFilename: string;
@@ -129,21 +135,15 @@ const startScanQuestions = [
       if (res.status === statuses.success.code) {
         answers.finalUrl = res.url;
         return true;
-      } else {
-        const match = Object.values(statuses).find((s: any) => s.code === res.status);
-        let msg = match && 'message' in match ? match.message : 'Unknown error';
-        if (res.status === statuses.errorStatusReceived.code && res.httpStatus) {
-          msg = `${msg}${res.httpStatus}.`;
-        }
-        return msg;
       }
+      return getUrlCheckMessage(res.status, res.httpStatus);
     },
     filter: (input: string) => sanitizeUrlInput(input.trim()).url,
   },
   {
     type: 'input',
     name: 'customFlowLabel',
-    message: 'Give a preferred label to your custom scan flow (Optional)',
+    message: tc('interactive.customFlowLabel'),
     when: (answers: Answers) => answers.scanner === ScannerTypes.CUSTOM,
     validate: (label: string) => {
       const { isValid, errorMessage } = validateCustomFlowLabel(label);
@@ -155,14 +155,14 @@ const startScanQuestions = [
   },
 ];
 
-const newUserQuestions: Question[] = [
+const getNewUserQuestions = (): Question[] => [
   {
     type: 'input',
     name: 'name',
-    message: `Name:`,
+    message: tc('interactive.name'),
     validate: (name: string): string | boolean => {
       if (!validName(name)) {
-        return 'Invalid name. Please provide a valid name. Only alphabets in under 50 characters allowed.';
+        return tc('messages.invalidName');
       }
       return true;
     },
@@ -170,21 +170,18 @@ const newUserQuestions: Question[] = [
   {
     type: 'input',
     name: 'email',
-    message: `Email:`,
+    message: tc('interactive.email'),
     validate: (email: string): string | boolean => {
       if (!validEmail(email)) {
-        return 'Invalid email address. Please provide a valid email address.';
+        return tc('messages.invalidEmail');
       }
       return true;
     },
   },
 ];
 
-if (userData) {
-  questions.unshift(...startScanQuestions);
-} else {
-  newUserQuestions.push(...startScanQuestions);
-  questions.unshift(...newUserQuestions);
-}
+/** Built on demand so the text follows the CLI language set at startup. */
+const getQuestions = (): Question[] =>
+  userData ? getStartScanQuestions() : [...getNewUserQuestions(), ...getStartScanQuestions()];
 
-export default questions;
+export default getQuestions;

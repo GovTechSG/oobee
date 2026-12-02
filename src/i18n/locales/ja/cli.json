@@ -57,6 +57,63 @@
     "maxPagesNotCustom": "-p または --maxpages は、ウェブサイト、サイトマップ、ローカルファイルのスキャンでのみ使用できます。",
     "strategyScanTypes": "-s または --strategy は、ウェブサイト、カスタムフロー、インテリジェント、サイトマップ、ローカルファイルのスキャンでのみ使用できます。",
     "strategyIgnoreSitemapOnly": "-s ignore はサイトマップのスキャンでのみ使用できます。",
-    "invalidScanDuration": "スキャン時間が無効です。正の秒数を指定してください。"
+    "invalidScanDuration": "スキャン時間が無効です。正の秒数を指定してください。",
+    "labelForbiddenChars": "ラベルが無効です。次の文字は使用できません: {{chars}}",
+    "labelTooLong": "ラベルが無効です。80 文字以内で入力してください。",
+    "labelReservedKeywords": "ラベルが無効です。{{keywords}} は予約語のため、後ろに「.」を付けることはできません。"
+  },
+  "urlCheck": {
+    "invalidUrl": "URL が無効です。確認してもう一度お試しください。",
+    "cannotBeResolved": "URL にアクセスできません。ウェブサイトが存在するか確認してください。",
+    "errorStatusReceived": "指定した URL にアクセスできません。サーバーからエラーが返されました。",
+    "errorStatusReceivedCode": "指定した URL にアクセスできません。サーバーの応答コード: {{code}}。",
+    "systemError": "URL の確認中に問題が発生しました。数分後にもう一度お試しください。問題が解決しない場合は、Oobee チームにお問い合わせください。",
+    "notASitemap": "サイトマップの URL の形式が無効です。.XML または .TXT で終わる有効なサイトマップの URL を入力してください（例: https://www.example.com/sitemap.xml）。",
+    "unauthorised": "ログインが必要です。認証情報を入力して、もう一度お試しください。",
+    "browserError": "互換性のないブラウザーです。Chrome または Edge を使用してください。",
+    "sslProtocolError": "SSL 証明書のエラーです。ウェブサイトの SSL 設定を確認して、もう一度お試しください。",
+    "notALocalFile": "アップロードしたファイルの形式が正しくありません。HTML、PDF、XML、TXT のいずれかのファイルをアップロードしてください。",
+    "notAPdf": "URL またはファイルの形式が正しくありません。PDF ファイルをアップロードしてください。",
+    "notASupportedDocument": "アップロードしたファイルの形式が正しくありません。HTML、PDF、XML、TXT のいずれかのファイルをアップロードしてください。",
+    "connectionRefused": "接続が拒否されました。数分後にもう一度お試しください。問題が解決しない場合は、Oobee チームにお問い合わせください。",
+    "timedOut": "リクエストがタイムアウトしました。数分後にもう一度お試しください。問題が解決しない場合は、Oobee チームにお問い合わせください。",
+    "blockedByClient": "URL の確認中に問題が発生しました。問題が解決しない場合は、Oobee チームにお問い合わせください。",
+    "unknown": "不明なエラー"
+  },
+  "interactive": {
+    "title": "Oobee（バージョン {{version}}）",
+    "recommendChrome": "快適にご利用いただくため、Chrome ブラウザーの使用をおすすめします。",
+    "welcomeBack": "おかえりなさい、{{name}} さん！",
+    "changeProfile": "（プロフィールの変更方法は readme.txt を参照してください）",
+    "privacyCollect": "より良い体験を提供するため、お名前、メールアドレス、アプリの利用データを収集します。",
+    "privacyPolicy": "お客様の情報は GovTech のプライバシーポリシーに完全に準拠して取り扱われます。",
+    "scanning": "ウェブサイトをスキャンしています...",
+    "scanner": "何をスキャンしますか？",
+    "scannerChoices": {
+      "sitemap": "サイトマップ",
+      "website": "ウェブサイト",
+      "custom": "カスタムフロー",
+      "intelligent": "インテリジェント",
+      "localfile": "ローカルファイル"
+    },
+    "headless": "Oobee をバックグラウンドで実行しますか？",
+    "device": "どの画面サイズでスキャンしますか？（矢印キーで選択）",
+    "deviceChoices": {
+      "desktop": "デスクトップ",
+      "mobile": "モバイル",
+      "custom": "カスタム"
+    },
+    "customDevice": "カスタム:（矢印キーで選択）",
+    "specifyViewport": "ビューポートを指定",
+    "viewportWidth": "ビューポートの幅をピクセルで指定してください（例: 360）:",
+    "viewportInteger": "ビューポートの幅が無効です。整数を指定してください。",
+    "urlWebsite": "ウェブサイトの URL を入力してください: ",
+    "urlSitemap": "サイトマップの URL またはファイルパスを入力するか、サイトマップのファイルをここにドラッグ＆ドロップしてください: ",
+    "urlLocalFile": "ファイルパスを入力してください: ",
+    "invalidOption": "無効なオプションです",
+    "invalidUrl": "URL が無効です",
+    "customFlowLabel": "カスタムスキャンフローのラベルを入力してください（任意）",
+    "name": "お名前:",
+    "email": "メールアドレス:"
   }
 }

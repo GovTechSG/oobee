@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import printMessage from 'print-message';
+import printMessage from './printMessage.js';
 import inquirer from 'inquirer';
 import { EnqueueStrategy } from 'crawlee';
 import {
@@ -18,10 +18,13 @@ import {
   getClonedProfilesWithRandomToken,
   deleteClonedProfiles,
 } from './constants/common.js';
-import questions from './constants/questions.js';
+import getQuestions from './constants/questions.js';
 import combineRun from './combine.js';
 import { BrowserTypes, FileTypes, RuleFlags, ScannerTypes } from './constants/constants.js';
 import { DeviceDescriptor } from './types/types.js';
+import { SUPPORTED_LANGUAGES, getLanguage, isSupportedLanguage, setLanguage } from './i18n/index.js';
+import { initCliLanguage, tc } from './i18n/cliText.js';
+import { langFromArgv } from './i18n/detectLocale.js';
 
 export type Answers = {
   headless: boolean;
@@ -89,6 +92,20 @@ export type Data = {
 
 const userData = getUserDataTxt();
 
+// Same rules as `npm run cli`: prompts follow --lang / OOBEE_LANG, else the
+// terminal/OS language; the report follows --lang / OOBEE_LANG only.
+const argv = process.argv.slice(2);
+const explicitLang = langFromArgv(argv);
+initCliLanguage(argv);
+if (explicitLang !== undefined && !isSupportedLanguage(explicitLang)) {
+  printMessage(
+    [tc('messages.unsupportedLanguage', { value: explicitLang, supported: SUPPORTED_LANGUAGES.join(', ') })],
+    messageOptions,
+  );
+  process.exit(1);
+}
+setLanguage(explicitLang ?? process.env.OOBEE_LANG);
+
 const runScan = async (answers: Answers) => {
   const screenToScan = getScreenToScan(
     answers.deviceChosen,
@@ -107,15 +124,16 @@ const runScan = async (answers: Answers) => {
 
   answers.fileTypes = FileTypes.All;
   answers.metadata = '{}';
+  answers.lang = getLanguage();
 
   const data: Data = await prepareData(answers);
-  
+
   // Executes cleanUp script if error encountered
   listenForCleanUp(data.randomToken);
-  
+
   data.userDataDirectory = getClonedProfilesWithRandomToken(data.browser, data.randomToken);
 
-  printMessage(['Scanning website...'], messageOptions);
+  printMessage([tc('interactive.scanning')], messageOptions);
 
   await combineRun(data, screenToScan);
 
@@ -127,11 +145,11 @@ const runScan = async (answers: Answers) => {
 if (userData) {
   printMessage(
     [
-      `Oobee (ver ${getVersion()})`,
-      'We recommend using Chrome browser for the best experience.',
+      tc('interactive.title', { version: getVersion() }),
+      tc('interactive.recommendChrome'),
       '',
-      `Welcome back ${userData.name}!`,
-      `(Refer to readme.txt on how to change your profile)`,
+      tc('interactive.welcomeBack', { name: userData.name }),
+      tc('interactive.changeProfile'),
     ],
     {
       // Note that the color is based on kleur NPM package
@@ -140,12 +158,12 @@ if (userData) {
     },
   );
 
-  inquirer.prompt(questions).then(async answers => {
+  inquirer.prompt(getQuestions()).then(async answers => {
     await runScan(answers);
   });
 } else {
   printMessage(
-    [`Oobee (ver ${getVersion()})`, 'We recommend using Chrome browser for the best experience.'],
+    [tc('interactive.title', { version: getVersion() }), tc('interactive.recommendChrome')],
     {
       // Note that the color is based on kleur NPM package
       border: true,
@@ -154,16 +172,13 @@ if (userData) {
   );
 
   printMessage(
-    [
-      `To personalise your experience, we will be collecting your name, email address and app usage data.`,
-      `Your information fully complies with GovTech's Privacy Policy.`,
-    ],
+    [tc('interactive.privacyCollect'), tc('interactive.privacyPolicy')],
     {
       border: false,
     },
   );
 
-  inquirer.prompt(questions).then(async answers => {
+  inquirer.prompt(getQuestions()).then(async answers => {
     const { name, email } = answers;
     answers.nameEmail = `${name}:${email}`;
     await writeToUserDataTxt('name', name);

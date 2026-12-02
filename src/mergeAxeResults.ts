@@ -1,7 +1,7 @@
 /* eslint-disable consistent-return */
 /* eslint-disable no-console */
 import fs, { ensureDirSync } from 'fs-extra';
-import printMessage from 'print-message';
+import printMessage from './printMessage.js';
 import path from 'path';
 import ejs from 'ejs';
 import { fileURLToPath } from 'url';

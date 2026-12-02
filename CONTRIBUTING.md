@@ -89,7 +89,7 @@ All translation files are in `src/i18n/locales/<language>/`. English (`en`) is t
 | `ja/rules.json` | Description and "how to fix" guide for each accessibility rule (English source: `src/constants/constants.ts`) |
 | `ja/common.json` | WCAG success criterion names and issue category descriptions (English source: `src/constants/constants.ts`, `src/constants/itemTypeDescription.ts`) |
 | `ja/axeOobee.json` | Issue text for Oobee's own custom checks |
-| `ja/cli.json` | Command-line help and CLI messages |
+| `ja/cli.json` | Command-line help and CLI messages (`npm run cli`), the interactive prompts of `npm run start` (`interactive.*`) and URL check errors (`urlCheck.*`) |
 | `README.ja.md`, `INTEGRATION.ja.md` | Japanese documentation (keep the same structure as `README.md` / `INTEGRATION.md`) |
 
 Issue text for the standard axe-core rules (the raw "help" and failure messages from axe) comes from the `axe-core` package (`node_modules/axe-core/locales/ja.json`) and cannot be changed here. Please report those to [dequelabs/axe-core](https://github.com/dequelabs/axe-core).
@@ -103,12 +103,15 @@ Issue text for the standard axe-core rules (the raw "help" and failure messages 
 - Keep terms consistent across files (for example 必須修正 for "Must Fix", 修正推奨 for "Good to Fix"). Search the `ja` files for a term before choosing a new one.
 - Keep `cli.json` help lines short: the tests fail if any `--help` line is wider than 80 columns (Japanese characters count as 2 columns).
 - If you add a new key in code, add it to **both** `en` and `ja`.
+- Never translate CLI output that Oobee Desktop reads, such as `crawling::…` lines, `Results directory is at`, `Starting scan`, `Connectivity Check HTTP Response Code:`, the log file and the `process.send` messages. Desktop parses this text, so it must stay in English in code and must not go through `tc()`.
+- For `npm run start` choices, translate only the displayed `name`. Keep the `value` in English because the scan code reads it.
 
 ### Checking a translation
 
 ```shell
 npm run build                         # copies the locale files into dist/
 npm run cli -- --help --lang ja       # Japanese CLI help
+npm run start -- --lang ja            # Japanese interactive prompts (or OOBEE_LANG=ja npm run start)
 npm run cli -- -c 2 -u https://example.com -p 5 --lang ja   # Japanese report
 OOBEE_LANG=ja npx tsx dev/runGenerateJustHtmlReport.ts results/<report directory>   # re-render an existing report in Japanese
 node --use-system-ca --test tests/i18n.test.mjs tests/cliLocale.test.mjs tests/cliHelp.test.mjs

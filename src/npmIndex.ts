@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import printMessage from 'print-message';
+import printMessage from './printMessage.js';
 import axe, { AxeResults, ImpactValue } from 'axe-core';
 import { JSDOM } from 'jsdom';
 import { fileURLToPath } from 'url';
