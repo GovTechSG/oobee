@@ -64,6 +64,53 @@ describe('xPathToCss', () => {
   });
 });
 
+describe('getXPath id shortcut', () => {
+  const m = flagUnlabelledClickableElements
+    .toString()
+    .match(/element\.id && \/(.+?)\/\.test\(element\.id\)/);
+  const idShortcut = m && new RegExp(m[1]);
+  const win = new JSDOM('<!doctype html><html><body></body></html>').window;
+
+  const roundTrips = id => {
+    win.document.body.innerHTML = '';
+    const div = win.document.createElement('div');
+    div.id = id;
+    const a = win.document.createElement('a');
+    div.appendChild(a);
+    win.document.body.appendChild(div);
+    try {
+      const css = escapeCssSelector(quiet(() => xPathToCss(`//*[@id="${id}"]/a`)));
+      return win.document.querySelector(css) === a;
+    } catch {
+      return false;
+    }
+  };
+
+  test('pattern is found in getXPath', () => {
+    assert.ok(idShortcut, 'could not locate the id regex in getXPath');
+  });
+
+  test('digit-leading, colon (React useId) and dotted ids keep the shortcut and resolve', () => {
+    for (const id of [
+      'main', '__next', 'mat-input-0', '123button', '1', '9a-b',
+      'prefix-:r0:', ':r0:', 'radix-:R2:', 'a.b', 'a.1b', '1.2', 'a:1',
+    ]) {
+      assert.ok(idShortcut.test(id), `"${id}" should use the id shortcut`);
+      assert.ok(roundTrips(id), `"${id}" should round-trip to the same element`);
+    }
+  });
+
+  test('ids the converter cannot handle fall back to a positional path', () => {
+    for (const id of [
+      '$b1', 'b1-$b2', 'b1-b3-$b2', '-start', '--x', '-1',
+      'x@y', 'a b', 'ember(1)', 'a[0]', 'é', '«r1»',
+    ]) {
+      assert.ok(!idShortcut.test(id), `"${id}" should not use the id shortcut`);
+      assert.ok(!roundTrips(id), `"${id}" unexpectedly round-trips; the shortcut could be widened`);
+    }
+  });
+});
+
 describe('findElementByCssSelector', () => {
   let saved;
   before(() => {
