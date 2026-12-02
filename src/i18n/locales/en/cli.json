@@ -57,6 +57,64 @@
     "maxPagesNotCustom": "-p or --maxpages is only available in website, sitemap and local file scans.",
     "strategyScanTypes": "-s or --strategy is only available in website, custom flow, intelligent, sitemap, and local file scans.",
     "strategyIgnoreSitemapOnly": "-s ignore is only available for sitemap scans.",
-    "invalidScanDuration": "Invalid scan duration. Please provide a positive number of seconds."
+    "invalidScanDuration": "Invalid scan duration. Please provide a positive number of seconds.",
+    "labelForbiddenChars": "Invalid label. Cannot contain {{chars}}",
+    "labelTooLong": "Invalid label. Cannot exceed 80 characters.",
+    "labelReservedKeywords": "Invalid label. Cannot have '.' appended to {{keywords}} as they are reserved keywords."
+  },
+  "urlCheck": {
+    "invalidUrl": "Invalid URL. Please check and try again.",
+    "cannotBeResolved": "URL cannot be accessed. Please verify whether the website exists.",
+    "errorStatusReceived": "Provided URL cannot be accessed. Server responded with code ",
+    "errorStatusReceivedCode": "Provided URL cannot be accessed. Server responded with code {{code}}.",
+    "systemError": "Something went wrong when verifying the URL. Please try again in a few minutes. If this issue persists, please contact the Oobee team.",
+    "notASitemap": "Invalid sitemap URL format. Please enter a valid sitemap URL ending with .XML or .TXT e.g. https://www.example.com/sitemap.xml.",
+    "unauthorised": "Login required. Please enter your credentials and try again.",
+    "browserError": "Incompatible browser. Please ensure you are using Chrome or Edge browser.",
+    "sslProtocolError": "SSL certificate  error. Please check the SSL configuration of your website and try again.",
+    "notALocalFile": "Uploaded file format is incorrect. Please upload a HTML, PDF, XML or TXT file.",
+    "notAPdf": "URL/file format is incorrect. Please upload a PDF file.",
+    "notASupportedDocument": "Uploaded file format is incorrect. Please upload a HTML, PDF, XML or TXT file.",
+    "connectionRefused": "Connection refused. Please try again in a few minutes. If this issue persists, please contact the Oobee team.",
+    "timedOut": "Request timed out. Please try again in a few minutes. If this issue persists, please contact the Oobee team.",
+    "blockedByClient": "Something went wrong when verifying the URL. If this issue persists, please contact the Oobee team.",
+    "unknown": "Unknown error"
+  },
+  "interactive": {
+    "title": "Oobee (ver {{version}})",
+    "recommendChrome": "We recommend using Chrome browser for the best experience.",
+    "welcomeBack": "Welcome back {{name}}!",
+    "changeProfile": "(Refer to readme.txt on how to change your profile)",
+    "privacyCollect": "To personalise your experience, we will be collecting your name, email address and app usage data.",
+    "privacyPolicy": "Your information fully complies with GovTech's Privacy Policy.",
+    "scanning": "Scanning website...",
+    "scanner": "What would you like to scan?",
+    "scannerChoices": {
+      "sitemap": "Sitemap",
+      "website": "Website",
+      "custom": "Custom",
+      "intelligent": "Intelligent",
+      "localfile": "Localfile"
+    },
+    "headless": "Do you want Oobee to run in the background?",
+    "device": "Which screen size would you like to scan? (Use arrow keys)",
+    "deviceChoices": {
+      "desktop": "Desktop",
+      "mobile": "Mobile",
+      "custom": "Custom"
+    },
+    "customDevice": "Custom: (use arrow keys)",
+    "specifyViewport": "Specify viewport",
+    "viewportWidth": "Specify width of the viewport in pixels (e.g. 360):",
+    "viewportInteger": "Invalid viewport width. Please provide an integer.",
+    "urlWebsite": "Please enter URL of website: ",
+    "urlSitemap": "Please enter URL or file path to sitemap, or drag and drop a sitemap file here: ",
+    "urlLocalFile": "Please enter file path: ",
+    "invalidOption": "Invalid option",
+    "invalidUrl": "Invalid URL",
+    "customFlowLabel": "Give a preferred label to your custom scan flow (Optional)",
+    "name": "Name:",
+    "email": "Email:",
+    "invalidName": "Invalid name. Please provide a valid name. Only alphabets in under 50 characters allowed."
   }
 }

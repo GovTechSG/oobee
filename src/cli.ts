@@ -24,6 +24,7 @@ import {
   validateFilePath,
   validateCustomFlowLabel,
   isRefusedRedirectTarget,
+  getUrlCheckMessage,
 } from './constants/common.js';
 import constants, { ScannerTypes } from './constants/constants.js';
 import { cliOptions, messageOptions } from './constants/cliFunctions.js';
@@ -264,13 +265,8 @@ const scanInit = async (argvs: Answers): Promise<string> => {
     }
     // fall through (continue normal flow after success)
   } else {
-    const match = Object.values(statuses).find((s: any) => s.code === res.status);
-    let msg = match && 'message' in match ? match.message : 'Unknown error';
-    if (res.status === statuses.errorStatusReceived.code && res.httpStatus) {
-      msg = `${msg}${res.httpStatus}.`;
-    }
-    printMessage([msg], messageOptions);
-    consoleLogger.info(msg);
+    printMessage([getUrlCheckMessage(res.status, res.httpStatus)], messageOptions);
+    consoleLogger.info(getUrlCheckMessage(res.status, res.httpStatus, 'en'));
     cleanUpAndExit(res.status);
     return;
   }

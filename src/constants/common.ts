@@ -38,6 +38,7 @@ import {
 } from '../utils.js';
 import { Answers, Data } from '../index.js';
 import { DeviceDescriptor } from '../types/types.js';
+import { tc } from '../i18n/cliText.js';
 import { getProxyInfo, proxyInfoToResolution, ProxySettings } from '../proxyService.js';
 import { ensureAndInjectSafeBrowsing, getSafeBrowsingIgnoredArgs } from '../safeBrowsingProfile.js';
 import { waitForMainThreadIdleInPage } from '../crawlers/custom/waitForMainThreadIdleInPage.js';
@@ -89,11 +90,11 @@ export const validateCustomFlowLabel = (customFlowLabel: string) => {
       .replaceAll(',', ' , ');
     return {
       isValid: false,
-      errorMessage: `Invalid label. Cannot contain ${displayForbiddenCharacters}`,
+      errorMessage: tc('messages.labelForbiddenChars', { chars: displayForbiddenCharacters }),
     };
   }
   if (exceedsMaxLength) {
-    return { isValid: false, errorMessage: `Invalid label. Cannot exceed 80 characters.` };
+    return { isValid: false, errorMessage: tc('messages.labelTooLong') };
   }
   if (containsReserveWithDot) {
     const displayReserveKeywords = constants.reserveFileNameKeywords
@@ -101,7 +102,7 @@ export const validateCustomFlowLabel = (customFlowLabel: string) => {
       .replaceAll(',', ' , ');
     return {
       isValid: false,
-      errorMessage: `Invalid label. Cannot have '.' appended to ${displayReserveKeywords} as they are reserved keywords.`,
+      errorMessage: tc('messages.labelReservedKeywords', { keywords: displayReserveKeywords }),
     };
   }
   return { isValid: true };
@@ -269,14 +270,26 @@ export const getUrlMessage = (scanner: ScannerTypes): string => {
     case ScannerTypes.WEBSITE:
     case ScannerTypes.CUSTOM:
     case ScannerTypes.INTELLIGENT:
-      return 'Please enter URL of website: ';
+      return tc('interactive.urlWebsite');
     case ScannerTypes.SITEMAP:
-      return 'Please enter URL or file path to sitemap, or drag and drop a sitemap file here: ';
+      return tc('interactive.urlSitemap');
     case ScannerTypes.LOCALFILE:
-      return 'Please enter file path: ';
+      return tc('interactive.urlLocalFile');
     default:
-      return 'Invalid option';
+      return tc('interactive.invalidOption');
   }
+};
+
+/** User-facing message for a failed checkUrl() status, in the CLI language. */
+export const getUrlCheckMessage = (status: number, httpStatus?: number, lang?: string): string => {
+  const key = Object.keys(constants.urlCheckStatuses).find(
+    k => constants.urlCheckStatuses[k].code === status && 'message' in constants.urlCheckStatuses[k],
+  );
+  if (!key) return tc('urlCheck.unknown', undefined, lang);
+  if (key === 'errorStatusReceived' && httpStatus) {
+    return tc('urlCheck.errorStatusReceivedCode', { code: httpStatus }, lang);
+  }
+  return tc(`urlCheck.${key}`, undefined, lang);
 };
 
 export const isInputValid = (inputString: string): boolean => {
