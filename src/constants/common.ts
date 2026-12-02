@@ -17,7 +17,7 @@ import mime from 'mime';
 import { minimatch } from 'minimatch';
 import { globSync, GlobOptionsWithFileTypesFalse } from 'glob';
 import { LaunchOptions, Locator, Page, chromium, devices, webkit } from 'playwright';
-import printMessage from 'print-message';
+import printMessage from '../printMessage.js';
 import constants, {
   getDefaultChromeDataDir,
   getDefaultEdgeDataDir,

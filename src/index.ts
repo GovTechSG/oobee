@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import printMessage from 'print-message';
+import printMessage from './printMessage.js';
 import inquirer from 'inquirer';
 import { EnqueueStrategy } from 'crawlee';
 import {

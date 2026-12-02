@@ -2,7 +2,7 @@
 import { createRequire } from 'module';
 import type _yargsType from 'yargs';
 import { hideBin } from 'yargs/helpers';
-import printMessage from 'print-message';
+import printMessage from './printMessage.js';
 import { devices } from 'playwright';
 import { fileURLToPath } from 'url';
 import path from 'path';

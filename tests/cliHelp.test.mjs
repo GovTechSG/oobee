@@ -175,3 +175,33 @@ describe('npm run start (interactive) and URL check text', () => {
     assert.match(r.stdout, /Unsupported language "xx"/);
   });
 });
+
+describe('printMessage boxes', () => {
+  const box = async lines => {
+    const { default: printMessage } = await import(dist('printMessage.js'));
+    let out = '';
+    printMessage(lines, { border: true, printFn: s => (out += s) });
+    // eslint-disable-next-line no-control-regex
+    return out.replace(/\u001b\[[0-9;]*m/g, '').split('\n').filter(Boolean);
+  };
+
+  test('Japanese lines line up with the border', async () => {
+    const rows = await box([tc('interactive.title', { version: '1.0.0' }, 'ja'), tc('interactive.recommendChrome', undefined, 'ja'), '', 'Mixed: 日本語 and English']);
+    const widths = new Set(rows.map(r => stringWidth(r)));
+    assert.equal(widths.size, 1, rows.join('\n'));
+  });
+
+  test('ASCII boxes are byte-identical to stock print-message', async () => {
+    const lines = ['Oobee (ver 0.11.28)', 'We recommend using Chrome browser for the best experience.', ''];
+    const patched = await box(lines);
+    const BaseMessage = createRequire(import.meta.url)('print-message/src/messages/BaseMessage');
+    const ours = BaseMessage.getTextLength;
+    // eslint-disable-next-line no-control-regex
+    BaseMessage.getTextLength = text => text.replace(/\u001b\[[0-9;]*m/g, '').length;
+    try {
+      assert.deepEqual(patched, await box(lines));
+    } finally {
+      BaseMessage.getTextLength = ours;
+    }
+  });
+});

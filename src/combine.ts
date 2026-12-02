@@ -1,4 +1,4 @@
-import printMessage from 'print-message';
+import printMessage from './printMessage.js';
 import { pathToFileURL } from 'url';
 import crawlSitemap from './crawlers/crawlSitemap.js';
 import crawlDomain from './crawlers/crawlDomain.js';
