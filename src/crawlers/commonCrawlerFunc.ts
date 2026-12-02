@@ -1747,9 +1747,10 @@ export const runAxeScript = async ({
 export const createCrawleeSubFolders = async (
   _randomToken: string,
   requestQueueName: string = 'crawlee_rq',
+  existingRequestQueue?: RequestQueue,
 ): Promise<{ dataset: Dataset; requestQueue: RequestQueue }> => {
   const dataset = await Dataset.open('crawlee');
-  const requestQueue = await RequestQueue.open(requestQueueName);
+  const requestQueue = existingRequestQueue ?? await RequestQueue.open(requestQueueName);
   return { dataset, requestQueue };
 };
 

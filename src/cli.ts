@@ -318,6 +318,8 @@ const scanInit = async (argvs: Answers): Promise<string | undefined> => {
       );
       const { ScanProgressTracker } = await import('./resume/progress.js');
       data.scanProgress = await ScanProgressTracker.open(configuration.scanId, workingDirectory);
+      const { ScanDiscoveryQueue } = await import('./resume/discovery.js');
+      data.scanDiscovery = await ScanDiscoveryQueue.open(configuration.scanId, workingDirectory, 'crawlDomain');
       console.log(JSON.stringify({
         event: 'resume.scan.initialized',
         scanId: configuration.scanId,
@@ -327,6 +329,8 @@ const scanInit = async (argvs: Answers): Promise<string | undefined> => {
         configurationPath,
         workingDirectory,
         progressDatabasePath: path.join(workingDirectory, 'progress.sqlite'),
+        discoveryStorageDirectory: data.scanDiscovery.storageDirectory,
+        discoveryStatePath: data.scanDiscovery.statePath,
       }, null, 2));
       console.log('[resume-poc] Local page tracking enabled. Checkpoint publication and resume execution are not implemented yet.');
     } catch (error) {
@@ -343,7 +347,11 @@ const scanInit = async (argvs: Answers): Promise<string | undefined> => {
   try {
     await combineRun(data, screenToScan);
   } finally {
-    data.scanProgress?.close();
+    try {
+      await data.scanDiscovery?.close();
+    } finally {
+      data.scanProgress?.close();
+    }
   }
 
   return getStoragePath(data.randomToken);

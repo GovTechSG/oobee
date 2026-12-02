@@ -26,6 +26,7 @@ import { SUPPORTED_LANGUAGES, getLanguage, isSupportedLanguage, setLanguage } fr
 import { initCliLanguage, tc } from './i18n/cliText.js';
 import { langFromArgv } from './i18n/detectLocale.js';
 import type { ScanProgressTracker } from './resume/progress.js';
+import type { ScanDiscoveryQueue } from './resume/discovery.js';
 
 export type Answers = {
   headless: boolean;
@@ -62,6 +63,7 @@ export type Answers = {
 
 export type Data = {
   scanProgress?: ScanProgressTracker;
+  scanDiscovery?: ScanDiscoveryQueue;
   type: ScannerTypes;
   url: string;
   entryUrl: string;

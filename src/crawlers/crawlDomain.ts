@@ -57,6 +57,7 @@ import { capturePageData } from './pageCapture.js';
 import { registerCrawler, unregisterCrawler, isShutdownRequested } from '../shutdownController.js';
 import { addUrlGuardScript } from './guards/urlGuard.js';
 import type { ScanProgressTracker } from '../resume/progress.js';
+import type { ScanDiscoveryQueue } from '../resume/discovery.js';
 
 const ALLOWED_NAV_PROTOCOLS = new Set(['http:', 'https:']);
 const CLICK_PASS_LABEL_PREFIX = '__clickpass__';
@@ -100,6 +101,7 @@ const crawlDomain = async ({
   ruleset = [],
   requestQueueName,
   scanProgress,
+  scanDiscovery,
 }: {
   url: string;
   randomToken: string;
@@ -123,19 +125,20 @@ const crawlDomain = async ({
   ruleset?: RuleFlags[];
   requestQueueName?: string;
   scanProgress?: ScanProgressTracker;
+  scanDiscovery?: ScanDiscoveryQueue;
 }) => {
   const crawlStartTime = Date.now();
   let dataset: crawlee.Dataset;
   let urlsCrawled: UrlsCrawled;
   const { requestQueue }: { requestQueue: crawlee.RequestQueue } =
-    await createCrawleeSubFolders(randomToken, requestQueueName);
+    await createCrawleeSubFolders(randomToken, requestQueueName, scanDiscovery?.queue);
   let durationExceeded = false;
 
   if (fromCrawlIntelligentSitemap) {
     dataset = datasetFromIntelligent;
     urlsCrawled = urlsCrawledFromIntelligent;
   } else {
-    ({ dataset } = await createCrawleeSubFolders(randomToken, requestQueueName));
+    ({ dataset } = await createCrawleeSubFolders(randomToken, requestQueueName, scanDiscovery?.queue));
     urlsCrawled = { ...constants.urlsCrawledObj };
   }
 
@@ -194,6 +197,7 @@ const crawlDomain = async ({
     skipNavigation: isUrlPdf(url),
     label: url,
   });
+  if (scanDiscovery) await scanDiscovery.saveState();
 
   const customEnqueueLinksByClickingElements = async (
     currentPage: Page,
@@ -395,7 +399,9 @@ const crawlDomain = async ({
     page: Page,
     enqueueLinks: PlaywrightCrawlingContext['enqueueLinks'],
     browserContext: BrowserContext,
+    request?: crawlee.Request,
   ) => {
+    if (request) scanDiscovery?.setDiscoveryComplete(request, false);
     // Crawlee builds its strategy filter as a glob from the origin, and minimatch
     // reads "[::1]" as a character class, so every link on an IPv6-literal site
     // was dropped. For those hosts, filter with isFollowStrategy ourselves.
@@ -460,10 +466,11 @@ const crawlDomain = async ({
           try {
             await customEnqueueLinksByClickingElements(page, browserContext);
           } catch {
-            // do nothing;
+            return;
           }
         }
       }
+      if (request && !page.isClosed()) scanDiscovery?.setDiscoveryComplete(request, true);
     } catch {
       // No logging for this case as it is best effort to handle dynamic client-side JavaScript redirects and clicks.
       // Handles browser page object been closed.
@@ -762,6 +769,7 @@ const crawlDomain = async ({
         const pageStatusCode = response?.status();
         const pageMessage = response?.statusText() || '';
         const browserContext: BrowserContext = page.context();
+        if (scanDiscovery) scanDiscovery.setDiscoveryComplete(request, false);
         const errorsBeforeRequest = urlsCrawled.error.length;
         const exclusionsBeforeRequest = urlsCrawled.userExcluded.length;
         try {
@@ -836,7 +844,7 @@ const crawlDomain = async ({
 
           // Second-pass requests: only do click-discovery, skip scanning
           if (request.label?.startsWith(CLICK_PASS_LABEL_PREFIX)) {
-            await enqueueProcess(page, enqueueLinks, browserContext);
+            await enqueueProcess(page, enqueueLinks, browserContext, request);
             return;
           }
 
@@ -867,13 +875,13 @@ const crawlDomain = async ({
 
           // if URL has already been scanned
           if (scannedUrlSet.has(normUrl(request.url))) {
-            await enqueueProcess(page, enqueueLinks, browserContext);
+            await enqueueProcess(page, enqueueLinks, browserContext, request);
             return;
           }
 
           if (isDisallowedInRobotsTxt(request.url)) {
             recordUserExcluded(urlsCrawled, request.url, 4);
-            await enqueueProcess(page, enqueueLinks, browserContext);
+            await enqueueProcess(page, enqueueLinks, browserContext, request);
             return;
           }
 
@@ -949,7 +957,7 @@ const crawlDomain = async ({
               urlScanned: request.url,
             });
 
-            await enqueueProcess(page, enqueueLinks, browserContext);
+            await enqueueProcess(page, enqueueLinks, browserContext, request);
             return;
           }
 
@@ -1194,7 +1202,7 @@ const crawlDomain = async ({
 
           if (followRobots)
             await getUrlsFromRobotsTxt(request.url, browser, userDataDirectory, extraHTTPHeaders, url);
-          await enqueueProcess(page, enqueueLinks, browserContext);
+          await enqueueProcess(page, enqueueLinks, browserContext, request);
         } catch (e) {
           if (scanProgress?.failure) {
             isAbortingScanNow = true;
@@ -1586,6 +1594,11 @@ const crawlDomain = async ({
   }
 
   if (!fromCrawlIntelligentSitemap) {
+    if (scanDiscovery) {
+      const snapshot = await scanDiscovery.saveState();
+      const queueState = snapshot.queues[0];
+      console.log(`[resume-poc] Discovery saved: ${queueState.handledRequests} handled, ${queueState.pendingRequests} pending (${scanDiscovery.statePath})`);
+    }
     guiInfoLog(guiInfoStatusTypes.COMPLETED, {});
   }
 
