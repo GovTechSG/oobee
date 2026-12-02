@@ -2,6 +2,11 @@ name: Bump Package Version
 
 on:
   workflow_dispatch:  # Trigger manually from GitHub UI
+    inputs:
+      version:
+        description: 'Optional version to bump to (e.g., 1.2.3). Defaults to the next patch version.'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -34,10 +39,21 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Bump patch version
+      - name: Bump version
         id: bump
+        env:
+          RAW_VERSION: ${{ github.event.inputs.version }}
         run: |
-          new_version=$(npm version patch --no-git-tag-version)
+          if [[ -n "$RAW_VERSION" ]]; then
+            # Allow only a semver literal or an npm-version keyword.
+            if [[ ! "$RAW_VERSION" =~ ^([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?|major|minor|patch|premajor|preminor|prepatch|prerelease)$ ]]; then
+              echo "Invalid version input: $RAW_VERSION" >&2
+              exit 1
+            fi
+            new_version=$(npm version "$RAW_VERSION" --no-git-tag-version)
+          else
+            new_version=$(npm version patch --no-git-tag-version)
+          fi
           echo "version=$new_version" >> "$GITHUB_OUTPUT"
 
       - name: Generate oobee-client-scanner.js
@@ -61,7 +77,8 @@ jobs:
           git checkout -b "$BRANCH"
           git add package.json package-lock.json oobee-client-scanner.js oobee-client-scanner.js.sha384
           git commit -m "chore: bump version $CURRENT_VERSION → $NEW_VERSION"
-          git push origin "$BRANCH"
+          # A failed earlier run can leave this bot-owned branch behind; replace it.
+          git push --force-with-lease origin "$BRANCH"
           echo "BRANCH=$BRANCH" >> $GITHUB_ENV
 
       - name: Authenticate GitHub CLI
@@ -74,6 +91,10 @@ jobs:
           NEW_VERSION: ${{ steps.bump.outputs.version }}
           BASE_REF: ${{ github.ref_name }}
         run: |
+          if [ -n "$(gh pr list --head "$BRANCH" --base "$BASE_REF" --state open --json number --jq '.[0].number')" ]; then
+            echo "An open pull request for $BRANCH already exists; the push above updated it."
+            exit 0
+          fi
           gh pr create \
             --title "chore: bump version to $NEW_VERSION" \
             --body "Automated version bump from $CURRENT_VERSION to $NEW_VERSION." \
