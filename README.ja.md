@@ -481,7 +481,7 @@ Oobee バージョン: <version>
 
 #### CLI の言語
 
-`npm run cli -- --help` と CLI の検証メッセージは、英語または日本語で表示されます。言語は次の順序で決まります。
+`npm run cli -- --help`、CLI の検証メッセージ、`npm run start` の対話形式の質問は、英語または日本語で表示されます（例: `npm run start -- --lang ja`）。言語は次の順序で決まります。
 
 1. `-n, --lang`（例: `--lang ja`、`--lang en`）。
 2. 環境変数 `OOBEE_LANG`。

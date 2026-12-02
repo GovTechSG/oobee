@@ -162,7 +162,7 @@ const getNewUserQuestions = (): Question[] => [
     message: tc('interactive.name'),
     validate: (name: string): string | boolean => {
       if (!validName(name)) {
-        return tc('interactive.invalidName');
+        return tc('messages.invalidName');
       }
       return true;
     },

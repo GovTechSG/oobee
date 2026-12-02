@@ -114,7 +114,6 @@
     "invalidUrl": "Invalid URL",
     "customFlowLabel": "Give a preferred label to your custom scan flow (Optional)",
     "name": "Name:",
-    "email": "Email:",
-    "invalidName": "Invalid name. Please provide a valid name. Only alphabets in under 50 characters allowed."
+    "email": "Email:"
   }
 }
