@@ -473,6 +473,12 @@ checkpoints/scan-001/
   scan-config.json
   working/
     progress.sqlite
+    crawlee-queues.json
+    crawlee/
+      request_queues/
+        crawlDomain/
+          __metadata__.json
+          <request-id>.json
     findings/
       <hash>.json
 ```
@@ -482,6 +488,28 @@ checkpoints/scan-001/
 `working/progress.sqlite` tracks known URLs as `pending`, `in_progress`, `scanned`, `failed` or `excluded`, including navigation attempt counts, actual HTTP status, reason and findings reference. Domain discovery adds URLs as they become known; it does not know every URL at startup. HTTP failures such as 403, 404, 429 and 500 are recorded as failed; HTTP 410 is excluded. Policy exclusions, such as unsupported content, remain separate from HTTP failures.
 
 `working/findings/<hash>.json` retains one page's axe result payload, including passed results, with its scan ID, URL, resolved URL and scan time. Oobee finishes writing the JSON before SQLite marks the page scanned. SQLite references identify the accepted findings; files without a reference are not accepted page results. Failed pages have no successful findings reference.
+
+`working/crawlee/` contains Crawlee's native discovery queue, persisted as requests are added and processed. The caller supplies the queue name; the current Website integration uses `crawlDomain`. It is separate from the existing report dataset, so normal results-folder cleanup does not remove this queue. Each request retains its URL, unique key, label/user data, retries and handled marker.
+
+`working/crawlee-queues.json` is a readable export captured after the starting URL is queued and again when the crawl ends. It includes queue counts and request records tagged `pending` or `handled`. These are Crawlee work states: a handled request can have failed its accessibility scan, and a pending request can already have saved findings while discovery is unfinished. Separate retry requests can share a URL, so queue counts can differ from SQLite's unique-URL counts.
+
+Its `schemaVersion: 1` identifies the first version of our exported JSON structure. Increment it when introducing an incompatible structure change. The future restore reader must check this version and explicitly migrate older formats or reject unsupported versions with a clear error. This value is independent of the SQLite schema version, Crawlee version and Oobee version; restore/version validation is not implemented yet.
+
+`request.userData.oobeeDiscoveryComplete` records whether the request finished its discovery phase. A false value retains unfinished discovery even if Oobee catches the discovery error and Crawlee subsequently marks the request handled. Future resume selection will combine this information with SQLite outcomes to retain successful findings while continuing discovery.
+
+To inspect the exported queue after a scan:
+
+```shell
+node --input-type=module -e "
+  import { readFileSync } from 'node:fs';
+  const state = JSON.parse(readFileSync('./checkpoints/scan-001/working/crawlee-queues.json', 'utf8'));
+  console.table(state.queues.flatMap(queue => queue.requests.map(item => ({
+    url: item.request.url,
+    queueState: item.state,
+    discoveryComplete: item.request.userData?.oobeeDiscoveryComplete ?? false
+  }))));
+"
+```
 
 To inspect progress after a scan (no separate SQLite CLI installation needed):
 
@@ -494,7 +522,7 @@ node --input-type=module -e "
 "
 ```
 
-This milestone supports HTML-only website scans. Crawlee queue restoration, checkpoints every X outcomes and resume execution are not implemented yet; the checkpoint interval is saved for later use. Reusing an existing checkpoint directory for a new scan is refused. `--resume-preview` remains read-only; S3 and other scanner types currently support previews only when opting into this POC.
+This milestone supports HTML-only website scans. Native queue files retain working discovery state, but the readable export is not yet refreshed every X outcomes or published with SQLite and findings as a checkpoint. Restoring a published checkpoint and executing `-c resume` remain later milestones; the checkpoint interval is saved for later use. Reusing an existing checkpoint directory for a new scan is refused. `--resume-preview` remains read-only; S3 and other scanner types currently support previews only when opting into this POC.
 
 ### Basic Auth
 

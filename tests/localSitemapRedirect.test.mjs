@@ -57,9 +57,12 @@ const worker = `
   constants.exportDirectory = path.join(config.dir, 'results');
   process.env.CRAWLEE_STORAGE_DIR = constants.exportDirectory;
   let scanProgress;
+  let scanDiscovery;
   if (config.trackProgress) {
     const { ScanProgressTracker } = await load('resume/progress.js');
     scanProgress = await ScanProgressTracker.open('discovery-test', path.join(config.dir, 'working'));
+    const { ScanDiscoveryQueue } = await load('resume/discovery.js');
+    scanDiscovery = await ScanDiscoveryQueue.open('discovery-test', path.join(config.dir, 'working'), 'crawlDomain');
   }
   const { urlsCrawled } = await crawl({
     ...(config.domain ? { url: config.url, safeMode: true } : config.sitemapDefaults || config.remote
@@ -73,11 +76,14 @@ const worker = `
     includeScreenshots: false, extraHTTPHeaders: {},
     ...(config.strategy && { strategy: config.strategy }),
     ...(scanProgress && { scanProgress }),
+    ...(scanDiscovery && { scanDiscovery }),
   });
   fs.writeFileSync(path.join(config.dir, 'outcome.json'), JSON.stringify({
     ...urlsCrawled,
     ...(scanProgress && { progress: scanProgress.getPages() }),
+    ...(scanDiscovery && { discovery: JSON.parse(fs.readFileSync(scanDiscovery.statePath, 'utf8')) }),
   }));
+  await scanDiscovery?.close();
   scanProgress?.close();
   // Crawlee's shared local proxy keeps the worker alive after run() resolves.
   process.exit(0);
@@ -269,6 +275,16 @@ for (const strategy of ['same-domain', 'same-hostname']) {
     const scannedUrls = new Set(result.scanned.map(page => page.url));
     const expectedUrls = [proxy, ...internalUrls, ...(strategy === 'same-domain' ? [destination] : [])];
     assert.deepEqual(result.progress.map(page => page.url).sort(), expectedUrls.sort());
+    const queueState = result.discovery.queues[0];
+    assert.deepEqual(queueState.requests.map(item => item.request.url).sort(), expectedUrls.sort());
+    assert.equal(queueState.totalRequests, expectedUrls.length);
+    assert.ok(queueState.pendingRequests > 0);
+    const seedRequest = queueState.requests.find(item => item.request.url === proxy);
+    assert.equal(seedRequest.request.userData.oobeeDiscoveryComplete, true);
+    for (const item of queueState.requests) {
+      if (item.state === 'handled') assert.ok(item.request.handledAt);
+      else assert.equal(item.request.handledAt, undefined);
+    }
     for (const page of result.progress) {
       assert.equal(page.status, scannedUrls.has(page.url) ? 'scanned' : 'pending');
       assert.equal(page.attempts, scannedUrls.has(page.url) ? 1 : 0);

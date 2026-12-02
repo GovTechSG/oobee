@@ -23,6 +23,7 @@ import combineRun from './combine.js';
 import { BrowserTypes, FileTypes, RuleFlags, ScannerTypes } from './constants/constants.js';
 import { DeviceDescriptor } from './types/types.js';
 import type { ScanProgressTracker } from './resume/progress.js';
+import type { ScanDiscoveryQueue } from './resume/discovery.js';
 
 export type Answers = {
   headless: boolean;
@@ -58,6 +59,7 @@ export type Answers = {
 
 export type Data = {
   scanProgress?: ScanProgressTracker;
+  scanDiscovery?: ScanDiscoveryQueue;
   type: ScannerTypes;
   url: string;
   entryUrl: string;
