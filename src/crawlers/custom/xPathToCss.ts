@@ -89,13 +89,19 @@ export default function xPathToCss(expr: string) {
     const css = [];
     let position = 0;
     let nodes;
+    const part = xPathArr[xindex].trim();
+    prog.lastIndex = 0;
+    let consumed = 0;
 
-    while ((nodes = prog.exec(xPathArr[xindex]))) {
+    while ((nodes = prog.exec(part))) {
       let attr;
 
-      if (!nodes && position === 0) {
+      // exec() with the g flag silently skips steps it can't parse (e.g. an id
+      // containing `$`), which would yield a selector like " > div > a".
+      if (nodes.index !== consumed || nodes[0] === '') {
         throw new Error(`Invalid or unsupported XPath: ${expr}`);
       }
+      consumed = prog.lastIndex;
 
       const match = {
         node: nodes[5],
@@ -175,7 +181,7 @@ export default function xPathToCss(expr: string) {
 
     const result = css.join('');
 
-    if (result === '') {
+    if (result === '' || consumed !== part.length) {
       throw new Error('Invalid or unsupported XPath');
     }
 

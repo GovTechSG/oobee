@@ -11,8 +11,17 @@ export function findElementByCssSelector(cssSelector: string): string | null {
     cssSelector = inFrames.remainingSelector;
   }
 
+  // An invalid selector must not throw: it would abort axe for the whole page.
+  const safeQuery = (root: ParentNode): Element | null => {
+    try {
+      return root.querySelector(cssSelector);
+    } catch {
+      return null;
+    }
+  };
+
   // Query the element in the document (including inside frames)
-  let element = doc.querySelector(cssSelector);
+  let element = safeQuery(doc);
 
   // Handle Shadow DOM if the element is not found
   if (!element) {
@@ -28,7 +37,7 @@ export function findElementByCssSelector(cssSelector: string): string | null {
 
     // Search inside each shadow root for the element
     for (const shadowRoot of shadowRoots) {
-      const shadowElement = shadowRoot.querySelector(cssSelector);
+      const shadowElement = safeQuery(shadowRoot);
       if (shadowElement) {
         element = shadowElement; // Found the element inside shadow DOM
         break;
