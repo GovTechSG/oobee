@@ -99,7 +99,8 @@ RUN npm install --omit=dev
 
 # Copy source and compile TypeScript
 COPY --chown=purple:purple . .
-RUN npm run build || true # true exits with code 0 - workaround for TS errors
+# Fail the image build if oobee doesn't compile, instead of shipping an image with no dist/cli.js.
+RUN npm run build && node dist/cli.js --help > /dev/null
 
 # Distrust the 8 compromised eMudhra intermediate CA certificates in Chrome's
 # NSS database. Trust flag "p,p,p" = explicitly prohibited for SSL, email and
