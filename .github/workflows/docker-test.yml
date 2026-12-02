@@ -23,14 +23,11 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v2
 
-      - name: Build and run Docker container
-        run: |
-          # Build your Docker image (replace 'oobee' and 'Dockerfile' with your image name and Dockerfile path)
-          docker build -t oobee .
-          # Run the Docker container (adjust any options as needed)
-          docker run -dit --name oobee-container oobee
-        # Ensure the Docker container is running before running the next step
-        continue-on-error: true
+      - name: Build Docker image
+        run: docker build -t oobee .
+
+      - name: Start Docker container
+        run: docker run -dit --name oobee-container oobee
 
       - name: Run Node CLI command inside the Docker container
         # asgard-0014: pass GitHub Actions context values through the env block
