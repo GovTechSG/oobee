@@ -159,23 +159,23 @@ Oobee は、対象の URL に対して次のようにスキャンを実行でき
 
 ### スキャンの選択
 
-矢印キーで操作できます。対話モード（`npm start`）の質問は英語で表示されます。
+矢印キーで操作できます。対話モード（`npm start`）の質問は、[CLI の言語](#cli-の言語)の設定に従って日本語または英語で表示されます（例: `npm start -- --lang ja`）。
 
 ```shell
 % npm start
-┌────────────────────────────────────────────────────────────┐
-│  Oobee (ver      )                                   │
-│  We recommend using Chrome browser for the best experience.│
-│                                                            │
-│ Welcome back User!                                       │
-│ (Refer to readme.txt on how to change your profile)        │
-└────────────────────────────────────────────────────────────┘
-? What would you like to scan? (Use arrow keys)
-❯ Sitemap
-  Website
-  Custom
-  Intelligent
-  Localfile
+┌─────────────────────────────────────────────────────────────────────┐
+│ Oobee（バージョン <version>）                                       │
+│ 快適にご利用いただくため、Chrome ブラウザーの使用をおすすめします。 │
+│                                                                     │
+│ おかえりなさい、User さん！                                         │
+│ （プロフィールの変更方法は readme.txt を参照してください）          │
+└─────────────────────────────────────────────────────────────────────┘
+? 何をスキャンしますか？ (Use arrow keys)
+❯ サイトマップ
+  ウェブサイト
+  カスタムフロー
+  インテリジェント
+  ローカルファイル
 ```
 
 ### ヘッドレスモード
@@ -183,120 +183,114 @@ Oobee は、対象の URL に対して次のようにスキャンを実行でき
 ヘッドレスモードでは、スキャンをバックグラウンドで実行できます。スクレイピングの様子を確認したい場合は `n` を入力してください。
 
 ```shell
- % npm start
-┌────────────────────────────────────────────────────────────┐
-│ Oobee (ver      )                                    │
-│ We recommend using Chrome browser for the best experience. │
-│                                                            │
-│ Welcome back User!                                         │
-│ (Refer to readme.txt on how to change your profile)        │
-└────────────────────────────────────────────────────────────┘
-? What would you like to scan? Sitemap
-? Do you want oobee to run in the background? (Y/n) No
+% npm start
+┌─────────────────────────────────────────────────────────────────────┐
+│ Oobee（バージョン <version>）                                       │
+│ 快適にご利用いただくため、Chrome ブラウザーの使用をおすすめします。 │
+│                                                                     │
+│ おかえりなさい、User さん！                                         │
+│ （プロフィールの変更方法は readme.txt を参照してください）          │
+└─────────────────────────────────────────────────────────────────────┘
+? 何をスキャンしますか？ サイトマップ
+? Oobee をバックグラウンドで実行しますか？ (Y/n) No
 ```
 
 ### サイトマップのスキャン
 
 ```shell
 % npm start
-┌────────────────────────────────────────────────────────────┐
-│ Oobee (ver      )                                     │
-│ We recommend using Chrome browser for the best experience. │
-│                                                            │
-│ Welcome back User!                                         │
-│ (Refer to readme.txt on how to change your profile)        │
-└────────────────────────────────────────────────────────────┘
-? What would you like to scan? Sitemap
-? Do you want oobee to run in the background? No
-? Which screen size would you like to scan? (Use arrow keys) Desktop
-? Please enter URL or file path to sitemap, or drag and drop a sitemap file here:  https://www.sitemaps.org/sitemap.xml
+┌─────────────────────────────────────────────────────────────────────┐
+│ Oobee（バージョン <version>）                                       │
+│ 快適にご利用いただくため、Chrome ブラウザーの使用をおすすめします。 │
+│                                                                     │
+│ おかえりなさい、User さん！                                         │
+│ （プロフィールの変更方法は readme.txt を参照してください）          │
+└─────────────────────────────────────────────────────────────────────┘
+? 何をスキャンしますか？ サイトマップ
+? Oobee をバックグラウンドで実行しますか？ No
+? どの画面サイズでスキャンしますか？（矢印キーで選択） デスクトップ
+? サイトマップの URL またはファイルパスを入力するか、サイトマップのファイルをここにドラッグ＆ドロップしてください:  https://www.sitemaps.org/sitemap.xml
 
 
- Scanning website...
+ ウェブサイトをスキャンしています...
 
-
- Fetching URLs. This might take some time...
-
-
-Scanning website...
-
-#oobee will then start scraping from the file link provided above.
-#Console results
+#この後、上で指定したファイルのリンクからスクレイピングが始まります。
+#コンソールに結果が表示されます
 
 ```
 
 指定したサイトマップの URL が無効な場合は、有効な値を入力するようエラーメッセージが表示されます。
 
 ```shell
->> Invalid sitemap format. Please provide a URL with a valid sitemap.
+>> サイトマップの URL の形式が無効です。.XML または .TXT で終わる有効なサイトマップの URL を入力してください（例: https://www.example.com/sitemap.xml）。
 ```
 
 ### ウェブサイトのスキャン
 
 ```shell
 % npm start
-┌────────────────────────────────────────────────────────────┐
-│ Oobee (ver      )                                    │
-│ We recommend using Chrome browser for the best experience. │
-│                                                            │
-│ Welcome back User!                                         │
-│ (Refer to readme.txt on how to change your profile)        │
-└────────────────────────────────────────────────────────────┘
-? What would you like to scan? Website
-? Do you want oobee to run in the background? Yes
-? Which screen size would you like to scan? (Use arrow keys) Desktop
-? Please enter URL of website:  https://www.domain.org
+┌─────────────────────────────────────────────────────────────────────┐
+│ Oobee（バージョン <version>）                                       │
+│ 快適にご利用いただくため、Chrome ブラウザーの使用をおすすめします。 │
+│                                                                     │
+│ おかえりなさい、User さん！                                         │
+│ （プロフィールの変更方法は readme.txt を参照してください）          │
+└─────────────────────────────────────────────────────────────────────┘
+? 何をスキャンしますか？ ウェブサイト
+? Oobee をバックグラウンドで実行しますか？ Yes
+? どの画面サイズでスキャンしますか？（矢印キーで選択） デスクトップ
+? ウェブサイトの URL を入力してください:  https://www.domain.org
 
 ```
 
 指定したウェブサイトの URL が無効な場合は、有効な値を入力するようエラーメッセージが表示されます。
 
 ```shell
->> Cannot resolve URL. Please provide a valid URL.
+>> URL にアクセスできません。ウェブサイトが存在するか確認してください。
 ```
 
 ### モバイルデバイスを指定したスキャン
 
 ```shell
 % npm start
-┌────────────────────────────────────────────────────────────┐
-│ Oobee (ver      )                                   │
-│ We recommend using Chrome browser for the best experience. │
-│                                                            │
-│ Welcome back User!                                         │
-│ (Refer to readme.txt on how to change your profile)        │
-└────────────────────────────────────────────────────────────┘
-? What would you like to scan? Website
-? Do you want oobee to run in the background? No
-? Which screen size would you like to scan? (Use arrow keys) (Use arrow keys)
-❯ Desktop
-  Mobile
-  Custom
+┌─────────────────────────────────────────────────────────────────────┐
+│ Oobee（バージョン <version>）                                       │
+│ 快適にご利用いただくため、Chrome ブラウザーの使用をおすすめします。 │
+│                                                                     │
+│ おかえりなさい、User さん！                                         │
+│ （プロフィールの変更方法は readme.txt を参照してください）          │
+└─────────────────────────────────────────────────────────────────────┘
+? 何をスキャンしますか？ ウェブサイト
+? Oobee をバックグラウンドで実行しますか？ No
+? どの画面サイズでスキャンしますか？（矢印キーで選択） (Use arrow keys)
+❯ デスクトップ
+  モバイル
+  カスタム
 ```
 
-既定のモバイル画面サイズでスキャンするには `Mobile` を、デバイスを選ぶかビューポートの幅を指定するには `Custom` を選択します。
+既定のモバイル画面サイズでスキャンするには `モバイル` を、デバイスを選ぶかビューポートの幅を指定するには `カスタム` を選択します。
 
 ### カスタムフロー
 
 カスタムフローでは、ブラウザーで目的の各ページのスキャンボタンをクリックしてスキャンを開始することで、ユーザージャーニーを指定できます。ユーザーの操作やフォームの入力が必要なウェブサイトのスキャンに便利です。
 
-1. まず、メニューで `Custom` を選択します。
+1. まず、メニューで `カスタムフロー` を選択します。
 
 ```shell
 % npm start
-┌────────────────────────────────────────────────────────────┐
-│ Oobee (ver      )                                   │
-│ We recommend using Chrome browser for the best experience. │
-│                                                            │
-│ Welcome back User!                                         │
-│ (Refer to readme.txt on how to change your profile)        │
-└────────────────────────────────────────────────────────────┘
-? What would you like to scan?
-  Sitemap
-  Website
-❯ Custom
-  Intelligent
-  Localfile
+┌─────────────────────────────────────────────────────────────────────┐
+│ Oobee（バージョン <version>）                                       │
+│ 快適にご利用いただくため、Chrome ブラウザーの使用をおすすめします。 │
+│                                                                     │
+│ おかえりなさい、User さん！                                         │
+│ （プロフィールの変更方法は readme.txt を参照してください）          │
+└─────────────────────────────────────────────────────────────────────┘
+? 何をスキャンしますか？
+  サイトマップ
+  ウェブサイト
+❯ カスタムフロー
+  インテリジェント
+  ローカルファイル
 ```
 
 1. スキャンを開始するページの URL を入力します。
@@ -408,8 +402,9 @@ Oobee バージョン: <version>
                                      none -
                                      生成されるレポートに追加機能を一切含めない
   [文字列] [選択してください: "screenshots", "none"] [デフォルト: "screenshots"]
-  -q, --metadata                     テレメトリー用の追加のスキャンメタデータを
-                                     含む JSON 文字列。既定は "{}" です
+  -q, --metadata                     非推奨で無視されます。以前はテレメトリー用
+                                     の追加のスキャンメタデータを含む JSON
+                                     文字列でした。既定は "{}" です
                                                      [文字列] [デフォルト: "{}"]
   -r, --followRobots                 robots.txt が存在する場合、クローラーはその
                                      ルールに従います。[yes / no]

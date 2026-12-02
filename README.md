@@ -398,9 +398,10 @@ Options:
                                      none - Exclude all additional features in
                                      the generated report
               [string] [choices: "screenshots", "none"] [default: "screenshots"]
-  -q, --metadata                     Json string that contains additional scan
-                                     metadata for telemetry purposes. Defaults
-                                     to "{}"            [string] [default: "{}"]
+  -q, --metadata                     Deprecated and ignored. Previously a JSON
+                                     string of additional scan metadata for
+                                     telemetry. Defaults to "{}"
+                                                        [string] [default: "{}"]
   -r, --followRobots                 Crawler adheres to robots.txt rules if it
                                      exists. [yes / no] [string] [default: "no"]
   -m, --header                       The HTTP authentication header keys and
