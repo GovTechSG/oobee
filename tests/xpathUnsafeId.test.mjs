@@ -16,6 +16,7 @@ const load = p => import(pathToFileURL(path.join(root, 'dist', ...p.split('/')))
 const { default: xPathToCss } = await load('crawlers/custom/xPathToCss.js');
 const { findElementByCssSelector } = await load('crawlers/custom/findElementByCssSelector.js');
 const { framesCheck } = await load('crawlers/custom/framesCheck.js');
+const { escapeCssSelector } = await load('crawlers/custom/escapeCssSelector.js');
 const { flagUnlabelledClickableElements } = await load(
   'crawlers/custom/flagUnlabelledClickableElements.js',
 );
@@ -110,19 +111,23 @@ describe('unlabelled clickables under unsafe ids (browser)', () => {
         <div id="b1-$b2"><a data-k="2" href="/y"></a></div></div>
       <div id="b1-b3-$b2"><div><div data-k="3" style="cursor:pointer" onclick="1"></div></div></div>
       <div id="ok"><a data-k="4" href="/x"></a></div>
+      <div id="123button"><a data-k="5" href="/z"></a></div>
+      <div id="prefix-:r0:"><button data-k="6"></button></div>
+      <div id="a.1b"><a data-k="7" href="/w"></a></div>
     </body></html>`);
 
     const result = await page.evaluate(
-      async ({ flag, toCss, find, frames }) => {
+      async ({ flag, toCss, find, frames, esc }) => {
         console.error = console.warn = () => {};
         eval(frames);
         eval(find);
         const xPathToCss = eval(`(${toCss})`);
+        const escapeCssSelector = eval(`(${esc})`);
         const flagged = await eval(`(${flag})`)();
         return flagged.map(({ xpath, code }) => {
           let css = '';
           try {
-            css = xPathToCss(xpath);
+            css = escapeCssSelector(xPathToCss(xpath));
           } catch {}
           return { xpath, css, code, html: css ? findElementByCssSelector(css) : null };
         });
@@ -132,10 +137,18 @@ describe('unlabelled clickables under unsafe ids (browser)', () => {
         toCss: xPathToCss.toString(),
         find: findElementByCssSelector.toString(),
         frames: framesCheck.toString(),
+        esc: escapeCssSelector.toString(),
       },
     );
 
-    assert.ok(result.length >= 4, `expected the 4 clickables to be flagged, got ${result.length}`);
+    assert.ok(result.length >= 7, `expected the 7 clickables to be flagged, got ${result.length}`);
+    const xpaths = result.map(r => r.xpath);
+    for (const id of ['ok', '123button', 'prefix-:r0:', 'a.1b']) {
+      assert.ok(
+        xpaths.some(x => x.startsWith(`//*[@id="${id}"]/`)),
+        `convertible id "${id}" should keep the id shortcut: ${JSON.stringify(xpaths)}`,
+      );
+    }
     for (const r of result) {
       assert.ok(!r.xpath.includes('$'), `unsafe id leaked into xpath: ${r.xpath}`);
       assert.ok(r.css && !r.css.trim().startsWith('>'), `bad selector for ${r.xpath}: "${r.css}"`);
