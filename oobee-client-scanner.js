@@ -3,7 +3,7 @@
  * DO NOT EDIT MANUALLY. Re-generate with: node dist/generateOobeeClientScanner.js
  *
  * Embedded at generation time:
- *   App version : 0.11.27
+ *   App version : 0.11.28
  *   Sentry DSN  : (from OOBEE_CLIENT_SENTRY_DSN env var or constants.ts default)
  *   Sentry SDK  : @sentry/browser 10.58.0 (loaded from CDN at runtime)
  *
@@ -33254,7 +33254,9 @@
     function getXPath(element) {
         if (!element)
             return null;
-        if (element instanceof HTMLElement && element.id) {
+        // Only shortcut via ids xPathToCss + escapeCssSelector round-trip (incl.
+        // `123button`, React `:r0:`); others (e.g. OutSystems `$b1`) go positional.
+        if (element instanceof HTMLElement && element.id && /^[\w:][-\w:.]*$/.test(element.id)) {
             return `//*[@id="${element.id}"]`;
         }
         if (element === element.ownerDocument.body) {
@@ -34417,8 +34419,17 @@
         doc = inFrames.doc;
         cssSelector = inFrames.remainingSelector;
     }
+    // An invalid selector must not throw: it would abort axe for the whole page.
+    const safeQuery = (root) => {
+        try {
+            return root.querySelector(cssSelector);
+        }
+        catch {
+            return null;
+        }
+    };
     // Query the element in the document (including inside frames)
-    let element = doc.querySelector(cssSelector);
+    let element = safeQuery(doc);
     // Handle Shadow DOM if the element is not found
     if (!element) {
         const shadowRoots = [];
@@ -34431,7 +34442,7 @@
         });
         // Search inside each shadow root for the element
         for (const shadowRoot of shadowRoots) {
-            const shadowElement = shadowRoot.querySelector(cssSelector);
+            const shadowElement = safeQuery(shadowRoot);
             if (shadowElement) {
                 element = shadowElement; // Found the element inside shadow DOM
                 break;
@@ -34513,11 +34524,17 @@
         const css = [];
         let position = 0;
         let nodes;
-        while ((nodes = prog.exec(xPathArr[xindex]))) {
+        const part = xPathArr[xindex].trim();
+        prog.lastIndex = 0;
+        let consumed = 0;
+        while ((nodes = prog.exec(part))) {
             let attr;
-            if (!nodes && position === 0) {
+            // exec() with the g flag silently skips steps it can't parse (e.g. an id
+            // containing `$`), which would yield a selector like " > div > a".
+            if (nodes.index !== consumed || nodes[0] === '') {
                 throw new Error(`Invalid or unsupported XPath: ${expr}`);
             }
+            consumed = prog.lastIndex;
             const match = {
                 node: nodes[5],
                 idvalue: nodes[12] || nodes[3],
@@ -34593,7 +34610,7 @@
             position++;
         }
         const result = css.join('');
-        if (result === '') {
+        if (result === '' || consumed !== part.length) {
             throw new Error('Invalid or unsupported XPath');
         }
         cssSelectors.push(result);
@@ -34665,133 +34682,137 @@
     }
 };
       
-      function getReadabilityInterpretation(score) {
+      // Shared with the crawler (src/crawlers/custom/getAxeConfiguration.ts) so
+      // Oobee custom rules and their translations stay in one place.
+      function getAxeConfiguration({ enableWcagAaa = false, gradingReadabilityFlag = '', disableOobee = false, locale = undefined, oobeeTexts = undefined, }) {
+    // This function is serialised with .toString() and eval'd in the browser,
+    // so it must stay self-contained (no imports/closures over module scope).
+    const ruleText = (id, key, fallback) => oobeeTexts?.rules?.[id]?.[key] || fallback;
+    const checkText = (id, key, fallback) => oobeeTexts?.checks?.[id]?.[key] || fallback;
+    const runtimeText = (key, fallback) => oobeeTexts?.runtime?.[key] || fallback;
+    function getReadabilityInterpretation(score) {
         const num = parseFloat(score);
-        if (Number.isNaN(num)) return '';
-        if (num > 30) return 'It is targeted for junior college (JC) level comprehension and above.';
-        return 'It is targeted for university graduate level comprehension and above.';
-      }
-
-      function getAxeConfiguration({
-        enableWcagAaa = false,
-        gradingReadabilityFlag = '',
-        disableOobee = false,
-      }) {
-        return {
-          branding: {
+        if (Number.isNaN(num))
+            return '';
+        if (num > 30) {
+            return runtimeText('readabilityJC', 'It is targeted for junior college (JC) level comprehension and above.');
+        }
+        return runtimeText('readabilityUniversity', 'It is targeted for university graduate level comprehension and above.');
+    }
+    function getReadabilityFailMessage(score) {
+        return runtimeText('readabilityGradingFail', 'Text content is potentially difficult to read.\n  It scored {{score}} out of 50 on the Flesch-Kincaid Readability Test.\n  {{interpretation}}')
+            .replace('{{score}}', score)
+            .replace('{{interpretation}}', getReadabilityInterpretation(score));
+    }
+    return {
+        ...(locale ? { locale } : {}),
+        branding: {
             application: 'oobee',
-          },
-          checks: [
+        },
+        checks: [
             {
-              id: 'oobee-confusing-alt-text',
-              metadata: {
-                impact: 'serious',
-                messages: {
-                  pass: 'The image alt text is probably useful.',
-                  fail: "The image alt text set as 'img', 'image', 'picture', 'photo', or 'graphic' is confusing or not useful.",
-                },
-              },
-              evaluate: window.evaluateAltText,
-            },
-            {
-              id: 'oobee-accessible-label',
-              metadata: {
-                impact: 'serious',
-                messages: {
-                  pass: 'The clickable element has an accessible label.',
-                  fail: 'The clickable element does not have an accessible label.',
-                },
-              },
-              evaluate: (node) => {
-                return !node.dataset.flagged; // fail any element with a data-flagged attribute set to true
-              },
-            },
-            ...((enableWcagAaa && !disableOobee && gradingReadabilityFlag !== '')
-              ? [
-                  {
-                    id: 'oobee-grading-text-contents',
-                    metadata: {
-                      impact: 'moderate',
-                      messages: {
-                        pass: 'The text content is easy to understand.',
-                        fail: `Text content is potentially difficult to read.
-  It scored ${gradingReadabilityFlag} out of 50 on the Flesch-Kincaid Readability Test.
-  ${getReadabilityInterpretation(gradingReadabilityFlag)}`,
-                        incomplete: `Text content is potentially difficult to read.
-  It scored ${gradingReadabilityFlag} out of 50 on the Flesch-Kincaid Readability Test.
-  ${getReadabilityInterpretation(gradingReadabilityFlag)}`,
-                      },
+                id: 'oobee-confusing-alt-text',
+                metadata: {
+                    impact: 'serious',
+                    messages: {
+                        pass: checkText('oobee-confusing-alt-text', 'pass', 'The image alt text is probably useful.'),
+                        fail: checkText('oobee-confusing-alt-text', 'fail', "The image alt text set as 'img', 'image', 'picture', 'photo', or 'graphic' is confusing or not useful."),
                     },
-                    evaluate: (_node) => false,
-                  },
-                ]
-              : []),
-          ],
-          rules: [
-            { id: 'target-size', enabled: true },
-            {
-              id: 'oobee-confusing-alt-text',
-              selector: 'img[alt]',
-              enabled: true,
-              any: ['oobee-confusing-alt-text'],
-              tags: ['wcag2a', 'wcag111'],
-              metadata: {
-                description: 'Ensures image alt text is clear and useful.',
-                help: 'Image alt text must not be vague or unhelpful.',
-                helpUrl: 'https://www.deque.com/blog/great-alt-text-introduction/',
-              },
+                },
+                evaluate: evaluateAltText,
             },
             {
-              id: 'oobee-accessible-label',
-              // selector: '*', // to be set with the checker function output xpaths converted to css selectors
-              enabled: true,
-              any: ['oobee-accessible-label'],
-              tags: ['wcag2a', 'wcag211', 'wcag412'],
-              metadata: {
-                description: 'Ensures clickable elements have an accessible label.',
-                help: 'Clickable elements must have accessible labels.',
-                helpUrl: 'https://www.deque.com/blog/accessible-aria-buttons',
-              },
-            },
-            ...((enableWcagAaa && !disableOobee && gradingReadabilityFlag !== '')
-              ? [
-                  {
-                    id: 'oobee-grading-text-contents',
-                    selector: 'html',
-                    enabled: true,
-                    any: ['oobee-grading-text-contents'],
-                    tags: ['wcag2aaa', 'wcag315'],
-                    metadata: {
-                      description:
-                        'Text content should be easy to understand for individuals with education levels up to university graduates. If the text content is difficult to understand, provide supplemental content or a version that is easy to understand.',
-                      help: 'Text content should be clear and plain to ensure that it is easily understood.',
-                      helpUrl: 'https://www.wcag.com/uncategorized/3-1-5-reading-level/',
+                id: 'oobee-accessible-label',
+                metadata: {
+                    impact: 'serious',
+                    messages: {
+                        pass: checkText('oobee-accessible-label', 'pass', 'The clickable element has an accessible label.'),
+                        fail: checkText('oobee-accessible-label', 'fail', 'The clickable element does not have an accessible label.'),
                     },
-                  },
-                ]
-              : []),
-          ]
-            .filter(rule => (disableOobee ? !rule.id.startsWith('oobee') : true))
-            .concat(
-              enableWcagAaa
+                },
+                evaluate: (node) => {
+                    return !node.dataset.flagged; // fail any element with a data-flagged attribute set to true
+                },
+            },
+            ...((enableWcagAaa && gradingReadabilityFlag !== '')
                 ? [
                     {
-                      id: 'color-contrast-enhanced',
-                      enabled: true,
+                        id: 'oobee-grading-text-contents',
+                        metadata: {
+                            impact: 'moderate',
+                            messages: {
+                                pass: checkText('oobee-grading-text-contents', 'pass', 'The text content is easy to understand.'),
+                                fail: getReadabilityFailMessage(gradingReadabilityFlag),
+                                incomplete: getReadabilityFailMessage(gradingReadabilityFlag),
+                            },
+                        },
+                        evaluate: (_node) => false,
                     },
-                    {
-                      id: 'identical-links-same-purpose',
-                      enabled: true,
-                    },
-                    {
-                      id: 'meta-refresh-no-exceptions',
-                      enabled: true,
-                    },
-                  ]
-                : [],
-            ),
-        };
-      }
+                ]
+                : []),
+        ],
+        rules: [
+            { id: 'target-size', enabled: true },
+            {
+                id: 'oobee-confusing-alt-text',
+                selector: 'img[alt]',
+                enabled: true,
+                any: ['oobee-confusing-alt-text'],
+                tags: ['wcag2a', 'wcag111'],
+                metadata: {
+                    description: ruleText('oobee-confusing-alt-text', 'description', 'Ensures image alt text is clear and useful.'),
+                    help: ruleText('oobee-confusing-alt-text', 'help', 'Image alt text must not be vague or unhelpful.'),
+                    helpUrl: 'https://www.deque.com/blog/great-alt-text-introduction/',
+                },
+            },
+            {
+                id: 'oobee-accessible-label',
+                // selector: '*', // to be set with the checker function output xpaths converted to css selectors
+                enabled: true,
+                any: ['oobee-accessible-label'],
+                tags: ['wcag2a', 'wcag211', 'wcag412'],
+                metadata: {
+                    description: ruleText('oobee-accessible-label', 'description', 'Ensures clickable elements have an accessible label.'),
+                    help: ruleText('oobee-accessible-label', 'help', 'Clickable elements must have accessible labels.'),
+                    helpUrl: 'https://www.deque.com/blog/accessible-aria-buttons',
+                },
+            },
+            ...((enableWcagAaa && gradingReadabilityFlag !== '')
+                ? [{
+                        id: 'oobee-grading-text-contents',
+                        selector: 'html',
+                        enabled: true,
+                        any: ['oobee-grading-text-contents'],
+                        tags: ['wcag2aaa', 'wcag315'],
+                        metadata: {
+                            description: ruleText('oobee-grading-text-contents', 'description', 'Text content should be easy to understand for individuals with education levels up to university graduates. If the text content is difficult to understand, provide supplemental content or a version that is easy to understand.'),
+                            help: ruleText('oobee-grading-text-contents', 'help', 'Text content should be clear and plain to ensure that it is easily understood.'),
+                            helpUrl: 'https://www.wcag.com/uncategorized/3-1-5-reading-level/',
+                        },
+                    }]
+                : []),
+        ]
+            .filter(rule => (disableOobee ? !rule.id.startsWith('oobee') : true))
+            .concat(enableWcagAaa
+            ? [
+                {
+                    id: 'color-contrast-enhanced',
+                    enabled: true,
+                },
+                {
+                    id: 'identical-links-same-purpose',
+                    enabled: true,
+                },
+                {
+                    id: 'meta-refresh-no-exceptions',
+                    enabled: true,
+                },
+            ]
+            : []),
+    };
+}
+      window.oobeeAxeLocale = null;
+      window.oobeeTexts = {"rules":{},"checks":{},"runtime":{"readabilityGradingFail":"Text content is potentially difficult to read.\n  It scored {{score}} out of 50 on the Flesch-Kincaid Readability Test.\n  {{interpretation}}","readabilityJC":"It is targeted for junior college (JC) level comprehension and above.","readabilityUniversity":"It is targeted for university graduate level comprehension and above.","accessibleLabelHelpViolation":"Clickable elements (i.e. elements with mouse-click interaction) must have accessible labels.","accessibleLabelDescription":"Ensures clickable elements have an accessible label.","accessibleLabelFailure":"Fix any of the following:\n  The clickable element does not have an accessible label.","accessibleLabelMessage":"The clickable element does not have an accessible label.","targetSize":"Insufficient target size: {{width}}px by {{height}}px{{boxSizing}}.\n  Ensure it is at least 24px by 24px.","targetSizeBoxSizing":" (box-sizing: {{value}})","targetSizeSpacing":"\n  Target has insufficient space to its adjacent element of {{spacing}}px. Ensure it has a safe clickable space of at least 24px.","targetSizeInlineStyle":"\n  Current button style code snippet does not increase the hit area.\n  Remove the explicit width/height and use min-width: 24px; min-height: 24px instead.\n  Or place the visual content in a child <span> element.","validLang":"Value of lang attribute is not a valid language.\n  Use a registered IANA language code instead of \"{{langValue}}\".","validLangPrivateUse":"\n  Axe-core valid-lang rule also rejects private-use subtags.","validLangHint":"\n  Identify the actual language of this text and use its registered BCP 47 code (e.g., lang=\"it\" Italian, \"es\" Spanish, \"fr\" French, \"de\" German, \"zh\" Chinese, \"ja\" Japanese, \"ko\" Korean, \"pt\" Portuguese, \"ar\" Arabic).","contrastRecFg":"foreground text color to {{hex}} ({{rgb}})","contrastRecBg":"background to {{hex}} ({{rgb}})","contrastOr":" or ","contrastAnd":", and ","contrastListSep":"; ","contrastBold":"bold","contrastRegular":"regular","contrastExample":"foreground {{fg}} on {{bg}} at {{fontSize}} {{weight}} text","contrastBase":"Multiple text elements in this component fail WCAG 1.4.3 Color Contrast Minimum.\n  Normal text should meet or exceed {{targetRatio}} contrast ratio against its actual background.\n  The current text contrast ratio of {{currentRatio}} does not meet requirements. Failing combinations in this snippet include {{examples}}.","contrastRecommendation":"\n  Recommendation: Adjust {{list}}.","contrastNoteGradient":"gradient background detected ({{value}}): the sampled background color represents a single point — verify contrast at every gradient stop and position where text appears, then adjust the gradient stops or add a solid color fallback behind the text","contrastNoteAncestorGradient":"an ancestor provides a gradient background: the sampled background color may not match what is visually beneath the text — verify contrast against the actual rendered gradient","contrastNoteBgImage":"background image detected: contrast cannot be fully determined from a sampled color alone — ensure text remains readable across all image content and states","contrastNoteAncestorBgImage":"an ancestor has a background image: the effective background under this text may differ from the sampled value","contrastNoteOpacity":"opacity less than 1 detected on this element or an ancestor: the rendered contrast is lower than the computed color values indicate","contrastNoteBlend":"mix-blend-mode: {{value}} is applied: actual rendered colors depend on the underlying layers","contrastNoteBackdrop":"backdrop-filter: {{value}} is applied: the effective background appearance is modified","contrastNoteFilter":"CSS filter: {{value}} is applied to this element: rendered colors may differ from computed values","contrastRenderingComplexity":"\n  Rendering complexity: {{list}}.\n  The color fix recommendations above may not be accurate for this element — manual verification of the actual rendered contrast is strongly advised."}};
       window.getAxeConfiguration = getAxeConfiguration;
 
       async function runA11yScan(elementsToScan = [], gradingReadabilityFlag = '') {
@@ -34833,7 +34854,7 @@
           })
           .filter(item => item !== '');
   
-        (window).axe.configure((window).getAxeConfiguration({ disableOobee: (window).disableOobee, enableWcagAaa: (window).enableWcagAaa, gradingReadabilityFlag }));
+        (window).axe.configure((window).getAxeConfiguration({ disableOobee: (window).disableOobee, enableWcagAaa: (window).enableWcagAaa, gradingReadabilityFlag, locale: (window).oobeeAxeLocale || undefined, oobeeTexts: (window).oobeeTexts }));
         const axeScanResults = await (window).axe.run(elementsToScan, {
           resultTypes: ['violations', 'passes', 'incomplete'],
         });
@@ -34891,8 +34912,8 @@
             id: 'oobee-accessible-label',
             impact: 'serious',
             tags: ['wcag2a', 'wcag211', 'wcag412'],
-            description: 'Ensures clickable elements have an accessible label.',
-            help: 'Clickable elements (i.e. elements with mouse-click interaction) must have accessible labels.',
+            description: (window).oobeeTexts.runtime.accessibleLabelDescription,
+            help: (window).oobeeTexts.runtime.accessibleLabelHelpViolation,
             helpUrl: 'https://www.deque.com/blog/accessible-aria-buttons',
             nodes: escapedCssSelectors
               .map(cssSelector => {
@@ -34900,15 +34921,14 @@
                   html: (window).findElementByCssSelector(cssSelector),
                   target: [cssSelector],
                   impact: 'serious',
-                  failureSummary:
-                    'Fix any of the following:\n  The clickable element does not have an accessible label.',
+                  failureSummary: (window).oobeeTexts.runtime.accessibleLabelFailure,
                   any: [
                     {
                       id: 'oobee-accessible-label',
                       data: null,
                       relatedNodes: [],
                       impact: 'serious',
-                      message: 'The clickable element does not have an accessible label.',
+                      message: (window).oobeeTexts.runtime.accessibleLabelMessage,
                     },
                   ],
                   all: [],
@@ -35151,7 +35171,7 @@
   // ── Sentry browser telemetry (Sentry JS SDK, loaded from CDN) ────────────
   
   var _oobeeSentryDsn          = "https://82bc6c2052e64ef3d0b0e394fbda4602@o4509047624761344.ingest.us.sentry.io/4512082239094784";
-  var _oobeeAppVersion         = "0.11.27";
+  var _oobeeAppVersion         = "0.11.28";
   var _oobeeSentryVersion      = "10.58.0";
   // Subresource Integrity hash for the Sentry SDK bundle. Public integrity
   // pin (not a secret) — the browser needs to see it to verify the CDN
