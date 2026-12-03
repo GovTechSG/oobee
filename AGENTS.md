@@ -114,6 +114,8 @@ Important behaviors:
 - The crawler itself enforces `maxRequestsPerCrawl` by counting only successfully scanned pages
 - `constants.sitemapFetchedLinks` stores the total discovered count for `scanData.json` reporting
 - For sitemap indexes, child sitemaps are processed recursively
+- **Sitemap walks are bounded (01a23c4f-asgard-0002)**: `getLinksFromSitemap` stops descending past depth 5 (`MAX_SITEMAP_DEPTH`), after 50 fetched sitemaps (`MAX_SITEMAP_FETCHES`), or once the discovery cap is reached, and logs "Sitemap limit reached". Each child sitemap is a browser fetch, so do not raise these without a reason.
+- **Remote sitemap URLs are never read from disk (01a23c4f-asgard-0006)**: when an http(s) sitemap URL fails to fetch or parse, it is treated as failed. It never falls back to `fs.readFileSync`. Only local paths and `file://` sitemaps are read from disk.
 - Some sitemap XMLs include `<?xml-stylesheet ...?>` (XSL). In `getDataUsingPlaywright()`:
   - Use `waitUntil: 'domcontentloaded'` (not `networkidle`) to avoid 60s timeouts caused by stylesheet/resource loading
   - Prefer `response.text()` to capture raw XML before browser XSL transformation (preserves `<sitemapindex>` / `<urlset>` structure)
@@ -173,6 +175,7 @@ The `constants` default export object holds runtime state:
 | `FAMILY_DNS` | `1`/`true` enables Family DoH pre-resolution inside the SOCKS5 layer; a blank value counts as unset. Three providers are tried in order, failing over only on no-answer — `family.cloudflare-dns.com` (1.1.1.3), then `freedns.controld.com/family`, then `family.adguard-dns.com`. Queries use RFC 8484 wireformat (`application/dns-message`), the only protocol all three share; ControlD has no JSON API. AdGuard needs a per-provider block-address list because it answers adult-content blocks with its own block-page IP instead of `0.0.0.0`. Composes with `CF_WORKER_PROXY` (Worker + Family DoH) or runs standalone (local SOCKS5 only). Blocked hostnames return SOCKS reply `0x02`. |
 | `CF_FAMILY_DNS` | **Deprecated alias for `FAMILY_DNS`**, kept for backwards compatibility. Enables the same three-provider failover. Ignored when `FAMILY_DNS` is set (so `FAMILY_DNS=0` overrides a legacy `CF_FAMILY_DNS=1`). Logs a one-time deprecation notice. |
 
+**SOCKS-to-Worker backpressure (01a23c4f-asgard-0005)**: `handleSocks5` in `src/cfProxyWorker.ts` limits buffering in both directions. Client to Worker: `sendToWorker()` counts bytes not yet flushed by `ws.send` callbacks, pauses the client socket above 4 MB (`WS_UNSENT_HIGH_BYTES`) and resumes it at 1 MB (`WS_UNSENT_LOW_BYTES`). Worker to client: when `clientSocket.write()` returns false, `ws.pause()` is called and a single `drain` listener resumes it. When the client closes while the WebSocket is paused, it is `terminate()`d, because `close()` would wait for a close frame the paused socket never reads.
 
 ### Internal (set by code)
 | Variable | Purpose |
@@ -305,11 +308,14 @@ docker build -t oobee .
 docker run oobee node dist/cli.js ...
 ```
 
+**GHCR publishing (01a23c4f-asgard-0001)**: the publish job in `.github/workflows/docker-push-ghcr.yml` runs in the `ghcr-publish` environment, so repository admins must configure required reviewers on that environment. For manual runs, `release_tag` is validated (passed via `env`, never interpolated into the shell) and the job checks out `refs/tags/<release_tag>`, so the image is built from the tagged commit, not from the branch that dispatched the run. `test_push` runs still build the chosen branch, also behind the environment.
+
 ## Common Pitfalls
 
 1. **Bot-blocking in headless mode** — Any new browser context that fetches remote content in headless mode must pass `userAgent: process.env.OOBEE_USER_AGENT`. Without this, sites with WAFs block the request.
 
 2. **`maxRequestsPerCrawl` semantics** — This counts *successfully scanned* pages, not total requests. The sitemap enqueues all discovered URLs; the crawler stops when enough succeed. Errored pages do not consume the budget.
+   - **PDFs reserve a budget slot (01a23c4f-asgard-0004)**: the PDF branches of `crawlDomain` and `crawlSitemap` call `rateController.claimSlot()` before `handlePdfDownload()` and skip the PDF when no slot is left. `handlePdfDownload(..., budget)` calls `budget.onScanned()` after a PDF is pushed to `scanned` (the crawler aborts if `isLimitReached()`), and otherwise calls `budget.onNotScanned()`, which runs `rateController.releaseSlot()`. Refused, errored and non-PDF responses therefore give their slot back.
 
 3. **Browser profile isolation** — Each scan clones browser profiles with a `randomToken` suffix. Profiles must be cleaned up after scan (`deleteClonedProfiles()`).
 
@@ -397,6 +403,8 @@ When making changes, validate these areas which have well-established edge cases
 
 - **Connectivity-check redirects must not pivot inward (asgard-0001)**: `checkUrlConnectivityWithBrowser()` follows server/JS/meta redirects and its `res.url` becomes the crawl seed in `cli.ts`. Both places call `isRefusedRedirectTarget(entryUrl, finalUrl)` (and the connectivity check also calls `isRefusedServerAddrForEntry()` on `response.serverAddr()`), so a public entry URL that redirects to loopback/private/metadata addresses is refused. Without this, an internal seed would flip `crawlDomain`'s `entryIsInternal` flag and turn off its egress guards. Internal entry URLs the operator chose deliberately still work.
 
+- **Refused client-side hops are aborted before they are sent (01a23c4f-asgard-0003)**: `checkUrlConnectivityWithBrowser()` installs a context route that aborts (`blockedbyclient`) any http(s) navigation request other than the entry URL for which `isRefusedRedirectTarget(url, target)` is true, then returns `systemError` ("Connectivity check refused"). Without this, a meta refresh or `location` change would already have sent the internal GET by the time the post-settle checks ran. Server 3xx hops are not routed and are still caught by the post-settle checks.
+
 - **Server-side PDF downloads use the same egress policy (asgard-0004)**: `handlePdfDownload()` fetches PDFs from Node, not the browser, so browser guards don't apply. `createPdfEgressGuards(entryIsInternal)` in `pdfScanFunc.ts` checks the URL (IP literals), every DNS answer (`dnsLookup`), every redirect hop (`followRedirect`), and the connected peer (`response.ip`). Metadata/link-local is always refused. Loopback/private addresses are refused unless the operator's entry URL is internal. Both crawlers must pass `entryIsInternal` to `handlePdfDownload()`. Refused PDFs are recorded in `userExcluded` as "Page Excluded".
 
 ### robots.txt Handling
@@ -408,6 +416,7 @@ When making changes, validate these areas which have well-established edge cases
 - Browser regression coverage for sitemap scope and proxy redirects is in `tests/localSitemapRedirect.test.mjs`. It covers local XML/TXT sitemaps, remote sitemaps and sitemap indexes, website `same-domain` defaults, explicit `same-domain`/`same-hostname`/`all` choices, and www/non-www equivalence. All fixture responses are intercepted, and each case uses an isolated profile and output directory. Website coverage must verify that the original proxy URL survives the post-axe redirect check. The suite needs a browser, so it is not part of `npm run test:unit`. After building, run `node --use-system-ca --test tests/localSitemapRedirect.test.mjs` with Playwright Chromium installed, or set `OOBEE_REDIRECT_TEST_BROWSER=chrome` to use installed Chrome. Fixture redirects must use `location.replace()`, because Chromium does not follow a 3xx fulfilled by `route.fulfill()`. Optional live coverage runs when `OOBEE_REDIRECT_TEST_URLS` contains a JSON array of public proxy URLs that redirect to sibling hostnames in the same registrable domain.
 - **Local paths need a local lister (01a23bf5-asgard-0006)**: `getLinksFromSitemap` tracks, per sitemap, whether it was fetched over http(s). A remote sitemap may not list `file://` or local-path pages or child sitemaps, even when it is itself a child of a local sitemap index. Only local sitemap files may list local paths.
 - When a local file path is used as `userUrl`, `isFollowStrategy` tries `new URL('/app/sitemaps/...')` which throws. Strategy checks must be skipped when `userUrl` is a file path. The `rule === 'all'` early-return should come before any URL parsing.
+- **Local file scans use the egress policy (01a23c4f-asgard-0003)**: `crawlLocalFile` installs `addUrlGuardScript` with `fallbackUrl` set to the `file://` entry, `allowChromeErrors: true` and `refuseNavigation` set to `isRefusedRedirectTarget(entryFileUrl, target)`. A `file://` entry is not internal, so loopback, private and metadata targets are all refused. `allowChromeErrors` is required: an aborted meta refresh commits a `chrome-error://` page, and restoring the file entry would re-run the refresh in a loop. After `goto` and again after `runAxeScript`, a refused target (seen by the route or by `isRefusedNavigation`) records the entry in `userExcluded` (status 1) and discards the results. In `urlGuard.ts` the route lets the exact `file://` entry through, so the guard never blocks the page it protects.
 
 ### Page Lifecycle
 - `document.title` must be captured at the START of `runAxeScript()`, before axe scanning or screenshot capture. Pages can close during these operations (timeout, navigation, crash). Never create a new page just to re-navigate for the title — this leaks pages.
