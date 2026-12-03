@@ -19,9 +19,12 @@ import { consoleLogger, guiInfoLog } from '../logs.js';
 import { ViewportSettingsClass } from '../combine.js';
 import { addUrlGuardScript } from './guards/urlGuard.js';
 import {
+  classifyUrlHost,
   getBrowserToRun,
   getPlaywrightLaunchOptions,
   initModifiedUserAgent,
+  isInternalOrLoopbackUrl,
+  isRefusedHostKind,
   launchPersistentSafeContext,
 } from '../constants/common.js';
 import { BrowserTypes } from '../constants/constants.js';
@@ -212,7 +215,19 @@ const runCustom = async (
     // For handling closing playwright browser and continue generate artifacts etc
     registerSoftClose(processPageParams.stopAll);
 
-    addUrlGuardScript(context, { fallbackUrl: url, allowChromeErrors: !!process.env.GOOGLE_SAFE_BROWSING });
+    // Same navigation egress policy as crawlDomain, with a fresh lookup per
+    // navigation: metadata is always refused; internal hosts are refused when
+    // the entry is public or OOBEE_SSRF_PROTECTION is on. A file:// entry is
+    // operator-local content and may reach loopback/intranet hosts.
+    const ssrfProtection = /^(1|true|yes)$/i.test(process.env.OOBEE_SSRF_PROTECTION ?? '');
+    const entryIsInternal =
+      !ssrfProtection && (/^(file:|[a-z]:[\\/])/i.test(url) || (await isInternalOrLoopbackUrl(url)));
+    addUrlGuardScript(context, {
+      fallbackUrl: url,
+      allowChromeErrors: !!process.env.GOOGLE_SAFE_BROWSING,
+      refuseNavigation: async (target: string) =>
+        isRefusedHostKind(await classifyUrlHost(target), entryIsInternal),
+    });
 
     // Persistent Chrome always opens an initial about:blank page. If context.pages()
     // is briefly empty right after launch, wait for that initial page rather than
