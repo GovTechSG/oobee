@@ -585,6 +585,10 @@ const crawlSitemap = async ({
 
           if (request.skipNavigation && actualUrl === 'about:blank') {
             if (isScanPdfs) {
+              // PDFs spend from the same page budget as HTML pages. The slot is
+              // reserved now so concurrent downloads cannot overshoot, and given back
+              // if the download does not end up scanned.
+              if (!rateController.claimSlot()) return;
               // pushes download promise into pdfDownloads
               const { pdfFileName, url } = handlePdfDownload(
                 randomToken,
@@ -594,6 +598,15 @@ const crawlSitemap = async ({
                 urlsCrawled,
                 session,
                 entryIsInternal,
+                {
+                  onScanned: () => {
+                    if (rateController.isLimitReached()) {
+                      isAbortingScan = true;
+                      crawler.autoscaledPool?.abort();
+                    }
+                  },
+                  onNotScanned: () => rateController.releaseSlot(),
+                },
               );
 
               uuidToPdfMapping[pdfFileName] = url;
