@@ -1731,10 +1731,16 @@ export const getLinksFromSitemap = async (
   // a `<loc>file:///…</loc>` child or page entry. Only local sitemap files
   // (the operator's own) may list local paths. listedByRemote is true when the
   // sitemap that listed `url` was itself fetched over http(s).
+  // A hostile server can list endless unique child sitemaps (?n=1, ?n=2, ...),
+  // each a browser fetch, so bound the walk by depth and total fetches.
+  const MAX_SITEMAP_DEPTH = 5;
+  const MAX_SITEMAP_FETCHES = 50;
+  let sitemapLimitWarningLogged = false;
   const fetchUrls = async (
     url: string,
     extraHTTPHeaders: Record<string, string>,
     listedByRemote: boolean,
+    depth = 0,
   ) => {
     let data;
     let sitemapType;
@@ -1746,6 +1752,20 @@ export const getLinksFromSitemap = async (
 
     if (scannedSitemaps.has(url)) {
       // Skip processing if the sitemap has already been scanned
+      return;
+    }
+
+    if (
+      depth > MAX_SITEMAP_DEPTH ||
+      scannedSitemaps.size >= MAX_SITEMAP_FETCHES ||
+      allUrls.size >= maxLinksToDiscover
+    ) {
+      if (!sitemapLimitWarningLogged) {
+        consoleLogger.warn(
+          `Sitemap limit reached (depth ${MAX_SITEMAP_DEPTH}, ${MAX_SITEMAP_FETCHES} sitemaps or ${maxLinksToDiscover} URLs); skipping further sitemaps from ${url}`,
+        );
+        sitemapLimitWarningLogged = true;
+      }
       return;
     }
 
@@ -2036,7 +2056,7 @@ export const getLinksFromSitemap = async (
               );
               continue;
             }
-            await fetchUrls(childSitemapUrlText, extraHTTPHeaders, isRemoteSitemap); // Recursive call for nested sitemaps
+            await fetchUrls(childSitemapUrlText, extraHTTPHeaders, isRemoteSitemap, depth + 1); // Recursive call for nested sitemaps
           } else {
             addToUrlList(childSitemapUrlText, isRemoteSitemap); // Add regular URLs to the list
           }
