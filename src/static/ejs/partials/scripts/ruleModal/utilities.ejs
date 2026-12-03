@@ -34,7 +34,7 @@
       const [wcagSection, subSection, ...sectionItem] = conformanceList[i].slice(4);
       const formattedConformanceNumber = `${wcagSection}.${subSection}.${sectionItem.join('')}`;
       links.push(
-        `<a href="${wcagConformanceUrls[conformanceList[i]]}" target="_blank">WCAG ${formattedConformanceNumber}</a>`,
+        `<a href="${htmlEscapeString(wcagConformanceUrls[conformanceList[i]] || '')}" target="_blank">WCAG ${htmlEscapeString(formattedConformanceNumber)}</a>`,
       );
     }
     return links.join('&nbsp&nbsp,&nbsp&nbsp&nbsp');

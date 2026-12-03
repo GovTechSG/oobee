@@ -827,6 +827,8 @@ const targetToXpath = (target: NodeResult['target']): string | null => {
     .join(' ');
 };
 
+const AXE_CONFORMANCE_TAG = /^(?:wcag\d+a{0,3}(?:-obsolete)?|best-practice)$/;
+
 export const filterAxeResults = (
   results: AxeResultsWithScreenshot,
   pageTitle: string,
@@ -845,7 +847,8 @@ export const filterAxeResults = (
 
     if (rule === 'frame-tested') return;
 
-    const conformance = tags.filter(tag => tag.startsWith('wcag') || tag === 'best-practice');
+    // Tags come back from the page realm, so only real axe tag shapes are kept.
+    const conformance = tags.filter(tag => AXE_CONFORMANCE_TAG.test(tag));
 
     // handle rare cases where conformance level is not the first element
     const wcagRegex = /^wcag\d+a+$/;
@@ -935,7 +938,8 @@ export const filterAxeResults = (
 
     if (rule === 'frame-tested') return;
 
-    const conformance = tags.filter(tag => tag.startsWith('wcag') || tag === 'best-practice');
+    // Tags come back from the page realm, so only real axe tag shapes are kept.
+    const conformance = tags.filter(tag => AXE_CONFORMANCE_TAG.test(tag));
 
     nodes.forEach(node => {
       const { html, target } = node;
