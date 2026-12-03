@@ -449,23 +449,28 @@ export const init = async ({
           if (!inEntrySite(loadedUrl)) return loadedUrl;
           return isRefusedNavigation(entryUrl, response, loadedUrl);
         };
-        try {
-          await newPage.waitForLoadState('networkidle', { timeout: 10000 });
-        } catch (e) {
-          console.log('Network idle timeout, continuing with screenshot capture...');
-          // Fall back to domcontentloaded if networkidle times out
-          await newPage.waitForLoadState('domcontentloaded', { timeout: 5000 });
-        } // click on elements to reveal hidden elements so screenshots can be taken
-        if (elementsToClick) {
-          for (const elem of elementsToClick) {
-            try {
-              await newPage.locator(elem).click();
-            } catch (e) {
-              // do nothing if element is not found or not clickable
+        // Checked before the clicks too, so they are never replayed on a page
+        // the policy refuses.
+        let refusedAt = await isOffPolicy();
+        if (!refusedAt) {
+          try {
+            await newPage.waitForLoadState('networkidle', { timeout: 10000 });
+          } catch (e) {
+            console.log('Network idle timeout, continuing with screenshot capture...');
+            // Fall back to domcontentloaded if networkidle times out
+            await newPage.waitForLoadState('domcontentloaded', { timeout: 5000 });
+          } // click on elements to reveal hidden elements so screenshots can be taken
+          if (elementsToClick) {
+            for (const elem of elementsToClick) {
+              try {
+                await newPage.locator(elem).click();
+              } catch (e) {
+                // do nothing if element is not found or not clickable
+              }
             }
           }
+          refusedAt = await isOffPolicy();
         }
-        const refusedAt = await isOffPolicy();
         if (refusedAt) {
           consoleLogger.warn(
             `Skipping screenshots: ${res.pageUrl} ended up at ${refusedAt}, outside the entry site or egress policy`,
