@@ -29,6 +29,11 @@ import {
 import constants, { ScannerTypes } from './constants/constants.js';
 import { cliOptions, messageOptions } from './constants/cliFunctions.js';
 import combineRun from './combine.js';
+import {
+  getOperatorHeaderScope,
+  hasCredentialHeaders,
+  makeHeaderScopeMatcher,
+} from './crawlers/commonCrawlerFunc.js';
 import { Answers } from './index.js';
 import { consoleLogger } from './logs.js';
 import { getLanguage, setLanguage } from './i18n/index.js';
@@ -252,6 +257,26 @@ const scanInit = async (argvs: Answers): Promise<string> => {
         const msg = 'Refusing to scan: entry URL redirected to an internal/metadata address.';
         printMessage([msg], messageOptions);
         consoleLogger.info(msg);
+        cleanUpAndExit(statuses.systemError.code);
+        return;
+      }
+      // Crawlers bind credentials to data.url, so adopting a redirect target
+      // outside the entry's header scope (another site, or https -> http)
+      // would hand the operator's credentials to that host.
+      const headerScope = getOperatorHeaderScope();
+      const inCredentialScope = makeHeaderScopeMatcher(
+        data.entryUrl,
+        headerScope === 'origin' ? 'origin' : 'site',
+      );
+      if (
+        res.url !== data.entryUrl &&
+        hasCredentialHeaders(data.extraHTTPHeaders) &&
+        !inCredentialScope(res.url)
+      ) {
+        const msg =
+          'Refusing to scan: entry URL redirected to a different site while credentials are configured. Scan the final URL directly instead.';
+        printMessage([msg], messageOptions);
+        consoleLogger.info(`${msg} (${res.url})`);
         cleanUpAndExit(statuses.systemError.code);
         return;
       }
