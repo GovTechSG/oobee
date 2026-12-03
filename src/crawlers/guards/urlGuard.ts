@@ -11,6 +11,10 @@ export function addUrlGuardScript(context, opts = {}) {
     : ALLOWED_PROTOCOLS;
 
   const lastAllowedUrlByPage = new WeakMap();
+  // Last restore target used after a refused-host landing. If restoring to it
+  // lands on a refused host again (e.g. the entry itself redirects), go to
+  // about:blank instead of looping.
+  const refusedRestoreByPage = new WeakMap();
 
   // Block navigation requests to non-http(s) schemes BEFORE they are dispatched.
   // The framenavigated listener below is a fallback for in-page navigations
@@ -292,7 +296,37 @@ export function addUrlGuardScript(context, opts = {}) {
       }
 
       if (allowedProtocols.has(urlObj.protocol)) {
-        if (isMainFrame) lastAllowedUrlByPage.set(page, urlObj.toString());
+        // The route check above sees only the first request of a navigation:
+        // redirect hops and a DNS answer that changed since our lookup get
+        // past it, so re-check the URL the frame actually loaded.
+        if (
+          refuseNavigation &&
+          (urlObj.protocol === 'http:' || urlObj.protocol === 'https:') &&
+          (await Promise.resolve(refuseNavigation(urlObj.href)).catch(() => true))
+        ) {
+          if (isMainFrame) {
+            const safe = String(lastAllowedUrlByPage.get(page) || fallbackUrl || 'about:blank');
+            if (refusedRestoreByPage.get(page) === safe) {
+              lastAllowedUrlByPage.set(page, 'about:blank');
+            }
+            refusedRestoreByPage.set(page, String(lastAllowedUrlByPage.get(page) || safe));
+            await restoreToSafeUrl(page, urlStr);
+            return;
+          }
+          try {
+            const frameHandle = await frame.frameElement();
+            await frameHandle.evaluate((el: HTMLIFrameElement) => {
+              el.src = 'about:blank';
+            });
+          } catch {
+            // frame may already be detached
+          }
+          return;
+        }
+        if (isMainFrame) {
+          refusedRestoreByPage.delete(page);
+          lastAllowedUrlByPage.set(page, urlObj.toString());
+        }
         return;
       }
 
