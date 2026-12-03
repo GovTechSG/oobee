@@ -1421,6 +1421,11 @@ export function startFamilyDnsLocalProxy(): CfProxyWorker | null {
   }
 
   const server = net.createServer((socket) => {
+    if (isForeignUserLoopbackClient(socket)) {
+      consoleLogger.warn('[familyDnsProxy] Refused SOCKS5 client owned by another local user');
+      socket.destroy();
+      return;
+    }
     handleSocks5FamilyLocal(socket).catch(() => {
       try { socket.destroy(); } catch { /* ignore */ }
     });
