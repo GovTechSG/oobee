@@ -1281,6 +1281,9 @@ const ipv6ToGroups = (addr: string): number[] | null => {
 };
 
 const isInternalIpv6 = (addr: string): boolean => {
+  // Metadata (fd00:ec2::254 sits inside the ULA block below) stays refused
+  // whatever OOBEE_ALLOW_INTERNAL_TARGETS says, as ALWAYS_BLOCKED does for v4.
+  if (isMetadataIpv6(addr)) return true;
   const g = ipv6ToGroups(addr.toLowerCase());
   if (!g) return false;
   // ::ffff:0:0/96 — the same destination as the embedded IPv4 address, so
