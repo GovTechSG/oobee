@@ -1608,6 +1608,12 @@ export const getLinksFromSitemap = async (
     }
     if (isDisallowedInRobotsTxt(url)) return;
     if (!isInSitemapScope(url)) return;
+    // Page entries, like child sitemaps, must not point a remote sitemap scan
+    // at the local filesystem.
+    if (entryIsRemote && isFilePath(url.trim())) {
+      consoleLogger.warn(`Refusing local path listed in remote sitemap: ${url}`);
+      return;
+    }
 
     url = convertPathToLocalFile(url);
     allUrls.add(url);
