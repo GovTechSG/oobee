@@ -10,6 +10,7 @@
 // WebSocket upgrade. Optional CF_WORKER_PROXY_PORT overrides the local bind
 // port (default 8877).
 
+import fs from 'fs';
 import net from 'net';
 import dns from 'dns/promises';
 import { spawnSync } from 'child_process';
@@ -815,6 +816,46 @@ export interface CfProxyWorker {
   stop: () => Promise<void>;
 }
 
+const hexPort = (n: number): string => n.toString(16).toUpperCase().padStart(4, '0');
+
+// Returns the uid owning the 127.0.0.1:clientPort -> 127.0.0.1:serverPort
+// socket in /proc/net/tcp text, or null if there is no such entry.
+export function findLoopbackClientUid(
+  procNetTcp: string,
+  clientPort: number,
+  serverPort: number,
+): number | null {
+  const local = `0100007F:${hexPort(clientPort)}`;
+  const remote = `0100007F:${hexPort(serverPort)}`;
+  for (const line of procNetTcp.split('\n').slice(1)) {
+    const cols = line.trim().split(/\s+/);
+    if (cols.length > 7 && cols[1] === local && cols[2] === remote) {
+      const uid = Number(cols[7]);
+      return Number.isInteger(uid) ? uid : null;
+    }
+  }
+  return null;
+}
+
+// Chromium cannot do SOCKS5 username/password auth, so the worker tunnel
+// cannot demand credentials. On Linux (shared hosts, CI runners) we can at
+// least refuse loopback clients belonging to a different local user.
+function isForeignUserLoopbackClient(socket: net.Socket): boolean {
+  if (process.platform !== 'linux' || typeof process.getuid !== 'function') return false;
+  const { remotePort, localPort } = socket;
+  if (!remotePort || !localPort) return false;
+  try {
+    const uid = findLoopbackClientUid(
+      fs.readFileSync('/proc/net/tcp', 'utf8'),
+      remotePort,
+      localPort,
+    );
+    return uid !== null && uid !== process.getuid();
+  } catch {
+    return false;
+  }
+}
+
 // findFreePort's probe cannot see every listener (e.g. another user's socket),
 // so the bind may still hit EADDRINUSE and move up a port. `server` always
 // reports the bound port; if the pre-bind address was already handed to a
@@ -1246,6 +1287,11 @@ export function startCfProxyWorker(): CfProxyWorker | null {
   void getWorkerConfig(workerUrl, authToken);
 
   const server = net.createServer(socket => {
+    if (isForeignUserLoopbackClient(socket)) {
+      consoleLogger.warn('[cfProxyWorker] Refused SOCKS5 client owned by another local user');
+      socket.destroy();
+      return;
+    }
     handleSocks5(socket, wsUrl, workerUrl, authToken).catch(() => {
       try {
         socket.destroy();
