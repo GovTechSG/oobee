@@ -441,6 +441,8 @@ export const handlePdfDownload = (
   // (localhost / intranet scan). Required so no caller silently gets the
   // wrong egress policy.
   entryIsInternal = false,
+  // Settles a page-budget slot the caller claimed before the download.
+  budget?: { onScanned: () => void; onNotScanned: () => void },
 ): { pdfFileName: string; url: string } => {
   const pdfFileName = randomUUID();
   const { url } = request;
@@ -465,6 +467,7 @@ export const handlePdfDownload = (
     });
   };
 
+  let scanned = false;
   pdfDownloads.push(
     (async () => {
       // Only http(s) is fetched here. A file:// PDF is already on disk — crawlLocalFile
@@ -593,6 +596,7 @@ export const handlePdfDownload = (
           pageTitle,
           actualUrl: url,
         });
+        scanned = true;
         return;
       }
 
@@ -610,7 +614,11 @@ export const handlePdfDownload = (
         actualUrl: url,
         metadata: STATUS_CODE_METADATA[1],
       });
-    })(),
+    })().finally(() => {
+      if (!budget) return;
+      if (scanned) budget.onScanned();
+      else budget.onNotScanned();
+    }),
   );
 
   return { pdfFileName, url };
