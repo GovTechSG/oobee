@@ -2,7 +2,6 @@
 /* eslint-disable no-param-reassign */
 /* eslint-env browser */
 import path from 'path';
-import { randomUUID } from 'crypto';
 import { getDomain } from 'tldts';
 import { runAxeScript } from '../commonCrawlerFunc.js';
 import { capturePageData } from '../pageCapture.js';
@@ -10,22 +9,20 @@ import { consoleLogger, guiInfoLog, silentLogger } from '../../logs.js';
 import { guiInfoStatusTypes, STATUS_CODE_METADATA } from '../../constants/constants.js';
 import { isSkippedUrl, validateCustomFlowLabel } from '../../constants/common.js';
 import type { CustomFlowOverlayScope } from '../../types/scanCustomFlow.js';
+import { createOverlayWorld, type OverlayWorld } from './overlayWorld.js';
 
 type StopDecision = { confirmed: boolean; label: string };
-type StopClickResult = 'stopped' | 'confirm' | 'cancelled' | 'ignored';
+type StopClickResult = 'stopped' | 'confirm' | 'cancelled';
 
 declare global {
   interface Window {
-    handleOnScanClick?: (nonce: string) => Promise<void> | void;
-    handleOnStopClick?: (
-      nonce: string,
-      decision?: StopDecision,
-    ) => Promise<StopClickResult> | StopClickResult;
+    handleOnScanClick?: () => Promise<void> | void;
+    handleOnStopClick?: (decision?: StopDecision) => Promise<StopClickResult> | StopClickResult;
     oobeeSetCollapsed?: (val: boolean) => void;
     oobeeShowFinalising?: () => void;
     oobeeScanShortcutHandler?: (event: KeyboardEvent) => void;
     oobeeScanShortcutInProgress?: boolean;
-    updateMenuPos?: (nonce: string, pos: 'LEFT' | 'RIGHT') => void;
+    updateMenuPos?: (pos: 'LEFT' | 'RIGHT') => void;
   }
 }
 
@@ -396,7 +393,6 @@ type OverlayOpts = {
   fontFamily?: string;
   vscodeIconSvg?: string;
   maxPagesToScan?: number;
-  bindingNonce?: string;
 };
 
 export const updateMenu = async (page, urlsCrawled) => {
@@ -425,6 +421,7 @@ export const addOverlayMenu = async (
     inProgress: false,
     collapsed: false,
   },
+  world: OverlayWorld,
 ) => {
   try {
     await page.waitForLoadState('domcontentloaded', { timeout: 2000 });
@@ -435,30 +432,23 @@ export const addOverlayMenu = async (
   consoleLogger.info(`Overlay menu: adding to ${menuPos}...`);
 
   // Add the overlay menu with initial styling
-  return page
+  // Runs in the isolated overlay world: the bridge functions on this window are
+  // invisible to page scripts, and only trusted (user) events call them.
+  return world
     .evaluate(
       async vars => {
         const customWindow: Window = window as unknown as Window;
-        // The nonce stays in this closure and is only passed on trusted (user)
-        // events, so page scripts cannot drive scan/stop via the window bindings.
-        const bindingNonce = String(vars?.opts?.bindingNonce || '');
-        const initialScanBinding = customWindow.handleOnScanClick;
-        const initialStopBinding = customWindow.handleOnStopClick;
-        const initialMenuPosBinding = customWindow.updateMenuPos;
-        const scanBinding = (n: string) =>
-          (initialScanBinding ?? customWindow.handleOnScanClick)?.(n);
-        const stopBinding = (n: string, d?: { confirmed: boolean; label: string }) =>
-          (initialStopBinding ?? customWindow.handleOnStopClick)?.(n, d);
-        const menuPosBinding = (n: string, p: 'LEFT' | 'RIGHT') =>
-          (initialMenuPosBinding ?? customWindow.updateMenuPos)?.(n, p);
+        const scanBinding = customWindow.handleOnScanClick;
+        const stopBinding = customWindow.handleOnStopClick;
+        const menuPosBinding = customWindow.updateMenuPos;
         let showStopModal: null | (() => Promise<{ confirmed: boolean; label: string }>) = null;
-        const requestScan = (e: Event) => (e.isTrusted ? scanBinding(bindingNonce) : undefined);
+        const requestScan = (e: Event) => (e.isTrusted ? scanBinding?.() : undefined);
         const requestStop = async (e: Event) => {
           if (!e.isTrusted) return;
           try {
-            if ((await stopBinding(bindingNonce)) !== 'confirm' || !showStopModal) return;
+            if ((await stopBinding()) !== 'confirm' || !showStopModal) return;
             const decision = await showStopModal();
-            await stopBinding(bindingNonce, decision);
+            await stopBinding?.(decision);
           } catch {
             // page may close once the scan stops
           }
@@ -1673,7 +1663,7 @@ export const addOverlayMenu = async (
             if (nextPos !== currentPos) {
               currentPos = nextPos;
               setPosClass(currentPos);
-              if (e.isTrusted) menuPosBinding(bindingNonce, currentPos);
+              if (e.isTrusted) menuPosBinding?.(currentPos);
             }
             startX = e.clientX;
           }
@@ -1985,7 +1975,7 @@ export const removeOverlayMenu = async page => {
 
 export const initNewPage = async (page, pageClosePromises, processPageParams, pagesDict) => {
   let menuPos = MENU_POSITION.right;
-  const bindingNonce = randomUUID();
+  let overlayWorld: OverlayWorld | null = null;
   let overlayRefreshSeq = 0;
   let overlayRefreshChain = Promise.resolve();
 
@@ -2039,7 +2029,7 @@ export const initNewPage = async (page, pageClosePromises, processPageParams, pa
           currentUrl.startsWith('http://') ||
           currentUrl.startsWith('https://') ||
           currentUrl.startsWith('file://');
-        if (!isInjectable) return;
+        if (!isInjectable || !overlayWorld) return;
 
         // During an active scan, navigation events (framenavigated/domcontentloaded) can fire
         // due to axe-core injection or page resource loading. In CDP mode, concurrent
@@ -2121,8 +2111,7 @@ export const initNewPage = async (page, pageClosePromises, processPageParams, pa
               maxPagesToScan: processPageParams.maxPagesToScan,
               extensionOverlayUi: processPageParams.useExtensionOverlayUi,
               sessionOrigin: processPageParams.extensionSessionOrigin,
-              bindingNonce,
-            }),
+            }, overlayWorld),
             OVERLAY_OPERATION_TIMEOUT_MS,
             'addOverlayMenu',
           );
@@ -2192,10 +2181,12 @@ export const initNewPage = async (page, pageClosePromises, processPageParams, pa
 
   const showFinalisingBeforeClose = async () => {
     if (!getUseExtensionOverlayUi(processPageParams.useExtensionOverlayUi)) return;
-    await page.evaluate(() => {
-      const win = window as Window;
-      win.oobeeShowFinalising?.();
-    }).catch(() => {});
+    await overlayWorld
+      ?.evaluate(() => {
+        const win = window as Window;
+        win.oobeeShowFinalising?.();
+      }, null)
+      .catch(() => {});
     await sleep(EXTENSION_FINALISING_DISPLAY_MS);
   };
 
@@ -2277,16 +2268,9 @@ export const initNewPage = async (page, pageClosePromises, processPageParams, pa
 
   try {
     if (page.isClosed()) return page;
-    // Bindings are reachable from any script on the scanned page; only the
-    // overlay closure holds this nonce.
-    await page.exposeBinding('handleOnScanClick', async (_source, nonce: unknown) => {
-      if (nonce !== bindingNonce) return;
-      await handleOnScanClick();
-    });
-    await page.exposeBinding(
-      'handleOnStopClick',
-      async (_source, nonce: unknown, decision?: unknown): Promise<StopClickResult> => {
-        if (nonce !== bindingNonce) return 'ignored';
+    overlayWorld = await createOverlayWorld(page, {
+      handleOnScanClick: () => handleOnScanClick(),
+      handleOnStopClick: (decision?: unknown): Promise<StopClickResult> => {
         const d = decision as Partial<StopDecision> | undefined;
         return handleOnStopClick(
           d && typeof d === 'object'
@@ -2294,15 +2278,15 @@ export const initNewPage = async (page, pageClosePromises, processPageParams, pa
             : undefined,
         );
       },
-    );
-    await page.exposeBinding('updateMenuPos', (_source, nonce: unknown, newPos: unknown) => {
-      if (nonce !== bindingNonce) return;
-      if (newPos === MENU_POSITION.left || newPos === MENU_POSITION.right) {
-        menuPos = newPos;
-      }
+      updateMenuPos: (newPos: unknown) => {
+        if (newPos === MENU_POSITION.left || newPos === MENU_POSITION.right) {
+          menuPos = newPos;
+        }
+      },
     });
+    if (!overlayWorld) log('Overlay menu unavailable: browser has no CDP session support');
   } catch (e) {
-    log(`Error exposing functions on page: ${e}`);
+    log(`Error creating overlay world on page: ${e}`);
   }
 
   await reconcileOverlayMenu('init');
