@@ -555,7 +555,9 @@ export const checkUrlConnectivityWithBrowser = async (
     const response = settled.finalResponse ?? entryResponse;
 
     if (blockedHop) {
-      consoleLogger.info(`Connectivity check refused: ${url} reached internal address ${blockedHop}`);
+      consoleLogger.info(
+        `Connectivity check refused: ${url} reached internal address ${blockedHop}`,
+      );
       res.status = constants.urlCheckStatuses.systemError.code;
       return res;
     }
@@ -634,7 +636,9 @@ export const checkUrlConnectivityWithBrowser = async (
     }
   } catch (error) {
     if (blockedHop) {
-      consoleLogger.info(`Connectivity check refused: ${url} reached internal address ${blockedHop}`);
+      consoleLogger.info(
+        `Connectivity check refused: ${url} reached internal address ${blockedHop}`,
+      );
       res.status = constants.urlCheckStatuses.systemError.code;
     } else if (error.message.includes('net::ERR_INVALID_AUTH_CREDENTIALS')) {
       res.status = constants.urlCheckStatuses.unauthorised.code;
