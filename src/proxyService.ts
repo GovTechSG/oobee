@@ -21,6 +21,7 @@ import {
   startFamilyDnsLocalProxy,
   isFamilyDnsLocalProxyConfigured,
   isFamilyDnsEnabled,
+  type CfProxyWorker,
 } from './cfProxyWorker.js';
 
 export interface ProxyInfo {
@@ -476,6 +477,14 @@ function parseWindowsRegistry(): ProxyInfo | null {
 
 /* ============================ Public API ============================ */
 
+// Read the local SOCKS address lazily: the listener may still be binding when
+// getProxyInfo runs at module load, and can land on a fallback port.
+const localSocksInfo = (proxy: CfProxyWorker): ProxyInfo => ({
+  get socks() {
+    return proxy.server;
+  },
+});
+
 export function getProxyInfo(): ProxyInfo | null {
   // Cloudflare Worker proxy takes precedence over all other proxy detection.
   // Starts a local SOCKS5 tunnel and points Chromium at it; the tunnel itself
@@ -487,10 +496,10 @@ export function getProxyInfo(): ProxyInfo | null {
   let info: ProxyInfo | null;
   if (isCfProxyWorkerConfigured()) {
     const cf = startCfProxyWorker();
-    info = cf ? { socks: cf.server } : null;
+    info = cf ? localSocksInfo(cf) : null;
   } else if (isFamilyDnsLocalProxyConfigured()) {
     const fam = startFamilyDnsLocalProxy();
-    info = fam ? { socks: fam.server } : null;
+    info = fam ? localSocksInfo(fam) : null;
   } else {
     const plat = os.platform();
     if (plat === 'win32') info = parseEnvProxyCommon() || parseWindowsRegistry();

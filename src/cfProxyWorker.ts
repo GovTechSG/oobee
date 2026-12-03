@@ -808,9 +808,83 @@ async function resolveHostname(
 }
 
 export interface CfProxyWorker {
-  server: string; // e.g. socks5://127.0.0.1:8877
-  port: number;
+  readonly server: string; // e.g. socks5://127.0.0.1:8877
+  readonly port: number;
+  // Resolves once the listener is bound; `server`/`port` then reflect the bound port.
+  ready: Promise<void>;
   stop: () => Promise<void>;
+}
+
+// findFreePort's probe cannot see every listener (e.g. another user's socket),
+// so the bind may still hit EADDRINUSE and move up a port. `server` always
+// reports the bound port; if the pre-bind address was already handed to a
+// browser and the bind then moved, exit rather than leave Chromium pointed at
+// a port owned by another process.
+function listenLocalSocks(
+  server: net.Server,
+  port: number,
+  tag: string,
+  describeListening: (p: number) => string,
+  onStop: () => void,
+): CfProxyWorker {
+  let currentPort = port;
+  let handedOutPort: number | null = null;
+  let bound = false;
+  const failClosed = (msg: string): void => {
+    consoleLogger.error(
+      `[${tag}] ${msg}; exiting so browser traffic is not sent to another process`,
+    );
+    process.exit(1);
+  };
+
+  const ready = new Promise<void>(resolve => {
+    let attempts = 0;
+    const attemptListen = (p: number): void => {
+      attempts++;
+      const onBindError = (err: NodeJS.ErrnoException): void => {
+        if (err.code === 'EADDRINUSE' && attempts < PORT_HUNT_MAX_ATTEMPTS) {
+          consoleLogger.warn(`[${tag}] Port ${p} raced (EADDRINUSE); retrying on ${p + 1}`);
+          attemptListen(p + 1);
+          return;
+        }
+        failClosed(`SOCKS5 server could not bind: ${err.message}`);
+      };
+      server.once('error', onBindError);
+      server.listen(p, '127.0.0.1', () => {
+        server.off('error', onBindError);
+        server.on('error', (err: Error) => {
+          consoleLogger.error(`[${tag}] SOCKS5 server error: ${err.message}`);
+        });
+        currentPort = (server.address() as net.AddressInfo).port;
+        bound = true;
+        if (handedOutPort !== null && handedOutPort !== currentPort) {
+          failClosed(
+            `SOCKS5 proxy moved from port ${handedOutPort} to ${currentPort} after the browser was configured`,
+          );
+          return;
+        }
+        consoleLogger.info(`[${tag}] ${describeListening(currentPort)}`);
+        resolve();
+      });
+    };
+    attemptListen(port);
+  });
+
+  return {
+    get server() {
+      if (!bound) handedOutPort = currentPort;
+      return `socks5://127.0.0.1:${currentPort}`;
+    },
+    get port() {
+      return currentPort;
+    },
+    ready,
+    stop: () =>
+      new Promise<void>(resolve => {
+        server.close(() => resolve());
+        onStop();
+      }),
+  };
 }
 
 let cached: CfProxyWorker | null = null;
@@ -1181,48 +1255,15 @@ export function startCfProxyWorker(): CfProxyWorker | null {
     });
   });
 
-  // Async retry loop: the sync probe above narrows the TOCTOU window but does
-  // not eliminate it. If bind still fails with EADDRINUSE, walk up ports.
-  let listenAttempts = 0;
-  const onBindError = (err: NodeJS.ErrnoException): void => {
-    const p = cached?.port ?? port;
-    if (err.code === 'EADDRINUSE' && listenAttempts < PORT_HUNT_MAX_ATTEMPTS) {
-      consoleLogger.warn(
-        `[cfProxyWorker] Port ${p} raced (EADDRINUSE); retrying on ${p + 1}`,
-      );
-      if (cached) {
-        cached.port = p + 1;
-        cached.server = `socks5://127.0.0.1:${p + 1}`;
-      }
-      attemptListen(p + 1);
-      return;
-    }
-    consoleLogger.error(`[cfProxyWorker] SOCKS5 server error: ${err.message}`);
-  };
-  const attemptListen = (p: number): void => {
-    listenAttempts++;
-    server.once('error', onBindError);
-    server.listen(p, '127.0.0.1', () => {
-      server.off('error', onBindError);
-      server.on('error', (err: Error) => {
-        consoleLogger.error(`[cfProxyWorker] SOCKS5 server error: ${err.message}`);
-      });
-      consoleLogger.info(
-        `[cfProxyWorker] SOCKS5 tunnel listening on 127.0.0.1:${p} -> ${wsUrl}`,
-      );
-    });
-  };
-  attemptListen(port);
-
-  cached = {
-    server: `socks5://127.0.0.1:${port}`,
+  cached = listenLocalSocks(
+    server,
     port,
-    stop: () =>
-      new Promise<void>(resolve => {
-        server.close(() => resolve());
-        cached = null;
-      }),
-  };
+    'cfProxyWorker',
+    p => `SOCKS5 tunnel listening on 127.0.0.1:${p} -> ${wsUrl}`,
+    () => {
+      cached = null;
+    },
+  );
   return cached;
 }
 
@@ -1318,46 +1359,15 @@ export function startFamilyDnsLocalProxy(): CfProxyWorker | null {
     });
   });
 
-  let listenAttempts = 0;
-  const onBindError = (err: NodeJS.ErrnoException): void => {
-    const p = cachedFamilyLocal?.port ?? port;
-    if (err.code === 'EADDRINUSE' && listenAttempts < PORT_HUNT_MAX_ATTEMPTS) {
-      consoleLogger.warn(
-        `[familyDnsProxy] Port ${p} raced (EADDRINUSE); retrying on ${p + 1}`,
-      );
-      if (cachedFamilyLocal) {
-        cachedFamilyLocal.port = p + 1;
-        cachedFamilyLocal.server = `socks5://127.0.0.1:${p + 1}`;
-      }
-      attemptListen(p + 1);
-      return;
-    }
-    consoleLogger.error(`[familyDnsProxy] SOCKS5 server error: ${err.message}`);
-  };
-  const attemptListen = (p: number): void => {
-    listenAttempts++;
-    server.once('error', onBindError);
-    server.listen(p, '127.0.0.1', () => {
-      server.off('error', onBindError);
-      server.on('error', (err: Error) => {
-        consoleLogger.error(`[familyDnsProxy] SOCKS5 server error: ${err.message}`);
-      });
-      consoleLogger.info(
-        `[familyDnsProxy] SOCKS5 (Family DoH, direct egress) listening on 127.0.0.1:${p}`,
-      );
-    });
-  };
-  attemptListen(port);
-
-  cachedFamilyLocal = {
-    server: `socks5://127.0.0.1:${port}`,
+  cachedFamilyLocal = listenLocalSocks(
+    server,
     port,
-    stop: () =>
-      new Promise<void>((resolve) => {
-        server.close(() => resolve());
-        cachedFamilyLocal = null;
-      }),
-  };
+    'familyDnsProxy',
+    p => `SOCKS5 (Family DoH, direct egress) listening on 127.0.0.1:${p}`,
+    () => {
+      cachedFamilyLocal = null;
+    },
+  );
   return cachedFamilyLocal;
 }
 
