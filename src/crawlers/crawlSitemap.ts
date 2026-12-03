@@ -36,6 +36,7 @@ import {
   isLinkLocalOrMetadataUrl,
   makeHostKindCache,
   isRefusedHostKind,
+  classifyUrlHost,
   classifyServerAddress,
   getDirectServerAddr,
   getResponseHopUrls,
@@ -258,6 +259,11 @@ const crawlSitemap = async ({
   };
   const isRefusedEgressUrl = async (target: string, req: object): Promise<boolean> =>
     isRefusedHostKind(await hostKindsFor(req)(target), entryIsInternal);
+  // Fresh lookup, for checks after load: reusing the pre-navigation verdict
+  // would let a host that rebound to an internal address pass.
+  const isRefusedEgressUrlNow = async (target: string): Promise<boolean> =>
+    isRefusedHostKind(await classifyUrlHost(target), entryIsInternal);
+  const egressGuardedContexts = new WeakSet<object>();
   const recordRefusedEgress = (requestUrl: string, statusCode?: number) => {
     guiInfoLog(guiInfoStatusTypes.SKIPPED, {
       numScanned: urlsCrawled.scanned.length,
@@ -408,6 +414,26 @@ const crawlSitemap = async ({
             await route.fallback();
           });
         },
+        // Page-initiated navigations (location =, forms, iframes) never pass
+        // the pre-nav check below, so apply the egress policy where the
+        // browser requests them.
+        async ({ page }) => {
+          const ctx = page.context();
+          if (egressGuardedContexts.has(ctx)) return;
+          egressGuardedContexts.add(ctx);
+          await ctx.route('**/*', async (route, req) => {
+            try {
+              if (req.isNavigationRequest() && (await isRefusedEgressUrlNow(req.url()))) {
+                consoleLogger.warn(`Refusing in-page navigation to internal/metadata address: ${req.url()}`);
+                await route.abort('blockedbyclient');
+                return;
+              }
+            } catch {
+              // fall through
+            }
+            await route.fallback();
+          });
+        },
         async ({ request, page }, gotoOptions) => {
           if (await isRefusedEgressUrl(request.url, request)) {
             consoleLogger.warn(`Refusing to navigate to internal/metadata address: ${request.url}`);
@@ -464,14 +490,14 @@ const crawlSitemap = async ({
         // that changes after our lookup. response.serverAddr() can't be used
         // here: Crawlee routes Chrome through its own local proxy, so it always
         // reports 127.0.0.1 (that refused every page). Instead re-check every
-        // redirect hop and the final URL; isRefusedEgressUrl resolves DNS again,
-        // so a host that has since rebound to an internal address is refused.
-        // Uses the shared proxy-safe helpers: every hop is re-checked, and the
+        // redirect hop and the final URL with a fresh DNS lookup, so a host
+        // that has since rebound to an internal address is refused. Uses the
+        // shared proxy-safe helpers: every hop is re-checked, and the
         // connected address is only trusted on a direct connection.
         if (response) {
           let refusedHop: string | null = null;
           for (const hopUrl of getResponseHopUrls(response, page.url())) {
-            if (await isRefusedEgressUrl(hopUrl, request)) {
+            if (await isRefusedEgressUrlNow(hopUrl)) {
               refusedHop = hopUrl;
               break;
             }
@@ -736,6 +762,18 @@ const crawlSitemap = async ({
               return;
             }
 
+            // The page may have navigated itself during the scan; the route
+            // guard blocks refused hosts, this re-checks before reading content.
+            const refuseMovedPage = async (movedTo: string): Promise<boolean> => {
+              if (!movedTo || movedTo === actualUrl || !(await isRefusedEgressUrlNow(movedTo))) {
+                return false;
+              }
+              consoleLogger.warn(`Refusing content from internal address ${movedTo} (${request.url})`);
+              recordRefusedEgress(request.url, pageStatusCode);
+              return true;
+            };
+            if (await refuseMovedPage(page.url())) return;
+
             await capturePageData(page, actualUrl, randomToken);
 
             // Detect JS redirects that fire during/after axe scan.
@@ -752,6 +790,7 @@ const crawlSitemap = async ({
               page.off('framenavigated', onFrameNavigated);
 
               const postScanUrl = navigatedToUrl || page.url();
+              if (await refuseMovedPage(postScanUrl)) return;
               if (postScanUrl && postScanUrl !== 'about:blank' && !isFollowStrategy(postScanUrl, request.url, redirectStrategy)) {
                 urlsCrawled.notScannedRedirects.push({
                   fromUrl: request.url,
