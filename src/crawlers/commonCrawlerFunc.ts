@@ -1833,7 +1833,17 @@ export const splitAuthHeaders = (
   extraHTTPHeaders?: Record<string, string>,
   entryUrl?: string,
 ) => {
-  const { Authorization, ...nonAuthHeaders } = extraHTTPHeaders || {};
+  // Header names are case-insensitive; `-m "authorization Bearer x"` must not
+  // fall into nonAuthHeaders and get sent site-wide.
+  let Authorization: string | undefined;
+  const nonAuthHeaders: Record<string, string> = {};
+  for (const [k, v] of Object.entries(extraHTTPHeaders || {})) {
+    if (k.toLowerCase() === 'authorization') {
+      if (Authorization === undefined || k === 'Authorization') Authorization = v;
+    } else {
+      nonAuthHeaders[k] = v;
+    }
+  }
   const credentialOrigin = (() => {
     if (!entryUrl) return undefined;
     try {
@@ -1883,10 +1893,14 @@ export const makeHeaderScopeMatcher = (
   scope: OperatorHeaderScope = getOperatorHeaderScope(),
 ): ((target: string) => boolean) => {
   if (scope === 'all') return () => true;
-  let entry: { origin: string; site: string } | null = null;
+  let entry: { origin: string; protocol: string; site: string } | null = null;
   try {
     const u = new URL(entryUrl);
-    entry = { origin: u.origin, site: getDomain(u.hostname, { allowPrivateDomains: true }) || u.hostname };
+    entry = {
+      origin: u.origin,
+      protocol: u.protocol,
+      site: getDomain(u.hostname, { allowPrivateDomains: true }) || u.hostname,
+    };
   } catch {
     entry = null;
   }
@@ -1896,6 +1910,8 @@ export const makeHeaderScopeMatcher = (
       const u = new URL(target);
       if (scope === 'origin') return u.origin === entry.origin;
       if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+      // An https scan must never send operator headers over cleartext http.
+      if (entry.protocol === 'https:' && u.protocol !== 'https:') return false;
       return (getDomain(u.hostname, { allowPrivateDomains: true }) || u.hostname) === entry.site;
     } catch {
       return false;
