@@ -161,7 +161,7 @@ describe('01a23b54-asgard-0015 telemetry snippet redaction', () => {
       '<a href="https://intranet.example/x?token=abc" class=\'secret\' data-id=42>Hi</a>',
     );
     assert.ok(!/intranet|token|secret|42/.test(out), out);
-    assert.match(out, /<a href="\.\.\." class="\.\.\." data-id="\.\.\.">/);
+    assert.match(out, /<a href="\.\.\." class="\.\.\." data-\*="\.\.\.">/);
   });
   test('fixed-vocabulary attributes keep their values', () => {
     const out = redactSnippetForTelemetry('<input type="checkbox" role="switch" tabindex="-1" lang="en-GB">');
