@@ -1623,7 +1623,10 @@ export const getLinksFromSitemap = async (
     isFilePath(userUrl) ||
     isFollowStrategy(candidateUrl, userUrl, strategy);
 
-  const addToUrlList = (url: string) => {
+  // fromRemote: the sitemap that listed `url` was fetched over http(s). Tracked
+  // per sitemap, not per entry, so a remote child of a local sitemap index
+  // cannot list local paths either.
+  const addToUrlList = (url: string, fromRemote: boolean) => {
     if (!url) return;
     if (allUrls.size >= maxLinksToDiscover) {
       if (!discoveryCapWarningLogged) {
@@ -1636,9 +1639,9 @@ export const getLinksFromSitemap = async (
     }
     if (isDisallowedInRobotsTxt(url)) return;
     if (!isInSitemapScope(url)) return;
-    // Page entries, like child sitemaps, must not point a remote sitemap scan
+    // Page entries, like child sitemaps, must not point a remote sitemap
     // at the local filesystem.
-    if (entryIsRemote && isFilePath(url.trim())) {
+    if (fromRemote && isFilePath(url.trim())) {
       consoleLogger.warn(`Refusing local path listed in remote sitemap: ${url}`);
       return;
     }
@@ -1668,6 +1671,7 @@ export const getLinksFromSitemap = async (
     linkSelector: string,
     dateSelector: string,
     sectionSelector: string,
+    fromRemote: boolean,
   ) => {
     const urlList: { url: string; lastModifiedDate: Date }[] = [];
     // Iterate through each URL element in the sitemap, collect url and modified date
@@ -1699,11 +1703,11 @@ export const getLinksFromSitemap = async (
 
     // Add all URLs to the discovered list (limit applied later at return time)
     for (const { url } of urlList) {
-      addToUrlList(url);
+      addToUrlList(url, fromRemote);
     }
   };
 
-  const processNonStandardSitemap = (data: string) => {
+  const processNonStandardSitemap = (data: string, fromRemote: boolean) => {
     // Match a URL anywhere on a line (not just when the whole line is the
     // URL). The previous regex anchored to the full line (^...$), so a URL
     // embedded inside markup — e.g. `<url>https://example.com/a</url>` or
@@ -1714,7 +1718,7 @@ export const getLinksFromSitemap = async (
     const urlsFromData = crawlee
       .extractUrls({ string: data, urlRegExp: new RegExp('(?:http|https)://[^\\s"\'<>]+', 'gi') });
     urlsFromData.forEach(url => {
-      addToUrlList(url);
+      addToUrlList(url, fromRemote);
     });
   };
 
@@ -1723,12 +1727,15 @@ export const getLinksFromSitemap = async (
     finalUserDataDirectory = '';
   }
 
-  // If the initial sitemap is remote, do NOT let a hostile server redirect us
-  // into the local filesystem via a `<loc>file:///…</loc>` child. Only remote
-  // sitemaps may reference file:// / local paths when the operator explicitly
-  // started from a local sitemap file (see entryIsRemote above).
-
-  const fetchUrls = async (url: string, extraHTTPHeaders: Record<string, string>) => {
+  // A remotely fetched sitemap must not send us into the local filesystem via
+  // a `<loc>file:///…</loc>` child or page entry. Only local sitemap files
+  // (the operator's own) may list local paths. listedByRemote is true when the
+  // sitemap that listed `url` was itself fetched over http(s).
+  const fetchUrls = async (
+    url: string,
+    extraHTTPHeaders: Record<string, string>,
+    listedByRemote: boolean,
+  ) => {
     let data;
     let sitemapType;
 
@@ -1750,12 +1757,13 @@ export const getLinksFromSitemap = async (
     // Reject file:// / local paths encountered while recursing through a
     // remotely-fetched sitemap — an attacker-controlled sitemap could
     // otherwise coerce us into reading arbitrary local files.
-    if (entryIsRemote && isFilePath(url)) {
+    if (listedByRemote && isFilePath(url)) {
       consoleLogger.warn(
         `Refusing to descend into local path from remote sitemap: ${url}`,
       );
       return;
     }
+    const isRemoteSitemap = !isFilePath(url);
 
     // Check whether its a file path or a URL
     if (isFilePath(url)) {
@@ -1930,7 +1938,7 @@ export const getLinksFromSitemap = async (
 
     if (validator.isURL(url, urlOptions)) {
       if (isUrlPdf(url)) {
-        addToUrlList(url);
+        addToUrlList(url, listedByRemote || isRemoteSitemap);
         return;
       }
 
@@ -1945,7 +1953,7 @@ export const getLinksFromSitemap = async (
 
     // This case is when the document is not an XML format document
     if ($(':root').length === 0) {
-      processNonStandardSitemap(data);
+      processNonStandardSitemap(data, isRemoteSitemap);
 
       const linksFromThisSitemap = allUrls.size - countBefore;
       if (linksFromThisSitemap > 0) {
@@ -2022,27 +2030,33 @@ export const getLinksFromSitemap = async (
               );
               continue;
             }
-            await fetchUrls(childSitemapUrlText, extraHTTPHeaders); // Recursive call for nested sitemaps
+            if (isRemoteSitemap && isFilePath(childSitemapUrlText)) {
+              consoleLogger.warn(
+                `Refusing to descend into local path from remote sitemap: ${childSitemapUrlText}`,
+              );
+              continue;
+            }
+            await fetchUrls(childSitemapUrlText, extraHTTPHeaders, isRemoteSitemap); // Recursive call for nested sitemaps
           } else {
-            addToUrlList(childSitemapUrlText); // Add regular URLs to the list
+            addToUrlList(childSitemapUrlText, isRemoteSitemap); // Add regular URLs to the list
           }
         }
         break;
       case constants.xmlSitemapTypes.xml:
         consoleLogger.info(`This is a XML format sitemap: ${url}`);
-        await processXmlSitemap($, sitemapType, 'loc', 'lastmod', 'url');
+        await processXmlSitemap($, sitemapType, 'loc', 'lastmod', 'url', isRemoteSitemap);
         break;
       case constants.xmlSitemapTypes.rss:
         consoleLogger.info(`This is a RSS format sitemap: ${url}`);
-        await processXmlSitemap($, sitemapType, 'link', 'pubDate', 'item');
+        await processXmlSitemap($, sitemapType, 'link', 'pubDate', 'item', isRemoteSitemap);
         break;
       case constants.xmlSitemapTypes.atom:
         consoleLogger.info(`This is a Atom format sitemap: ${url}`);
-        await processXmlSitemap($, sitemapType, 'link', 'published', 'entry');
+        await processXmlSitemap($, sitemapType, 'link', 'published', 'entry', isRemoteSitemap);
         break;
       default:
         consoleLogger.info(`This is an unrecognised XML sitemap format: ${url}`);
-        processNonStandardSitemap(data);
+        processNonStandardSitemap(data, isRemoteSitemap);
     }
 
     const linksFromThisSitemap = allUrls.size - countBefore;
@@ -2052,7 +2066,7 @@ export const getLinksFromSitemap = async (
   };
 
   try {
-    await fetchUrls(sitemapUrl, extraHTTPHeaders);
+    await fetchUrls(sitemapUrl, extraHTTPHeaders, false);
   } catch (e) {
     consoleLogger.error(e);
   }
