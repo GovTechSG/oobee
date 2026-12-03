@@ -1085,7 +1085,6 @@ const getRobotsTxtViaPlaywright = async (
     if (process.env.CRAWLEE_HEADLESS === '1') {
       browserContext = await launchPersistentSafeContext(robotsDataDir, {
         ...getPlaywrightLaunchOptions(browser),
-        ...(scopedHeaders && { extraHTTPHeaders: scopedHeaders }),
         ...(process.env.OOBEE_USER_AGENT && { userAgent: process.env.OOBEE_USER_AGENT }),
       });
       register(browserContext);
@@ -1096,11 +1095,37 @@ const getRobotsTxtViaPlaywright = async (
       register(browserInstance as unknown as { close: () => Promise<void> });
 
       browserContext = await browserInstance.newContext({
-        ...(scopedHeaders && { extraHTTPHeaders: scopedHeaders }),
         ...(process.env.OOBEE_USER_AGENT && { userAgent: process.env.OOBEE_USER_AGENT }),
       });
     }
 
+    // Headers go only on the first request to robotsUrl itself. Context-wide
+    // extraHTTPHeaders, and route.continue() header overrides, are also sent
+    // on every redirect hop, including a cross-site one. So that request is
+    // fetched with maxRedirects: 0 and fulfilled; the browser then follows any
+    // 3xx itself as a new request without the headers. If the direct fetch
+    // fails (e.g. a PAC-only proxy), the browser retries it without them.
+    if (scopedHeaders) {
+      const robotsHref = new URL(robotsUrl).href;
+      await browserContext.route('**/*', async route => {
+        const request = route.request();
+        if (request.url() !== robotsHref || request.redirectedFrom()) {
+          await route.fallback();
+          return;
+        }
+        let fetched;
+        try {
+          fetched = await route.fetch({
+            headers: { ...request.headers(), ...scopedHeaders },
+            maxRedirects: 0,
+          });
+        } catch {
+          await route.continue();
+          return;
+        }
+        await route.fulfill({ response: fetched });
+      });
+    }
 
     const page = await browserContext.newPage();
 
