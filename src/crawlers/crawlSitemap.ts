@@ -415,6 +415,12 @@ const crawlSitemap = async ({
             request.userData.isRefusedEgress = true;
             return;
           }
+          if (!crawledFromLocalFile && !/^https?:/i.test(request.url)) {
+            consoleLogger.warn(`Refusing non-http(s) URL from remote sitemap: ${request.url}`);
+            request.skipNavigation = true;
+            request.userData.isRefusedEgress = true;
+            return;
+          }
           const url = request.url.toLowerCase();
 
           const isNotSupportedDocument = disallowedListOfPatterns.some(pattern =>
