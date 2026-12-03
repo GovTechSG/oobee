@@ -1,5 +1,9 @@
 import * as Sentry from '@sentry/node';
-import { sentryConfig, setSentryUser } from '../constants/constants.js';
+import {
+  SCAN_COMPLETED_SENTRY_MESSAGE,
+  sentryConfig,
+  setSentryUser,
+} from '../constants/constants.js';
 import {
   categorizeWcagCriteria,
   getUserDataTxt,
@@ -195,7 +199,7 @@ const sendWcagBreakdownToSentry = async (
 
     // Send the event to Sentry
     await Sentry.captureEvent({
-      message: 'Accessibility Scan Completed',
+      message: SCAN_COMPLETED_SENTRY_MESSAGE,
       level: 'info',
       tags: {
         ...tags,

@@ -396,12 +396,23 @@ export const impactOrder = {
 };
 
 
-export const sentryConfig = {
+export const SCAN_COMPLETED_SENTRY_MESSAGE = 'Accessibility Scan Completed';
+
+// Only the explicit scan-completed event leaves the machine. Default
+// integrations would add the hostname, console/HTTP breadcrumbs (full scanned
+// URLs), global crash handlers and traces, all of it outside the redaction in
+// sentryTelemetry.ts and, for npmIndex, from the embedder's own process.
+export const sentryConfig: Sentry.NodeOptions = {
   dsn:
     process.env.OOBEE_SENTRY_DSN ||
     'https://3b8c7ee46b06f33815a1301b6713ebc3@o4509047624761344.ingest.us.sentry.io/4509327783559168',
-  tracesSampleRate: 1.0, // Capture 100% of transactions for performance monitoring
-  profilesSampleRate: 1.0, // Capture 100% of profiles
+  defaultIntegrations: false,
+  integrations: [Sentry.nodeContextIntegration()],
+  tracesSampleRate: 0,
+  sendDefaultPii: false,
+  serverName: 'oobee',
+  beforeBreadcrumb: () => null,
+  beforeSend: event => (event.message === SCAN_COMPLETED_SENTRY_MESSAGE ? event : null),
 };
 
 // Separate DSN for the browser-side client scanner bundle
