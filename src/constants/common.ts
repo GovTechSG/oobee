@@ -29,7 +29,15 @@ import constants, {
   isRunningInContainer,
 } from './constants.js';
 import { consoleLogger } from '../logs.js';
-import { isUrlPdf, splitAuthHeaders, addAuthRouteHandler, makeHeaderScopeMatcher } from '../crawlers/commonCrawlerFunc.js';
+import {
+  isUrlPdf,
+  splitAuthHeaders,
+  addAuthRouteHandler,
+  makeHeaderScopeMatcher,
+  getOperatorHeaderScope,
+  addScopedHeaderRoute,
+  hasCredentialHeaders,
+} from '../crawlers/commonCrawlerFunc.js';
 import {
   cleanUpAndExit,
   isFollowStrategy,
@@ -413,14 +421,28 @@ export const checkUrlConnectivityWithBrowser = async (
   // whenever the context carries credentials of any kind; credential-less
   // scans only get the permissive default if the operator explicitly opts
   // in via OOBEE_ALLOW_INSECURE_TLS.
-  const hasCredentials = !!authHeader || !!httpCredentials;
+  const hasCredentials =
+    !!authHeader || !!httpCredentials || hasCredentialHeaders(nonAuthHeaders);
   const ignoreHTTPSErrors =
     !hasCredentials &&
     ['1', 'true', 'yes'].includes(String(process.env.OOBEE_ALLOW_INSECURE_TLS || '').toLowerCase());
 
+  // Operator headers (Cookie, API keys, ...) are attached per request inside
+  // the entry URL's scope; only the harmless Accept default stays context-wide.
+  const headerScope = getOperatorHeaderScope();
+  let contextHeaders: Record<string, string> | null = nonAuthHeaders;
+  let scopedHeaders: Record<string, string> | null = null;
+  if (nonAuthHeaders && headerScope !== 'all') {
+    const { Accept: accept, ...rest } = nonAuthHeaders;
+    const acceptIsDefault = !extraHTTPHeaders?.Accept;
+    contextHeaders = acceptIsDefault && accept ? { Accept: accept } : null;
+    scopedHeaders = acceptIsDefault ? rest : nonAuthHeaders;
+    if (Object.keys(scopedHeaders).length === 0) scopedHeaders = null;
+  }
+
   const contextOptions: Record<string, unknown> = {
     ...restDevice,
-    ...(nonAuthHeaders && { extraHTTPHeaders: nonAuthHeaders }),
+    ...(contextHeaders && { extraHTTPHeaders: contextHeaders }),
     ...(httpCredentials && { httpCredentials }),
     ignoreHTTPSErrors,
     ...(process.env.OOBEE_DISABLE_BROWSER_DOWNLOAD && { acceptDownloads: false }),
@@ -474,6 +496,7 @@ export const checkUrlConnectivityWithBrowser = async (
     if (authHeader && !httpCredentials) {
       await addAuthRouteHandler(browserContext, url, authHeader);
     }
+    await addScopedHeaderRoute(browserContext, url, scopedHeaders);
 
     const page = await browserContext.newPage();
 
@@ -1729,6 +1752,14 @@ export const getLinksFromSitemap = async (
     const getDataUsingPlaywright = async () => {
       let browserContext;
       let browserInstance;
+      // Operator headers are bound to the user's entry URL, not to whatever
+      // host a (possibly attacker-listed) sitemap points at.
+      const sitemapHeaderScope = getOperatorHeaderScope();
+      const sitemapAuth = splitAuthHeaders(extraHTTPHeaders, userUrl);
+      const sitemapContextHeaders = sitemapHeaderScope === 'all' ? extraHTTPHeaders : null;
+      if (sitemapHeaderScope === 'all' || !sitemapAuth.httpCredentials?.origin) {
+        sitemapAuth.httpCredentials = null;
+      }
 
       try {
         if (process.env.CRAWLEE_HEADLESS === '1') {
@@ -1739,7 +1770,8 @@ export const getLinksFromSitemap = async (
               // Not necessary to parse http_credentials as I am parsing it directly in URL
               // Bug in Chrome which causes browser pool crash when userDataDirectory is set in non-headless mode
               ...(process.env.CRAWLEE_HEADLESS === '1' && { userDataDir: userDataDirectory }),
-              ...(extraHTTPHeaders && { extraHTTPHeaders }),
+              ...(sitemapContextHeaders && { extraHTTPHeaders: sitemapContextHeaders }),
+              ...(sitemapAuth.httpCredentials && { httpCredentials: sitemapAuth.httpCredentials }),
               ...(process.env.OOBEE_USER_AGENT && { userAgent: process.env.OOBEE_USER_AGENT }),
             },
           );
@@ -1752,9 +1784,17 @@ export const getLinksFromSitemap = async (
           register(browserInstance as unknown as { close: () => Promise<void> });
 
           browserContext = await browserInstance.newContext({
-            ...(extraHTTPHeaders && { extraHTTPHeaders }),
+            ...(sitemapContextHeaders && { extraHTTPHeaders: sitemapContextHeaders }),
+            ...(sitemapAuth.httpCredentials && { httpCredentials: sitemapAuth.httpCredentials }),
             ...(process.env.OOBEE_USER_AGENT && { userAgent: process.env.OOBEE_USER_AGENT }),
           });
+        }
+
+        if (sitemapHeaderScope !== 'all' && /^https?:/i.test(userUrl || '')) {
+          if (sitemapAuth.authHeader && !sitemapAuth.httpCredentials) {
+            await addAuthRouteHandler(browserContext, userUrl, sitemapAuth.authHeader);
+          }
+          await addScopedHeaderRoute(browserContext, userUrl, sitemapAuth.nonAuthHeaders);
         }
 
         const page = await browserContext.newPage();
