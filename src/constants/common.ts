@@ -399,6 +399,7 @@ export const checkUrlConnectivityWithBrowser = async (
   // navigation with net::ERR_HTTP_RESPONSE_CODE_FAILURE (e.g. 4xx/5xx with an
   // empty body), so page.goto() throws and never returns the Response.
   let mainFrameStatus: number | undefined;
+  let blockedHop: string | null = null;
 
 
   const rawDevice = (playwrightDeviceDetailsObject || {}) as Record<string, unknown>;
@@ -498,6 +499,24 @@ export const checkUrlConnectivityWithBrowser = async (
     }
     await addScopedHeaderRoute(browserContext, url, scopedHeaders);
 
+    // Abort refused client-side hops (meta refresh, location changes) before the
+    // request leaves; the post-settle checks below only refuse after the fact.
+    // Server 3xx hops are not routed and are still caught by those checks.
+    await browserContext.route('**/*', async (route: any, request: any) => {
+      const target = request.url();
+      if (
+        request.isNavigationRequest() &&
+        /^https?:/i.test(target) &&
+        target !== url &&
+        (await isRefusedRedirectTarget(url, target))
+      ) {
+        blockedHop ||= target;
+        await route.abort('blockedbyclient');
+        return;
+      }
+      await route.fallback();
+    });
+
     const page = await browserContext.newPage();
 
     // Block native Chrome download UI
@@ -534,6 +553,12 @@ export const checkUrlConnectivityWithBrowser = async (
     });
     const settledPage = settled.page;
     const response = settled.finalResponse ?? entryResponse;
+
+    if (blockedHop) {
+      consoleLogger.info(`Connectivity check refused: ${url} reached internal address ${blockedHop}`);
+      res.status = constants.urlCheckStatuses.systemError.code;
+      return res;
+    }
 
     if (!response) throw new Error('No response from navigation');
 
@@ -608,7 +633,10 @@ export const checkUrlConnectivityWithBrowser = async (
       res.content = await readSettledContent(settledPage);
     }
   } catch (error) {
-    if (error.message.includes('net::ERR_INVALID_AUTH_CREDENTIALS')) {
+    if (blockedHop) {
+      consoleLogger.info(`Connectivity check refused: ${url} reached internal address ${blockedHop}`);
+      res.status = constants.urlCheckStatuses.systemError.code;
+    } else if (error.message.includes('net::ERR_INVALID_AUTH_CREDENTIALS')) {
       res.status = constants.urlCheckStatuses.unauthorised.code;
     } else if (error.message.includes('net::ERR_NAME_NOT_RESOLVED')) {
       res.status = constants.urlCheckStatuses.cannotBeResolved.code;

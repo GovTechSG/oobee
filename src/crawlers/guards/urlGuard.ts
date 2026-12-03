@@ -16,6 +16,20 @@ export function addUrlGuardScript(context, opts = {}) {
   // about:blank instead of looping.
   const refusedRestoreByPage = new WeakMap();
 
+  // For file:// scan entries we permit navigation to exactly the entry URL (self-loops
+  // during restoration), but block navigation to any other file:// URL — this prevents a
+  // hostile local HTML file from redirecting the driven browser to e.g. file:///etc/passwd
+  // and exfiltrating its contents from the same file:// origin.
+  let entryFileUrl: string | undefined;
+  try {
+    if (fallbackUrl) {
+      const fbObj = new URL(String(fallbackUrl));
+      if (fbObj.protocol === 'file:') entryFileUrl = fbObj.href;
+    }
+  } catch {
+    // fallbackUrl not parseable; entryFileUrl stays undefined
+  }
+
   // Block navigation requests to non-http(s) schemes BEFORE they are dispatched.
   // The framenavigated listener below is a fallback for in-page navigations
   // that don't hit the network (e.g. history.pushState), but route interception
@@ -33,6 +47,10 @@ export function addUrlGuardScript(context, opts = {}) {
           return;
         }
         const target = new URL(request.url());
+        if (entryFileUrl && target.href === entryFileUrl) {
+          await route.fallback();
+          return;
+        }
         if (!allowedProtocols.has(target.protocol)) {
           await route.abort('blockedbyclient');
           return;
@@ -53,20 +71,6 @@ export function addUrlGuardScript(context, opts = {}) {
     .catch(() => {
       // context may have closed before route setup; safe to ignore
     });
-
-  // For file:// scan entries we permit navigation to exactly the entry URL (self-loops
-  // during restoration), but block navigation to any other file:// URL — this prevents a
-  // hostile local HTML file from redirecting the driven browser to e.g. file:///etc/passwd
-  // and exfiltrating its contents from the same file:// origin.
-  let entryFileUrl: string | undefined;
-  try {
-    if (fallbackUrl) {
-      const fbObj = new URL(String(fallbackUrl));
-      if (fbObj.protocol === 'file:') entryFileUrl = fbObj.href;
-    }
-  } catch {
-    // fallbackUrl not parseable; entryFileUrl stays undefined
-  }
 
   const attachGuardsToPage = page => {
     if (!lastAllowedUrlByPage.has(page) && fallbackUrl) {
