@@ -1,7 +1,6 @@
 import crawlee, { EnqueueStrategy, LaunchContext, Request, RequestList, Dataset } from 'crawlee';
 import { CrawlRateController, startConcurrencyEnforcer } from './crawlRateController.js';
 import fs from 'fs';
-import { getDomain } from 'tldts';
 import {
   createCrawleeSubFolders,
   getPreLaunchHook,
@@ -12,6 +11,8 @@ import {
   splitAuthHeaders,
   hasCredentialHeaders,
   recordUserExcluded,
+  getOperatorHeaderScope,
+  makeHeaderScopeMatcher,
 } from './commonCrawlerFunc.js';
 
 import constants, {
@@ -178,33 +179,10 @@ const crawlSitemap = async ({
   // OOBEE_SCOPE_HEADERS_TO_ORIGIN=1 tightens to exact origin;
   // OOBEE_UNSCOPED_OPERATOR_HEADERS=1 restores the legacy send-everywhere
   // behaviour for setups that genuinely need it.
-  const envOn = (v?: string) => /^(1|true|yes)$/i.test(v ?? '');
-  const headerScope: 'all' | 'origin' | 'site' = envOn(process.env.OOBEE_UNSCOPED_OPERATOR_HEADERS)
-    ? 'all'
-    : envOn(process.env.OOBEE_SCOPE_HEADERS_TO_ORIGIN)
-      ? 'origin'
-      : 'site';
+  const headerScope = getOperatorHeaderScope();
   const scopeHeaders = headerScope !== 'all';
   const headerScopedContexts = new WeakSet<object>();
-  const scopeEntry = (() => {
-    try {
-      const u = new URL(userUrl || sitemapUrl);
-      return { origin: u.origin, site: getDomain(u.hostname, { allowPrivateDomains: true }) || u.hostname };
-    } catch {
-      return null;
-    }
-  })();
-  const isInHeaderScope = (target: string): boolean => {
-    if (!scopeEntry) return false;
-    try {
-      const u = new URL(target);
-      if (headerScope === 'origin') return u.origin === scopeEntry.origin;
-      if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
-      return (getDomain(u.hostname, { allowPrivateDomains: true }) || u.hostname) === scopeEntry.site;
-    } catch {
-      return false;
-    }
-  };
+  const isInHeaderScope = makeHeaderScopeMatcher(userUrl || sitemapUrl, headerScope);
   // preNavigationHooks copies whatever it is given onto request.headers,
   // which Crawlee applies page-wide via setExtraHTTPHeaders — that would
   // re-leak the non-auth headers to every subresource. When scoping, hand it
