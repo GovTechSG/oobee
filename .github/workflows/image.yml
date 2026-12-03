@@ -5,6 +5,10 @@ on:
   release:
     types: [published]
 
+# Release uploads need contents: write; nothing else needs the token.
+permissions:
+  contents: write
+
 jobs:
   windows-install-oobee:
     runs-on: windows-latest
@@ -14,6 +18,9 @@ jobs:
         uses: actions/checkout@v3
         with:
           path: oobee
+          # The workspace (including oobee/.git) is zipped into public release
+          # assets, so the GITHUB_TOKEN must not be written to .git/config.
+          persist-credentials: false
 
       - name: Copy scripts to parent directory
         run: |
@@ -72,6 +79,9 @@ jobs:
         uses: actions/checkout@v3
         with:
           path: oobee
+          # The workspace (including oobee/.git) is zipped into public release
+          # assets, so the GITHUB_TOKEN must not be written to .git/config.
+          persist-credentials: false
 
       - name: Grant execute permissions for user
         run: chmod ugo+rwx ./scripts/*.command ./scripts/*.sh
