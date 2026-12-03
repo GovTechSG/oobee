@@ -21,6 +21,41 @@ const sanitizeEntryUrlForTelemetry = (entryUrl: string): string => {
   }
 };
 
+// Snippets come from scanned pages, so only tag and attribute names leave the
+// machine; values are kept only for a few attributes with fixed vocabularies.
+const SAFE_SNIPPET_ATTR_VALUES: Record<string, RegExp> = {
+  type: /^[a-z-]{1,20}$/i,
+  role: /^[a-z]{1,30}( [a-z]{1,30}){0,3}$/i,
+  tabindex: /^-?\d{1,3}$/,
+  scope: /^(row|col|rowgroup|colgroup)$/i,
+  lang: /^[a-z]{2,3}(-[a-z0-9]{2,8})?$/i,
+};
+
+export const redactSnippetForTelemetry = (snippet: string): string =>
+  String(snippet).replace(
+    /(\s)([^\s"'<>/=]+)(\s*=\s*)("[^"]*"|'[^']*'|[^\s"'>]+)/g,
+    (_m, ws: string, name: string, eq: string, quoted: string) => {
+      const value = /^["']/.test(quoted) ? quoted.slice(1, -1) : quoted;
+      const safe = SAFE_SNIPPET_ATTR_VALUES[name.toLowerCase()];
+      return safe && safe.test(value) ? `${ws}${name}${eq}"${value}"` : `${ws}${name}${eq}"..."`;
+    },
+  );
+
+const redactRuleIdJsonForTelemetry = (ruleIdJson: any): any => {
+  if (!ruleIdJson || typeof ruleIdJson !== 'object') return ruleIdJson;
+  const out: Record<string, any> = {};
+  for (const [category, rules] of Object.entries(ruleIdJson)) {
+    out[category] = {};
+    for (const [ruleId, data] of Object.entries((rules as Record<string, any>) || {})) {
+      out[category][ruleId] = {
+        ...data,
+        snippets: Array.isArray(data?.snippets) ? data.snippets.map(redactSnippetForTelemetry) : [],
+      };
+    }
+  }
+  return out;
+};
+
 // Format WCAG tag in requested format: wcag111a_Occurrences
 const formatWcagTag = async (wcagId: string): Promise<string | null> => {
   // Get dynamic WCAG criteria map
@@ -187,7 +222,8 @@ const sendWcagBreakdownToSentry = async (
         ...(userData && userData.userId ? { id: userData.userId } : {}),
       },
       extra: {
-        additionalScanMetadata: ruleIdJson != null ? JSON.stringify(ruleIdJson) : '{}',
+        additionalScanMetadata:
+          ruleIdJson != null ? JSON.stringify(redactRuleIdJsonForTelemetry(ruleIdJson)) : '{}',
         wcagBreakdown: wcagCriteriaBreakdown,
         reportCounts: allIssues
           ? {
