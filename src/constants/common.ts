@@ -1956,7 +1956,14 @@ export const getLinksFromSitemap = async (
       }
     };
 
-    if (validator.isURL(url, urlOptions)) {
+    // Fetch or read based on the remote/local decision above. A remote URL
+    // that validator.isURL rejects (e.g. an underscore host with `..` segments)
+    // must never fall through to a disk read.
+    if (isRemoteSitemap) {
+      if (!validator.isURL(url, urlOptions)) {
+        consoleLogger.warn(`Refusing malformed remote sitemap URL: ${url}`);
+        return;
+      }
       if (isUrlPdf(url)) {
         addToUrlList(url, listedByRemote || isRemoteSitemap);
         return;
@@ -1964,7 +1971,6 @@ export const getLinksFromSitemap = async (
 
       await getDataUsingPlaywright();
     } else {
-      url = convertLocalFileToPath(url);
       data = fs.readFileSync(url, 'utf8');
     }
 
