@@ -27,6 +27,7 @@ import { initCliLanguage, tc } from './i18n/cliText.js';
 import { langFromArgv } from './i18n/detectLocale.js';
 import type { ScanProgressTracker } from './resume/progress.js';
 import type { ScanDiscoveryQueue } from './resume/discovery.js';
+import type { ScanCheckpointCoordinator } from './resume/checkpoint.js';
 
 export type Answers = {
   headless: boolean;
@@ -64,6 +65,7 @@ export type Answers = {
 export type Data = {
   scanProgress?: ScanProgressTracker;
   scanDiscovery?: ScanDiscoveryQueue;
+  scanCheckpoint?: ScanCheckpointCoordinator;
   type: ScannerTypes;
   url: string;
   entryUrl: string;

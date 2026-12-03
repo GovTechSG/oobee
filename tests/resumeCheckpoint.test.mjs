@@ -1,0 +1,272 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { ScanCheckpointCoordinator } from '../dist/resume/checkpoint.js';
+import { ScanDiscoveryQueue } from '../dist/resume/discovery.js';
+import { ScanProgressTracker } from '../dist/resume/progress.js';
+
+async function fixture(t, interval = 2) {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-checkpoint-'));
+  const working = path.join(directory, 'working');
+  const progress = await ScanProgressTracker.open('scan-001', working);
+  const discovery = await ScanDiscoveryQueue.open('scan-001', working, 'crawlDomain');
+  const configuration = {
+    schemaVersion: 1,
+    scanId: 'scan-001',
+    createdAt: new Date().toISOString(),
+    oobeeVersion: 'poc-test',
+    checkpoint: {
+      kind: 'local',
+      directory,
+    },
+    checkpointEveryOutcomes: interval,
+    entryUrl: 'https://example.com/page-1',
+    initialRunToken: 'test-run',
+    scanOptions: { scanner: 'Website', maxpages: 5 },
+  };
+  const checkpoint = new ScanCheckpointCoordinator(configuration, progress, discovery);
+  const pool = {
+    currentConcurrency: 0,
+    pauses: 0,
+    resumes: 0,
+    aborts: 0,
+    async pause() {
+      this.pauses++;
+    },
+    resume() {
+      this.resumes++;
+    },
+    async abort() {
+      this.aborts++;
+    },
+  };
+  t.after(async () => {
+    await checkpoint.waitForPublication().catch(() => {});
+    await discovery.close();
+    progress.close();
+    await fs.chmod(directory, 0o700);
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  async function add(number, status = 200) {
+    const url = `https://example.com/page-${number}`;
+    const operation = await discovery.queue.addRequest({ url });
+    progress.beginAttempt(url);
+    if (status === 200) {
+      progress.markScanned(
+        await progress.saveFindings(url, url, status, { url, pageTitle: `Page ${number}` }),
+      );
+    } else {
+      progress.recordFailure(url, status, `HTTP ${status}`);
+    }
+    const request = await discovery.queue.getRequest(operation.requestId);
+    discovery.setDiscoveryComplete(request, status === 200);
+    await discovery.queue.markRequestHandled(request);
+    return progress.getPage(url);
+  }
+  return {
+    directory,
+    working,
+    configuration,
+    progress,
+    discovery,
+    checkpoint,
+    pool,
+    add,
+  };
+}
+
+async function latest(directory) {
+  const pointer = JSON.parse(await fs.readFile(path.join(directory, 'latest.json'), 'utf8'));
+  const folder = path.join(directory, pointer.checkpointDirectory);
+  const manifest = JSON.parse(await fs.readFile(path.join(folder, 'checkpoint.json'), 'utf8'));
+  const queue = JSON.parse(await fs.readFile(path.join(folder, 'crawlee-queues.json'), 'utf8'));
+  const db = new DatabaseSync(path.join(folder, 'progress.sqlite'), { readOnly: true });
+  let pages;
+  try {
+    assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+    pages = db.prepare('SELECT * FROM pages ORDER BY url').all();
+  } finally {
+    db.close();
+  }
+  for (const page of pages.filter(page => page.status === 'scanned')) {
+    const result = JSON.parse(await fs.readFile(path.join(folder, page.findings_file), 'utf8'));
+    assert.equal(result.url, page.url);
+    assert.equal(result.scanId, pointer.scanId);
+  }
+  return { pointer, folder, manifest, queue, pages };
+}
+
+test('the initial checkpoint retains configuration, a pending seed and all three stores', async t => {
+  const {
+    directory,
+    configuration,
+    progress,
+    discovery,
+    checkpoint,
+  } = await fixture(t);
+  await discovery.queue.addRequest({ url: configuration.entryUrl });
+  progress.discover(configuration.entryUrl);
+  await checkpoint.initialize();
+  const saved = await latest(directory);
+  assert.equal(saved.manifest.reason, 'initial');
+  assert.equal(saved.manifest.outcomeCount, 0);
+  assert.equal(saved.manifest.findingsCount, 0);
+  assert.equal(saved.pages[0].status, 'pending');
+  assert.equal(saved.queue.queues[0].pendingRequests, 1);
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(saved.folder, 'scan-config.json'), 'utf8')), configuration);
+  assert.deepEqual(await fs.readdir(path.join(saved.folder, 'findings')), []);
+});
+
+test('periodic and final checkpoints retain cumulative findings and exclude unaccepted files', async t => {
+  const {
+    directory,
+    working,
+    progress,
+    discovery,
+    checkpoint,
+    pool,
+    add,
+  } = await fixture(t);
+  await checkpoint.initialize();
+  const initial = (await latest(directory)).pointer.checkpointId;
+  const first = await add(1);
+  checkpoint.recordOutcome(pool, () => true);
+  await checkpoint.waitForPublication();
+  assert.equal((await latest(directory)).pointer.checkpointId, initial);
+  await add(2, 403);
+  checkpoint.recordOutcome(pool, () => true);
+  await checkpoint.waitForPublication();
+  const periodic = await latest(directory);
+  assert.equal(periodic.manifest.reason, 'periodic');
+  assert.equal(periodic.manifest.outcomeCount, 2);
+  assert.equal(periodic.manifest.pages.scanned, 1);
+  assert.equal(periodic.manifest.pages.failed, 1);
+  assert.equal(pool.resumes, 1);
+  const third = await add(3);
+  checkpoint.recordOutcome(pool, () => true);
+  const unused = await progress.saveFindings('https://example.com/unused', 'https://example.com/unused', 200, {});
+  assert.ok(await fs.stat(path.join(working, unused.findingsFile)));
+  await discovery.queue.addRequest({ url: 'https://example.com/newly-discovered' });
+  progress.discover('https://example.com/newly-discovered');
+  await checkpoint.finish(pool);
+  const final = await latest(directory);
+  assert.equal(final.manifest.reason, 'final');
+  assert.equal(final.manifest.outcomeCount, 3);
+  assert.equal(final.manifest.pages.pending, 1);
+  assert.equal(final.queue.queues[0].pendingRequests, 1);
+  assert.deepEqual((await fs.readdir(path.join(final.folder, 'findings'))).sort(),
+    [first.findings_file, third.findings_file].map(file => path.basename(file)).sort());
+  assert.equal(periodic.pages.length, 2);
+  assert.equal(await fs.readFile(path.join(final.folder, first.findings_file), 'utf8'),
+    await fs.readFile(path.join(periodic.folder, first.findings_file), 'utf8'));
+  assert.equal((await fs.readdir(path.join(directory, 'checkpoint.snapshots'))).length, 3);
+});
+
+test('publication drains active work and coalesces outcomes arriving while paused', async t => {
+  const {
+    directory,
+    checkpoint,
+    pool,
+    add,
+  } = await fixture(t);
+  await checkpoint.initialize();
+  const before = await fs.readFile(path.join(directory, 'latest.json'), 'utf8');
+  let release;
+  pool.currentConcurrency = 2;
+  pool.pause = () => {
+    pool.pauses++;
+    return new Promise(resolve => { release = resolve; });
+  };
+  await add(1);
+  checkpoint.recordOutcome(pool, () => true);
+  await add(2);
+  checkpoint.recordOutcome(pool, () => true);
+  await add(3);
+  checkpoint.recordOutcome(pool, () => true);
+  assert.equal(await fs.readFile(path.join(directory, 'latest.json'), 'utf8'), before);
+  assert.equal(pool.pauses, 1);
+  pool.currentConcurrency = 0;
+  release();
+  await checkpoint.waitForPublication();
+  const saved = await latest(directory);
+  assert.equal(saved.manifest.outcomeCount, 3);
+  assert.equal(saved.manifest.findingsCount, 3);
+  assert.equal(saved.queue.queues[0].handledRequests, 3);
+  assert.equal(pool.resumes, 1);
+});
+
+test('missing findings stop publication and leave the previous checkpoint usable', async t => {
+  const {
+    directory,
+    working,
+    checkpoint,
+    pool,
+    add,
+  } = await fixture(t, 1);
+  await checkpoint.initialize();
+  await add(1);
+  checkpoint.recordOutcome(pool, () => true);
+  await checkpoint.waitForPublication();
+  const before = await fs.readFile(path.join(directory, 'latest.json'), 'utf8');
+  const second = await add(2);
+  await fs.unlink(path.join(working, second.findings_file));
+  checkpoint.recordOutcome(pool, () => true);
+  await assert.rejects(checkpoint.waitForPublication(), /ENOENT/);
+  assert.equal(await fs.readFile(path.join(directory, 'latest.json'), 'utf8'), before);
+  assert.equal((await latest(directory)).manifest.findingsCount, 1);
+  assert.equal(pool.aborts, 1);
+  assert.equal(pool.resumes, 1);
+  assert.ok((await fs.readdir(path.join(directory, 'checkpoint.snapshots'))).every(name => !name.endsWith('.tmp')));
+});
+
+test('failure updating latest leaves the previous pointer and completed snapshots intact', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0,
+}, async t => {
+  const {
+    directory,
+    checkpoint,
+    pool,
+    add,
+  } = await fixture(t, 1);
+  await checkpoint.initialize();
+  const before = await fs.readFile(path.join(directory, 'latest.json'), 'utf8');
+  await add(1);
+  await fs.chmod(directory, 0o500);
+  try {
+    checkpoint.recordOutcome(pool, () => true);
+    await assert.rejects(checkpoint.waitForPublication(), /EACCES|EPERM/);
+    assert.equal(await fs.readFile(path.join(directory, 'latest.json'), 'utf8'), before);
+    assert.equal((await latest(directory)).manifest.reason, 'initial');
+    assert.equal((await fs.readdir(path.join(directory, 'checkpoint.snapshots'))).length, 2);
+  } finally {
+    await fs.chmod(directory, 0o700);
+  }
+});
+
+test('stopping the crawler publishes remaining outcomes without resuming work', async t => {
+  const {
+    directory,
+    checkpoint,
+    pool,
+    add,
+  } = await fixture(t, 1);
+  await checkpoint.initialize();
+  await add(1, 404);
+  pool.currentConcurrency = 1;
+  checkpoint.recordOutcome(pool, () => false);
+  const finishing = checkpoint.finish(pool);
+  await add(2);
+  checkpoint.recordOutcome(pool, () => false);
+  pool.currentConcurrency = 0;
+  await finishing;
+  const saved = await latest(directory);
+  assert.equal(saved.manifest.reason, 'final');
+  assert.equal(saved.manifest.outcomeCount, 2);
+  assert.equal(saved.manifest.pages.failed, 1);
+  assert.equal(saved.manifest.pages.scanned, 1);
+  assert.equal(pool.pauses, 0);
+  assert.equal(pool.resumes, 0);
+});

@@ -320,6 +320,8 @@ const scanInit = async (argvs: Answers): Promise<string | undefined> => {
       data.scanProgress = await ScanProgressTracker.open(configuration.scanId, workingDirectory);
       const { ScanDiscoveryQueue } = await import('./resume/discovery.js');
       data.scanDiscovery = await ScanDiscoveryQueue.open(configuration.scanId, workingDirectory, 'crawlDomain');
+      const { ScanCheckpointCoordinator } = await import('./resume/checkpoint.js');
+      data.scanCheckpoint = new ScanCheckpointCoordinator(configuration, data.scanProgress, data.scanDiscovery);
       console.log(JSON.stringify({
         event: 'resume.scan.initialized',
         scanId: configuration.scanId,
@@ -332,7 +334,7 @@ const scanInit = async (argvs: Answers): Promise<string | undefined> => {
         discoveryStorageDirectory: data.scanDiscovery.storageDirectory,
         discoveryStatePath: data.scanDiscovery.statePath,
       }, null, 2));
-      console.log('[resume-poc] Local page tracking enabled. Checkpoint publication and resume execution are not implemented yet.');
+      console.log('[resume-poc] Local tracking and checkpoint publication enabled. Resume execution is not implemented yet.');
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       consoleLogger.error(`Error initializing scan state: ${errorMessage}`);
@@ -348,9 +350,13 @@ const scanInit = async (argvs: Answers): Promise<string | undefined> => {
     await combineRun(data, screenToScan);
   } finally {
     try {
-      await data.scanDiscovery?.close();
+      await data.scanCheckpoint?.waitForPublication();
     } finally {
-      data.scanProgress?.close();
+      try {
+        await data.scanDiscovery?.close();
+      } finally {
+        data.scanProgress?.close();
+      }
     }
   }
 

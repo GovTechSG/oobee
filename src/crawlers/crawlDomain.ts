@@ -58,6 +58,7 @@ import { registerCrawler, unregisterCrawler, isShutdownRequested } from '../shut
 import { addUrlGuardScript } from './guards/urlGuard.js';
 import type { ScanProgressTracker } from '../resume/progress.js';
 import type { ScanDiscoveryQueue } from '../resume/discovery.js';
+import type { ScanCheckpointCoordinator } from '../resume/checkpoint.js';
 
 const ALLOWED_NAV_PROTOCOLS = new Set(['http:', 'https:']);
 const CLICK_PASS_LABEL_PREFIX = '__clickpass__';
@@ -102,6 +103,7 @@ const crawlDomain = async ({
   requestQueueName,
   scanProgress,
   scanDiscovery,
+  scanCheckpoint,
 }: {
   url: string;
   randomToken: string;
@@ -126,6 +128,7 @@ const crawlDomain = async ({
   requestQueueName?: string;
   scanProgress?: ScanProgressTracker;
   scanDiscovery?: ScanDiscoveryQueue;
+  scanCheckpoint?: ScanCheckpointCoordinator;
 }) => {
   const crawlStartTime = Date.now();
   let dataset: crawlee.Dataset;
@@ -197,7 +200,8 @@ const crawlDomain = async ({
     skipNavigation: isUrlPdf(url),
     label: url,
   });
-  if (scanDiscovery) await scanDiscovery.saveState();
+  if (scanCheckpoint) await scanCheckpoint.initialize();
+  else if (scanDiscovery) await scanDiscovery.saveState();
 
   const customEnqueueLinksByClickingElements = async (
     currentPage: Page,
@@ -478,6 +482,21 @@ const crawlDomain = async ({
   };
 
   let isAbortingScanNow = false;
+  const checkpointedAttempts = new WeakMap<crawlee.Request, number>();
+  const recordCheckpointOutcome = (request: crawlee.Request) => {
+    if (!scanCheckpoint || request.label?.startsWith(CLICK_PASS_LABEL_PREFIX) || checkpointedAttempts.get(request) === request.retryCount) {
+      return;
+    }
+    const progress = scanProgress?.getPage(request.url);
+    if (!progress || progress.status === 'pending' || progress.status === 'in_progress') {
+      return;
+    }
+    checkpointedAttempts.set(request, request.retryCount);
+    scanCheckpoint.recordOutcome(
+      crawler.autoscaledPool,
+      () => !isAbortingScanNow && !isShutdownRequested()
+    );
+  };
   let lastSuccessTime = Date.now();
   // Default 0 = disabled (no idle-timeout abort). Any positive value enables
   // aborting after that many minutes without a successful scan.
@@ -1294,6 +1313,7 @@ const crawlDomain = async ({
             } else if (pageStatusCode && pageStatusCode >= 400) {
               scanProgress.recordFailure(request.url, pageStatusCode, pageMessage || `HTTP ${pageStatusCode}`);
             }
+            recordCheckpointOutcome(request);
           }
         }
       },
@@ -1308,6 +1328,7 @@ const crawlDomain = async ({
         }
         if (!request.label?.startsWith(CLICK_PASS_LABEL_PREFIX)) {
           scanProgress?.recordFailure(request.url, pageStatusCode ?? 0, pageMessage, request.loadedUrl || request.url);
+          recordCheckpointOutcome(request);
         }
 
         // Handle download-triggered navigation errors: Playwright throws
@@ -1476,6 +1497,7 @@ const crawlDomain = async ({
     // reference or the interval could keep firing after the crawler exited.
     unregisterCrawler(crawler);
     clearInterval(idleCheckInterval);
+    await scanCheckpoint?.waitForPublication();
   }
   // If we got here because of SIGTERM/SIGINT (not a natural finish), route
   // into the same partial-report finalization path that idle-abort and
@@ -1558,6 +1580,7 @@ const crawlDomain = async ({
         stopClickPassEnforcer();
         unregisterCrawler(crawler);
         clearInterval(clickPassIdleCheck);
+        await scanCheckpoint?.waitForPublication();
       }
       // Break out of the do/while explicitly on shutdown. Without the break,
       // the loop condition (`urlsCrawled.scanned.length > prevScannedCount`)
@@ -1594,7 +1617,9 @@ const crawlDomain = async ({
   }
 
   if (!fromCrawlIntelligentSitemap) {
-    if (scanDiscovery) {
+    if (scanCheckpoint) {
+      await scanCheckpoint.finish(crawler.autoscaledPool);
+    } else if (scanDiscovery) {
       const snapshot = await scanDiscovery.saveState();
       const queueState = snapshot.queues[0];
       console.log(`[resume-poc] Discovery saved: ${queueState.handledRequests} handled, ${queueState.pendingRequests} pending (${scanDiscovery.statePath})`);

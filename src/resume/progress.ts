@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { backup, DatabaseSync } from 'node:sqlite';
 
 export type PageProgressStatus = 'pending' | 'in_progress' | 'scanned' | 'failed' | 'excluded';
 
@@ -212,6 +212,18 @@ export class ScanProgressTracker {
     return this.database
       .prepare('SELECT * FROM pages ORDER BY url')
       .all() as unknown as PageProgress[];
+  }
+
+  getPage(url: string): PageProgress | undefined {
+    return this.database.prepare('SELECT * FROM pages WHERE url = ?').get(url) as PageProgress | undefined;
+  }
+
+  async saveSnapshot(destination: string): Promise<void> {
+    if (this.failure) {
+      throw this.failure;
+    }
+
+    await backup(this.database, destination);
   }
 
   close(): void {

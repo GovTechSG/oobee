@@ -516,6 +516,15 @@ After URL validation succeeds, Oobee creates:
 ```text
 checkpoints/scan-001/
   scan-config.json
+  latest.json
+  checkpoint.snapshots/
+    C<outcome-count>-<uuid>/
+      checkpoint.json
+      scan-config.json
+      progress.sqlite
+      crawlee-queues.json
+      findings/
+        <hash>.json
   working/
     progress.sqlite
     crawlee-queues.json
@@ -536,7 +545,7 @@ checkpoints/scan-001/
 
 `working/crawlee/` contains Crawlee's native discovery queue, persisted as requests are added and processed. The caller supplies the queue name; the current Website integration uses `crawlDomain`. It is separate from the existing report dataset, so normal results-folder cleanup does not remove this queue. Each request retains its URL, unique key, label/user data, retries and handled marker.
 
-`working/crawlee-queues.json` is a readable export captured after the starting URL is queued and again when the crawl ends. It includes queue counts and request records tagged `pending` or `handled`. These are Crawlee work states: a handled request can have failed its accessibility scan, and a pending request can already have saved findings while discovery is unfinished. Separate retry requests can share a URL, so queue counts can differ from SQLite's unique-URL counts.
+`working/crawlee-queues.json` is a readable export refreshed during checkpoint publication: after the starting URL is queued, at periodic crawl boundaries and when the crawl ends. It includes queue counts and request records tagged `pending` or `handled`. These are Crawlee work states: a handled request can have failed its accessibility scan, and a pending request can already have saved findings while discovery is unfinished. Separate retry requests can share a URL, so queue counts can differ from SQLite's unique-URL counts.
 
 Its `schemaVersion: 1` identifies the first version of our exported JSON structure. Increment it when introducing an incompatible structure change. The future restore reader must check this version and explicitly migrate older formats or reject unsupported versions with a clear error. This value is independent of the SQLite schema version, Crawlee version and Oobee version; restore/version validation is not implemented yet.
 
@@ -567,7 +576,26 @@ node --input-type=module -e "
 "
 ```
 
-This milestone supports HTML-only website scans. Native queue files retain working discovery state, but the readable export is not yet refreshed every X outcomes or published with SQLite and findings as a checkpoint. Restoring a published checkpoint and executing `-c resume` remain later milestones; the checkpoint interval is saved for later use. Reusing an existing checkpoint directory for a new scan is refused. `--resume-preview` remains read-only; S3 and other scanner types currently support previews only when opting into this POC.
+`checkpoint.snapshots/` contains complete, immutable local checkpoints. The first checkpoint retains the seed before crawling starts. After every `--checkpoint-every-outcomes` recorded page outcomes, new crawl work pauses and active requests finish before publication. Successes, failures and exclusions count; discovered pending URLs and discovery-only click passes do not. Internal retries can add outcomes for the same URL. With parallel requests, the checkpoint may cover more than X outcomes because active requests are allowed to finish. A final checkpoint captures remaining progress before report generation.
+
+Each checkpoint contains all three stores together: a SQLite backup, exported Crawlee queue state and every findings JSON referenced by successful rows in that backup. Configuration and `checkpoint.json` are also saved. The latter records the checkpoint ID, creation time, initial/periodic/final reason, cumulative outcome count, page-status counts and findings count. Unreferenced findings are omitted. For example, with five successful pages, concurrency 1 and interval 2, checkpoints cover 0, 2, 4 and 5 outcomes. The `C<outcome-count>-<uuid>` folder name identifies an outcome count, not a URL offset; the UUID prevents name collisions.
+
+`latest.json` points to the last completely published snapshot:
+
+```json
+{
+  "schemaVersion": 1,
+  "scanId": "scan-001",
+  "checkpointId": "C4-<uuid>",
+  "checkpointDirectory": "checkpoint.snapshots/C4-<uuid>",
+  "publishedAt": "2026-12-02T05:00:00.000Z",
+  "outcomeCount": 4
+}
+```
+
+Publication writes into a temporary directory, flushes its files and renames it to its final snapshot name. Only then is a temporary latest pointer written and renamed to `latest.json`. A failed publication leaves the previous complete pointer available and stops the tracked scan. A complete snapshot whose pointer update failed may remain unreferenced; it does not replace the previous checkpoint. Earlier snapshots remain available. Working files and checkpoints require retained disk storage; S3 publication comes later.
+
+This milestone supports HTML-only website scans with local checkpoints. Restoring a published checkpoint and executing `-c resume` remain later milestones. Reusing an existing checkpoint directory for a new scan is refused. `--resume-preview` remains read-only; S3 and other scanner types currently support previews only when opting into this POC. Reports still use the existing dataset pipeline; cumulative report generation from retained findings is a later milestone.
 
 ### Basic Auth
 
