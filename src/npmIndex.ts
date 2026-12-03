@@ -12,9 +12,11 @@ import {
   deleteClonedProfiles,
   getBrowserToRun,
   getPlaywrightLaunchOptions,
+  isRefusedNavigation,
   isRefusedRedirectTarget,
   launchPersistentSafeContext,
 } from './constants/common.js';
+import { addUrlGuardScript } from './crawlers/guards/urlGuard.js';
 import {
   createCrawleeSubFolders,
   enrichViolationMessages,
@@ -434,8 +436,19 @@ export const init = async ({
           viewport: viewportSettings,
           ...getPlaywrightLaunchOptions(browserToRun),
         });
+        // The pre-check above only saw the URL string: guard page-initiated
+        // navigations, then re-check the redirect chain and the loaded URL.
+        addUrlGuardScript(browserContext, {
+          fallbackUrl: res.pageUrl,
+          refuseNavigation: (target: string) => isRefusedRedirectTarget(entryUrl, target),
+        });
         const newPage = await browserContext.newPage();
-        await newPage.goto(res.pageUrl);
+        const response = await newPage.goto(res.pageUrl);
+        const isOffPolicy = async (): Promise<string | null> => {
+          const loadedUrl = newPage.url();
+          if (!inEntrySite(loadedUrl)) return loadedUrl;
+          return isRefusedNavigation(entryUrl, response, loadedUrl);
+        };
         try {
           await newPage.waitForLoadState('networkidle', { timeout: 10000 });
         } catch (e) {
@@ -452,21 +465,30 @@ export const init = async ({
             }
           }
         }
+        const refusedAt = await isOffPolicy();
+        if (refusedAt) {
+          consoleLogger.warn(
+            `Skipping screenshots: ${res.pageUrl} ended up at ${refusedAt}, outside the entry site or egress policy`,
+          );
+          reopenRefused = true;
+        }
         pageToScan = newPage;
       }
 
-      res.axeScanResults.violations = await takeScreenshotForHTMLElements(
-        res.axeScanResults.violations,
-        pageToScan,
-        randomToken,
-        3000,
-      );
-      res.axeScanResults.incomplete = await takeScreenshotForHTMLElements(
-        res.axeScanResults.incomplete,
-        pageToScan,
-        randomToken,
-        3000,
-      );
+      if (!reopenRefused) {
+        res.axeScanResults.violations = await takeScreenshotForHTMLElements(
+          res.axeScanResults.violations,
+          pageToScan,
+          randomToken,
+          3000,
+        );
+        res.axeScanResults.incomplete = await takeScreenshotForHTMLElements(
+          res.axeScanResults.incomplete,
+          pageToScan,
+          randomToken,
+          3000,
+        );
+      }
 
       if (browserContext && browserToRun) {
         await browserContext.close();
