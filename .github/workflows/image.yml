@@ -60,10 +60,6 @@ jobs:
 
   mac-install-oobee:
     runs-on: macos-latest
-    env:
-      CER_B64:     ${{ secrets.ORG_DEVELOPER_ID_APPLICATION_CERT_CER }}
-      P12_B64:     ${{ secrets.ORG_DEVELOPER_ID_APPLICATION_PRIVATEKEY_P12 }}
-      P12_PASSWORD: ${{ secrets.ORG_DEVELOPER_ID_APPLICATION_PRIVATEKEY_P12_PASSWORD }}
     environment: macos
 
     steps:
@@ -107,7 +103,14 @@ jobs:
           if [ "$(uname -m)" = "arm64" ]; then node_dir=nodejs-mac-arm64; else node_dir=nodejs-mac-x64; fi
           (cd oobee && "../${node_dir}/bin/node" -e "require('@napi-rs/canvas'); console.log('@napi-rs/canvas loads on ' + process.arch)")
 
+      # Signing secrets are scoped to this step only, so the earlier npm
+      # install/build steps (which run third-party lifecycle scripts) never
+      # have them in their environment.
       - name: Decode & import certs into temporary keychain
+        env:
+          CER_B64:     ${{ secrets.ORG_DEVELOPER_ID_APPLICATION_CERT_CER }}
+          P12_B64:     ${{ secrets.ORG_DEVELOPER_ID_APPLICATION_PRIVATEKEY_P12 }}
+          P12_PASSWORD: ${{ secrets.ORG_DEVELOPER_ID_APPLICATION_PRIVATEKEY_P12_PASSWORD }}
         run: |
           # --- prepare tmp dir ---
           mkdir -p /tmp/signing
