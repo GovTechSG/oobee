@@ -818,15 +818,32 @@ export interface CfProxyWorker {
 
 const hexPort = (n: number): string => n.toString(16).toUpperCase().padStart(4, '0');
 
-// Returns the uid owning the 127.0.0.1:clientPort -> 127.0.0.1:serverPort
+// /proc/net/tcp encodes an IPv4 address as the little-endian hex of its 32 bits.
+export function procNetTcpIpv4Hex(addr: string): string | null {
+  const m = /^(?:::ffff:)?(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i.exec(addr);
+  if (!m) return null;
+  const octets = m.slice(1).map(Number);
+  if (octets.some(o => o > 255)) return null;
+  return octets
+    .reverse()
+    .map(o => o.toString(16).toUpperCase().padStart(2, '0'))
+    .join('');
+}
+
+// Returns the uid owning the clientAddr:clientPort -> serverAddr:serverPort
 // socket in /proc/net/tcp text, or null if there is no such entry.
 export function findLoopbackClientUid(
   procNetTcp: string,
   clientPort: number,
   serverPort: number,
+  clientAddr = '127.0.0.1',
+  serverAddr = '127.0.0.1',
 ): number | null {
-  const local = `0100007F:${hexPort(clientPort)}`;
-  const remote = `0100007F:${hexPort(serverPort)}`;
+  const clientHex = procNetTcpIpv4Hex(clientAddr);
+  const serverHex = procNetTcpIpv4Hex(serverAddr);
+  if (!clientHex || !serverHex) return null;
+  const local = `${clientHex}:${hexPort(clientPort)}`;
+  const remote = `${serverHex}:${hexPort(serverPort)}`;
   for (const line of procNetTcp.split('\n').slice(1)) {
     const cols = line.trim().split(/\s+/);
     if (cols.length > 7 && cols[1] === local && cols[2] === remote) {
@@ -837,22 +854,26 @@ export function findLoopbackClientUid(
   return null;
 }
 
-// Chromium cannot do SOCKS5 username/password auth, so the worker tunnel
-// cannot demand credentials. On Linux (shared hosts, CI runners) we can at
-// least refuse loopback clients belonging to a different local user.
-function isForeignUserLoopbackClient(socket: net.Socket): boolean {
+// Chromium cannot do SOCKS5 username/password auth, so the local tunnels
+// cannot demand credentials. On Linux (shared hosts, CI runners) we refuse
+// any client we cannot prove belongs to this user: non-IPv4 peers, peers with
+// no /proc/net/tcp row, and read failures all count as foreign. Other
+// platforms have no cheap equivalent and are not checked.
+export function isForeignUserLoopbackClient(socket: net.Socket): boolean {
   if (process.platform !== 'linux' || typeof process.getuid !== 'function') return false;
-  const { remotePort, localPort } = socket;
-  if (!remotePort || !localPort) return false;
+  const { remoteAddress, remotePort, localAddress, localPort } = socket;
+  if (!remoteAddress || !remotePort || !localAddress || !localPort) return true;
   try {
     const uid = findLoopbackClientUid(
       fs.readFileSync('/proc/net/tcp', 'utf8'),
       remotePort,
       localPort,
+      remoteAddress,
+      localAddress,
     );
-    return uid !== null && uid !== process.getuid();
+    return uid === null || uid !== process.getuid();
   } catch {
-    return false;
+    return true;
   }
 }
 
