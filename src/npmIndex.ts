@@ -12,9 +12,15 @@ import {
   deleteClonedProfiles,
   getBrowserToRun,
   getPlaywrightLaunchOptions,
+  isRefusedRedirectTarget,
   launchPersistentSafeContext,
 } from './constants/common.js';
-import { createCrawleeSubFolders, enrichViolationMessages, filterAxeResults } from './crawlers/commonCrawlerFunc.js';
+import {
+  createCrawleeSubFolders,
+  enrichViolationMessages,
+  filterAxeResults,
+  makeHeaderScopeMatcher,
+} from './crawlers/commonCrawlerFunc.js';
 import { createAndUpdateResultsFolders, getStoragePath, getVersion } from './utils.js';
 import generateArtifacts, { createBasicFormHTMLSnippet, sendWcagBreakdownToSentry } from './mergeAxeResults.js';
 import { enrichColorContrastDOMContext, takeScreenshotForHTMLElements } from './screenshotFunc/htmlScreenshotFunc.js';
@@ -387,6 +393,8 @@ export const init = async ({
   fs.writeFileSync(path.join(dirname, 'testScripts.txt'), scripts);
   */
  
+  const inEntrySite = makeHeaderScopeMatcher(entryUrl, 'site');
+
   const pushScanResults = async (
     res: { pageUrl: string; pageTitle: string; axeScanResults: AxeResults },
     metadata: string,
@@ -395,7 +403,20 @@ export const init = async ({
     disableScreenshots: boolean = false, // Only for Cypress (or other library that wants to use it's own screenshotting)
   ) => {
     throwErrorIfTerminated();
-    if (includeScreenshots && !disableScreenshots) {
+    // res comes from window.runA11yScan in the scanned page, so a page can
+    // name any pageUrl. Only reopen it (with the cloned Chrome profile) when
+    // it stays on the entry site and passes the entry-pinned egress policy.
+    let reopenRefused = false;
+    if (includeScreenshots && !disableScreenshots && !page) {
+      reopenRefused =
+        !inEntrySite(res.pageUrl) || (await isRefusedRedirectTarget(entryUrl, res.pageUrl));
+      if (reopenRefused) {
+        consoleLogger.warn(
+          `Skipping screenshots: page URL ${res.pageUrl} is outside the entry site ${entryUrl}`,
+        );
+      }
+    }
+    if (includeScreenshots && !disableScreenshots && !reopenRefused) {
       let browserContext: BrowserContext | undefined;
       let browserToRun: BrowserTypes | undefined;
       let clonedBrowserDataDir: string | undefined;
