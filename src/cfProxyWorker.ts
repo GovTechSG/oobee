@@ -1181,6 +1181,43 @@ async function handleSocks5(
   const PRE_BUFFER_MAX_BYTES = 4 * 1024 * 1024; // 4 MB
   let preBufferBytes = 0;
 
+  // Backpressure after the handshake, both ways. Client -> Worker: count bytes
+  // ws has not flushed yet (send callback) and pause the client above the high
+  // mark. Worker -> client: pause the WebSocket while the client socket's
+  // write buffer is full.
+  const WS_UNSENT_HIGH_BYTES = 4 * 1024 * 1024; // 4 MB
+  const WS_UNSENT_LOW_BYTES = 1024 * 1024; // 1 MB
+  let wsUnsentBytes = 0;
+  let clientPaused = false;
+  let wsPaused = false;
+  const sendToWorker = (chunk: Buffer) => {
+    wsUnsentBytes += chunk.length;
+    ws.send(chunk, () => {
+      wsUnsentBytes -= chunk.length;
+      if (clientPaused && wsUnsentBytes <= WS_UNSENT_LOW_BYTES) {
+        clientPaused = false;
+        if (!clientSocket.destroyed) clientSocket.resume();
+      }
+    });
+    if (!clientPaused && wsUnsentBytes > WS_UNSENT_HIGH_BYTES) {
+      clientPaused = true;
+      clientSocket.pause();
+    }
+  };
+  const writeToClient = (buf: Buffer) => {
+    if (clientSocket.write(buf) || wsPaused) return;
+    wsPaused = true;
+    ws.pause();
+    clientSocket.once('drain', () => {
+      wsPaused = false;
+      try {
+        ws.resume();
+      } catch {
+        /* ignore */
+      }
+    });
+  };
+
   // Send the original hostname (for the worker's INCLUDE_PROXY_FOR_UPSTREAM
   // routing decision) alongside the client-validated pinned IP. Compatible
   // workers connect() to `ip` when present, avoiding a second DNS resolution;
@@ -1200,7 +1237,7 @@ async function handleSocks5(
       if (msg && msg.type === 'ready') {
         ready = true;
         clientSocket.write(socksReply(0x00));
-        for (const chunk of preBuffer) ws.send(chunk);
+        for (const chunk of preBuffer) sendToWorker(chunk);
         preBuffer.length = 0;
       } else {
         try {
@@ -1226,7 +1263,7 @@ async function handleSocks5(
       : data instanceof ArrayBuffer
         ? Buffer.from(data)
         : Buffer.from(String(data));
-    clientSocket.write(buf);
+    writeToClient(buf);
   });
 
   ws.on('close', () => {
@@ -1253,7 +1290,7 @@ async function handleSocks5(
 
   clientSocket.on('data', (chunk: Buffer) => {
     if (ready && ws.readyState === WebSocket.OPEN) {
-      ws.send(chunk);
+      sendToWorker(chunk);
     } else {
       preBufferBytes += chunk.length;
       if (preBufferBytes > PRE_BUFFER_MAX_BYTES) {
