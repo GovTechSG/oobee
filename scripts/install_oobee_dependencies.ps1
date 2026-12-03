@@ -93,8 +93,17 @@ if (-Not (Test-Path verapdf\verapdf.bat)) {
     $env:Path = "$env:JAVA_HOME\bin;$env:Path"
 
     Write-Output "INFO: Installing VeraPDF"
-    .\verapdf-installer\verapdf-install "$PWD\verapdf-auto-install-windows.xml"
-    Move-Item -Path C:\Windows\Temp\verapdf -Destination verapdf
+    # Install into a fresh GUID-named dir inside the oobee install, not a fixed
+    # path in the shared C:\Windows\Temp that another local user could pre-create.
+    $VeraPdfStaging = Join-Path $PWD ("verapdf-staging-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $VeraPdfStaging | Out-Null
+    $VeraPdfInstallPath = Join-Path $VeraPdfStaging "verapdf"
+    $VeraPdfAutoXml = Join-Path $VeraPdfStaging "auto-install.xml"
+    $VeraPdfXml = (Get-Content -Raw "$PWD\verapdf-auto-install-windows.xml").Replace("__VERAPDF_INSTALL_PATH__", [System.Security.SecurityElement]::Escape($VeraPdfInstallPath))
+    [System.IO.File]::WriteAllText($VeraPdfAutoXml, $VeraPdfXml, (New-Object System.Text.UTF8Encoding $false))
+    .\verapdf-installer\verapdf-install "$VeraPdfAutoXml"
+    Move-Item -Path $VeraPdfInstallPath -Destination verapdf
+    Remove-Item -Force -Recurse -Path $VeraPdfStaging
     Remove-Item -Force -Path .\verapdf-installer.zip
     Remove-Item -Force -Path .\verapdf-installer -recurse
 }
