@@ -1315,7 +1315,10 @@ async function handleSocks5(
   });
   clientSocket.on('close', () => {
     try {
-      ws.close();
+      // A paused WebSocket cannot read the close reply and would linger until
+      // the close timeout; the client is gone, so drop it outright.
+      if (wsPaused) ws.terminate();
+      else ws.close();
     } catch {
       /* ignore */
     }
