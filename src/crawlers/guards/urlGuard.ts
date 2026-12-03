@@ -1,7 +1,10 @@
 const ALLOWED_PROTOCOLS = new Set(['http:', 'https:']);
 
 export function addUrlGuardScript(context, opts = {}) {
-  const { fallbackUrl, allowChromeErrors }: any = opts;
+  // refuseNavigation: egress policy for http(s) navigations in any frame, so
+  // page-initiated ones (location =, forms, iframes) are checked as well as
+  // the crawler's own.
+  const { fallbackUrl, allowChromeErrors, refuseNavigation }: any = opts;
 
   const allowedProtocols = allowChromeErrors
     ? new Set([...ALLOWED_PROTOCOLS, 'chrome-error:'])
@@ -27,6 +30,14 @@ export function addUrlGuardScript(context, opts = {}) {
         }
         const target = new URL(request.url());
         if (!allowedProtocols.has(target.protocol)) {
+          await route.abort('blockedbyclient');
+          return;
+        }
+        if (
+          refuseNavigation &&
+          (target.protocol === 'http:' || target.protocol === 'https:') &&
+          (await refuseNavigation(target.href))
+        ) {
           await route.abort('blockedbyclient');
           return;
         }
