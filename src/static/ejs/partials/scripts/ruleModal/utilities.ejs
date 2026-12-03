@@ -444,30 +444,53 @@
           // wherever an image url() is) and keep the rest of the
           // declaration block intact, since extractElementContext below
           // reports element.style.cssText back to the caller.
-          let cleaned = value.replace(CSS_URL_TOKEN_RE, (match, dq, sq, bare) => {
-            const raw = dq !== undefined ? dq : sq !== undefined ? sq : bare;
-            return isExternalUrlValue(raw) ? 'none' : match;
-          });
-          // asgard-0007 (2026-10-10 re-scan): image-set()/-webkit-image-set()
-          // and cross-fade()/-webkit-cross-fade() carry their own list of
-          // quoted/bare URL candidates (optionally wrapped in url(...)),
-          // separate from the plain url(...) syntax handled above. Drop the
-          // whole function call to `none` if any candidate is external.
-          cleaned = cleaned.replace(CSS_IMAGE_SET_TOKEN_RE, (match, args) => {
-            let hasExternal = false;
-            let m;
-            CSS_IMAGE_SET_CANDIDATE_RE.lastIndex = 0;
-            // eslint-disable-next-line no-cond-assign
-            while ((m = CSS_IMAGE_SET_CANDIDATE_RE.exec(args)) !== null) {
-              const raw = m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5] ?? '';
-              if (isExternalUrlValue(raw)) {
-                hasExternal = true;
-                break;
+          const stripExternalCssRefs = css => css
+            .replace(CSS_URL_TOKEN_RE, (match, dq, sq, bare) => {
+              const raw = dq !== undefined ? dq : sq !== undefined ? sq : bare;
+              return isExternalUrlValue(raw) ? 'none' : match;
+            })
+            // asgard-0007 (2026-10-10 re-scan): image-set()/-webkit-image-set()
+            // and cross-fade()/-webkit-cross-fade() carry their own list of
+            // quoted/bare URL candidates (optionally wrapped in url(...)),
+            // separate from the plain url(...) syntax handled above. Drop the
+            // whole function call to `none` if any candidate is external.
+            .replace(CSS_IMAGE_SET_TOKEN_RE, (match, args) => {
+              let hasExternal = false;
+              let m;
+              CSS_IMAGE_SET_CANDIDATE_RE.lastIndex = 0;
+              // eslint-disable-next-line no-cond-assign
+              while ((m = CSS_IMAGE_SET_CANDIDATE_RE.exec(args)) !== null) {
+                const raw = m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5] ?? '';
+                if (isExternalUrlValue(raw)) {
+                  hasExternal = true;
+                  break;
+                }
               }
-            }
-            return hasExternal ? 'none' : match;
-          });
-          if (cleaned !== value) el.setAttribute('style', cleaned);
+              return hasExternal ? 'none' : match;
+            });
+          // 01a23b54-asgard-0013: an escaped function name (`u\72l(...)`)
+          // is still a url() token to the CSS parser but never matched the
+          // regexes above. Drop the whole attribute if decoding the escapes,
+          // or the CSS parser's own re-serialisation (which unescapes
+          // function names), still reveals an external reference.
+          const cleaned = stripExternalCssRefs(value);
+          const decoded = decodeCssEscapes(cleaned);
+          let reparsed = '';
+          try {
+            const probe = (el.ownerDocument || document).createElement('div');
+            probe.setAttribute('style', cleaned);
+            reparsed = (probe.style && probe.style.cssText) || '';
+          } catch {
+            reparsed = '';
+          }
+          if (
+            stripExternalCssRefs(decoded) !== decoded ||
+            stripExternalCssRefs(reparsed) !== reparsed
+          ) {
+            el.removeAttribute(attr.name);
+          } else if (cleaned !== value) {
+            el.setAttribute('style', cleaned);
+          }
         }
       });
     });
