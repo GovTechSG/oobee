@@ -29,7 +29,15 @@ import constants, {
   isRunningInContainer,
 } from './constants.js';
 import { consoleLogger } from '../logs.js';
-import { isUrlPdf, splitAuthHeaders, addAuthRouteHandler, makeHeaderScopeMatcher } from '../crawlers/commonCrawlerFunc.js';
+import {
+  isUrlPdf,
+  splitAuthHeaders,
+  addAuthRouteHandler,
+  makeHeaderScopeMatcher,
+  getOperatorHeaderScope,
+  addScopedHeaderRoute,
+  hasCredentialHeaders,
+} from '../crawlers/commonCrawlerFunc.js';
 import {
   cleanUpAndExit,
   isFollowStrategy,
@@ -391,6 +399,7 @@ export const checkUrlConnectivityWithBrowser = async (
   // navigation with net::ERR_HTTP_RESPONSE_CODE_FAILURE (e.g. 4xx/5xx with an
   // empty body), so page.goto() throws and never returns the Response.
   let mainFrameStatus: number | undefined;
+  let blockedHop: string | null = null;
 
 
   const rawDevice = (playwrightDeviceDetailsObject || {}) as Record<string, unknown>;
@@ -413,14 +422,28 @@ export const checkUrlConnectivityWithBrowser = async (
   // whenever the context carries credentials of any kind; credential-less
   // scans only get the permissive default if the operator explicitly opts
   // in via OOBEE_ALLOW_INSECURE_TLS.
-  const hasCredentials = !!authHeader || !!httpCredentials;
+  const hasCredentials =
+    !!authHeader || !!httpCredentials || hasCredentialHeaders(nonAuthHeaders);
   const ignoreHTTPSErrors =
     !hasCredentials &&
     ['1', 'true', 'yes'].includes(String(process.env.OOBEE_ALLOW_INSECURE_TLS || '').toLowerCase());
 
+  // Operator headers (Cookie, API keys, ...) are attached per request inside
+  // the entry URL's scope; only the harmless Accept default stays context-wide.
+  const headerScope = getOperatorHeaderScope();
+  let contextHeaders: Record<string, string> | null = nonAuthHeaders;
+  let scopedHeaders: Record<string, string> | null = null;
+  if (nonAuthHeaders && headerScope !== 'all') {
+    const { Accept: accept, ...rest } = nonAuthHeaders;
+    const acceptIsDefault = !extraHTTPHeaders?.Accept;
+    contextHeaders = acceptIsDefault && accept ? { Accept: accept } : null;
+    scopedHeaders = acceptIsDefault ? rest : nonAuthHeaders;
+    if (Object.keys(scopedHeaders).length === 0) scopedHeaders = null;
+  }
+
   const contextOptions: Record<string, unknown> = {
     ...restDevice,
-    ...(nonAuthHeaders && { extraHTTPHeaders: nonAuthHeaders }),
+    ...(contextHeaders && { extraHTTPHeaders: contextHeaders }),
     ...(httpCredentials && { httpCredentials }),
     ignoreHTTPSErrors,
     ...(process.env.OOBEE_DISABLE_BROWSER_DOWNLOAD && { acceptDownloads: false }),
@@ -474,6 +497,25 @@ export const checkUrlConnectivityWithBrowser = async (
     if (authHeader && !httpCredentials) {
       await addAuthRouteHandler(browserContext, url, authHeader);
     }
+    await addScopedHeaderRoute(browserContext, url, scopedHeaders);
+
+    // Abort refused client-side hops (meta refresh, location changes) before the
+    // request leaves; the post-settle checks below only refuse after the fact.
+    // Server 3xx hops are not routed and are still caught by those checks.
+    await browserContext.route('**/*', async (route: any, request: any) => {
+      const target = request.url();
+      if (
+        request.isNavigationRequest() &&
+        /^https?:/i.test(target) &&
+        target !== url &&
+        (await isRefusedRedirectTarget(url, target))
+      ) {
+        blockedHop ||= target;
+        await route.abort('blockedbyclient');
+        return;
+      }
+      await route.fallback();
+    });
 
     const page = await browserContext.newPage();
 
@@ -511,6 +553,14 @@ export const checkUrlConnectivityWithBrowser = async (
     });
     const settledPage = settled.page;
     const response = settled.finalResponse ?? entryResponse;
+
+    if (blockedHop) {
+      consoleLogger.info(
+        `Connectivity check refused: ${url} reached internal address ${blockedHop}`,
+      );
+      res.status = constants.urlCheckStatuses.systemError.code;
+      return res;
+    }
 
     if (!response) throw new Error('No response from navigation');
 
@@ -585,7 +635,12 @@ export const checkUrlConnectivityWithBrowser = async (
       res.content = await readSettledContent(settledPage);
     }
   } catch (error) {
-    if (error.message.includes('net::ERR_INVALID_AUTH_CREDENTIALS')) {
+    if (blockedHop) {
+      consoleLogger.info(
+        `Connectivity check refused: ${url} reached internal address ${blockedHop}`,
+      );
+      res.status = constants.urlCheckStatuses.systemError.code;
+    } else if (error.message.includes('net::ERR_INVALID_AUTH_CREDENTIALS')) {
       res.status = constants.urlCheckStatuses.unauthorised.code;
     } else if (error.message.includes('net::ERR_NAME_NOT_RESOLVED')) {
       res.status = constants.urlCheckStatuses.cannotBeResolved.code;
@@ -1062,7 +1117,6 @@ const getRobotsTxtViaPlaywright = async (
     if (process.env.CRAWLEE_HEADLESS === '1') {
       browserContext = await launchPersistentSafeContext(robotsDataDir, {
         ...getPlaywrightLaunchOptions(browser),
-        ...(scopedHeaders && { extraHTTPHeaders: scopedHeaders }),
         ...(process.env.OOBEE_USER_AGENT && { userAgent: process.env.OOBEE_USER_AGENT }),
       });
       register(browserContext);
@@ -1073,11 +1127,37 @@ const getRobotsTxtViaPlaywright = async (
       register(browserInstance as unknown as { close: () => Promise<void> });
 
       browserContext = await browserInstance.newContext({
-        ...(scopedHeaders && { extraHTTPHeaders: scopedHeaders }),
         ...(process.env.OOBEE_USER_AGENT && { userAgent: process.env.OOBEE_USER_AGENT }),
       });
     }
 
+    // Headers go only on the first request to robotsUrl itself. Context-wide
+    // extraHTTPHeaders, and route.continue() header overrides, are also sent
+    // on every redirect hop, including a cross-site one. So that request is
+    // fetched with maxRedirects: 0 and fulfilled; the browser then follows any
+    // 3xx itself as a new request without the headers. If the direct fetch
+    // fails (e.g. a PAC-only proxy), the browser retries it without them.
+    if (scopedHeaders) {
+      const robotsHref = new URL(robotsUrl).href;
+      await browserContext.route('**/*', async route => {
+        const request = route.request();
+        if (request.url() !== robotsHref || request.redirectedFrom()) {
+          await route.fallback();
+          return;
+        }
+        let fetched;
+        try {
+          fetched = await route.fetch({
+            headers: { ...request.headers(), ...scopedHeaders },
+            maxRedirects: 0,
+          });
+        } catch {
+          await route.continue();
+          return;
+        }
+        await route.fulfill({ response: fetched });
+      });
+    }
 
     const page = await browserContext.newPage();
 
@@ -1258,6 +1338,9 @@ const ipv6ToGroups = (addr: string): number[] | null => {
 };
 
 const isInternalIpv6 = (addr: string): boolean => {
+  // Metadata (fd00:ec2::254 sits inside the ULA block below) stays refused
+  // whatever OOBEE_ALLOW_INTERNAL_TARGETS says, as ALWAYS_BLOCKED does for v4.
+  if (isMetadataIpv6(addr)) return true;
   const g = ipv6ToGroups(addr.toLowerCase());
   if (!g) return false;
   // ::ffff:0:0/96 — the same destination as the embedded IPv4 address, so
@@ -1572,7 +1655,10 @@ export const getLinksFromSitemap = async (
     isFilePath(userUrl) ||
     isFollowStrategy(candidateUrl, userUrl, strategy);
 
-  const addToUrlList = (url: string) => {
+  // fromRemote: the sitemap that listed `url` was fetched over http(s). Tracked
+  // per sitemap, not per entry, so a remote child of a local sitemap index
+  // cannot list local paths either.
+  const addToUrlList = (url: string, fromRemote: boolean) => {
     if (!url) return;
     if (allUrls.size >= maxLinksToDiscover) {
       if (!discoveryCapWarningLogged) {
@@ -1585,6 +1671,12 @@ export const getLinksFromSitemap = async (
     }
     if (isDisallowedInRobotsTxt(url)) return;
     if (!isInSitemapScope(url)) return;
+    // Page entries, like child sitemaps, must not point a remote sitemap
+    // at the local filesystem.
+    if (fromRemote && isFilePath(url.trim())) {
+      consoleLogger.warn(`Refusing local path listed in remote sitemap: ${url}`);
+      return;
+    }
 
     url = convertPathToLocalFile(url);
     allUrls.add(url);
@@ -1611,6 +1703,7 @@ export const getLinksFromSitemap = async (
     linkSelector: string,
     dateSelector: string,
     sectionSelector: string,
+    fromRemote: boolean,
   ) => {
     const urlList: { url: string; lastModifiedDate: Date }[] = [];
     // Iterate through each URL element in the sitemap, collect url and modified date
@@ -1642,11 +1735,11 @@ export const getLinksFromSitemap = async (
 
     // Add all URLs to the discovered list (limit applied later at return time)
     for (const { url } of urlList) {
-      addToUrlList(url);
+      addToUrlList(url, fromRemote);
     }
   };
 
-  const processNonStandardSitemap = (data: string) => {
+  const processNonStandardSitemap = (data: string, fromRemote: boolean) => {
     // Match a URL anywhere on a line (not just when the whole line is the
     // URL). The previous regex anchored to the full line (^...$), so a URL
     // embedded inside markup — e.g. `<url>https://example.com/a</url>` or
@@ -1657,7 +1750,7 @@ export const getLinksFromSitemap = async (
     const urlsFromData = crawlee
       .extractUrls({ string: data, urlRegExp: new RegExp('(?:http|https)://[^\\s"\'<>]+', 'gi') });
     urlsFromData.forEach(url => {
-      addToUrlList(url);
+      addToUrlList(url, fromRemote);
     });
   };
 
@@ -1666,12 +1759,21 @@ export const getLinksFromSitemap = async (
     finalUserDataDirectory = '';
   }
 
-  // If the initial sitemap is remote, do NOT let a hostile server redirect us
-  // into the local filesystem via a `<loc>file:///…</loc>` child. Only remote
-  // sitemaps may reference file:// / local paths when the operator explicitly
-  // started from a local sitemap file (see entryIsRemote above).
-
-  const fetchUrls = async (url: string, extraHTTPHeaders: Record<string, string>) => {
+  // A remotely fetched sitemap must not send us into the local filesystem via
+  // a `<loc>file:///…</loc>` child or page entry. Only local sitemap files
+  // (the operator's own) may list local paths. listedByRemote is true when the
+  // sitemap that listed `url` was itself fetched over http(s).
+  // A hostile server can list endless unique child sitemaps (?n=1, ?n=2, ...),
+  // each a browser fetch, so bound the walk by depth and total fetches.
+  const MAX_SITEMAP_DEPTH = 5;
+  const MAX_SITEMAP_FETCHES = 50;
+  let sitemapLimitWarningLogged = false;
+  const fetchUrls = async (
+    url: string,
+    extraHTTPHeaders: Record<string, string>,
+    listedByRemote: boolean,
+    depth = 0,
+  ) => {
     let data;
     let sitemapType;
 
@@ -1685,6 +1787,20 @@ export const getLinksFromSitemap = async (
       return;
     }
 
+    if (
+      depth > MAX_SITEMAP_DEPTH ||
+      scannedSitemaps.size >= MAX_SITEMAP_FETCHES ||
+      allUrls.size >= maxLinksToDiscover
+    ) {
+      if (!sitemapLimitWarningLogged) {
+        consoleLogger.warn(
+          `Sitemap limit reached (depth ${MAX_SITEMAP_DEPTH}, ${MAX_SITEMAP_FETCHES} sitemaps or ${maxLinksToDiscover} URLs); skipping further sitemaps from ${url}`,
+        );
+        sitemapLimitWarningLogged = true;
+      }
+      return;
+    }
+
     scannedSitemaps.add(url);
 
     // Convert file if its not local file path
@@ -1693,12 +1809,13 @@ export const getLinksFromSitemap = async (
     // Reject file:// / local paths encountered while recursing through a
     // remotely-fetched sitemap — an attacker-controlled sitemap could
     // otherwise coerce us into reading arbitrary local files.
-    if (entryIsRemote && isFilePath(url)) {
+    if (listedByRemote && isFilePath(url)) {
       consoleLogger.warn(
         `Refusing to descend into local path from remote sitemap: ${url}`,
       );
       return;
     }
+    const isRemoteSitemap = !isFilePath(url);
 
     // Check whether its a file path or a URL
     if (isFilePath(url)) {
@@ -1729,6 +1846,14 @@ export const getLinksFromSitemap = async (
     const getDataUsingPlaywright = async () => {
       let browserContext;
       let browserInstance;
+      // Operator headers are bound to the user's entry URL, not to whatever
+      // host a (possibly attacker-listed) sitemap points at.
+      const sitemapHeaderScope = getOperatorHeaderScope();
+      const sitemapAuth = splitAuthHeaders(extraHTTPHeaders, userUrl);
+      const sitemapContextHeaders = sitemapHeaderScope === 'all' ? extraHTTPHeaders : null;
+      if (sitemapHeaderScope === 'all' || !sitemapAuth.httpCredentials?.origin) {
+        sitemapAuth.httpCredentials = null;
+      }
 
       try {
         if (process.env.CRAWLEE_HEADLESS === '1') {
@@ -1739,7 +1864,8 @@ export const getLinksFromSitemap = async (
               // Not necessary to parse http_credentials as I am parsing it directly in URL
               // Bug in Chrome which causes browser pool crash when userDataDirectory is set in non-headless mode
               ...(process.env.CRAWLEE_HEADLESS === '1' && { userDataDir: userDataDirectory }),
-              ...(extraHTTPHeaders && { extraHTTPHeaders }),
+              ...(sitemapContextHeaders && { extraHTTPHeaders: sitemapContextHeaders }),
+              ...(sitemapAuth.httpCredentials && { httpCredentials: sitemapAuth.httpCredentials }),
               ...(process.env.OOBEE_USER_AGENT && { userAgent: process.env.OOBEE_USER_AGENT }),
             },
           );
@@ -1752,9 +1878,17 @@ export const getLinksFromSitemap = async (
           register(browserInstance as unknown as { close: () => Promise<void> });
 
           browserContext = await browserInstance.newContext({
-            ...(extraHTTPHeaders && { extraHTTPHeaders }),
+            ...(sitemapContextHeaders && { extraHTTPHeaders: sitemapContextHeaders }),
+            ...(sitemapAuth.httpCredentials && { httpCredentials: sitemapAuth.httpCredentials }),
             ...(process.env.OOBEE_USER_AGENT && { userAgent: process.env.OOBEE_USER_AGENT }),
           });
+        }
+
+        if (sitemapHeaderScope !== 'all' && /^https?:/i.test(userUrl || '')) {
+          if (sitemapAuth.authHeader && !sitemapAuth.httpCredentials) {
+            await addAuthRouteHandler(browserContext, userUrl, sitemapAuth.authHeader);
+          }
+          await addScopedHeaderRoute(browserContext, userUrl, sitemapAuth.nonAuthHeaders);
         }
 
         const page = await browserContext.newPage();
@@ -1854,15 +1988,21 @@ export const getLinksFromSitemap = async (
       }
     };
 
-    if (validator.isURL(url, urlOptions)) {
+    // Fetch or read based on the remote/local decision above. A remote URL
+    // that validator.isURL rejects (e.g. an underscore host with `..` segments)
+    // must never fall through to a disk read.
+    if (isRemoteSitemap) {
+      if (!validator.isURL(url, urlOptions)) {
+        consoleLogger.warn(`Refusing malformed remote sitemap URL: ${url}`);
+        return;
+      }
       if (isUrlPdf(url)) {
-        addToUrlList(url);
+        addToUrlList(url, listedByRemote || isRemoteSitemap);
         return;
       }
 
       await getDataUsingPlaywright();
     } else {
-      url = convertLocalFileToPath(url);
       data = fs.readFileSync(url, 'utf8');
     }
 
@@ -1871,7 +2011,7 @@ export const getLinksFromSitemap = async (
 
     // This case is when the document is not an XML format document
     if ($(':root').length === 0) {
-      processNonStandardSitemap(data);
+      processNonStandardSitemap(data, isRemoteSitemap);
 
       const linksFromThisSitemap = allUrls.size - countBefore;
       if (linksFromThisSitemap > 0) {
@@ -1948,27 +2088,33 @@ export const getLinksFromSitemap = async (
               );
               continue;
             }
-            await fetchUrls(childSitemapUrlText, extraHTTPHeaders); // Recursive call for nested sitemaps
+            if (isRemoteSitemap && isFilePath(childSitemapUrlText)) {
+              consoleLogger.warn(
+                `Refusing to descend into local path from remote sitemap: ${childSitemapUrlText}`,
+              );
+              continue;
+            }
+            await fetchUrls(childSitemapUrlText, extraHTTPHeaders, isRemoteSitemap, depth + 1); // Recursive call for nested sitemaps
           } else {
-            addToUrlList(childSitemapUrlText); // Add regular URLs to the list
+            addToUrlList(childSitemapUrlText, isRemoteSitemap); // Add regular URLs to the list
           }
         }
         break;
       case constants.xmlSitemapTypes.xml:
         consoleLogger.info(`This is a XML format sitemap: ${url}`);
-        await processXmlSitemap($, sitemapType, 'loc', 'lastmod', 'url');
+        await processXmlSitemap($, sitemapType, 'loc', 'lastmod', 'url', isRemoteSitemap);
         break;
       case constants.xmlSitemapTypes.rss:
         consoleLogger.info(`This is a RSS format sitemap: ${url}`);
-        await processXmlSitemap($, sitemapType, 'link', 'pubDate', 'item');
+        await processXmlSitemap($, sitemapType, 'link', 'pubDate', 'item', isRemoteSitemap);
         break;
       case constants.xmlSitemapTypes.atom:
         consoleLogger.info(`This is a Atom format sitemap: ${url}`);
-        await processXmlSitemap($, sitemapType, 'link', 'published', 'entry');
+        await processXmlSitemap($, sitemapType, 'link', 'published', 'entry', isRemoteSitemap);
         break;
       default:
         consoleLogger.info(`This is an unrecognised XML sitemap format: ${url}`);
-        processNonStandardSitemap(data);
+        processNonStandardSitemap(data, isRemoteSitemap);
     }
 
     const linksFromThisSitemap = allUrls.size - countBefore;
@@ -1978,7 +2124,7 @@ export const getLinksFromSitemap = async (
   };
 
   try {
-    await fetchUrls(sitemapUrl, extraHTTPHeaders);
+    await fetchUrls(sitemapUrl, extraHTTPHeaders, false);
   } catch (e) {
     consoleLogger.error(e);
   }

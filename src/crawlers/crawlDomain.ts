@@ -40,6 +40,7 @@ import {
   isLinkLocalOrMetadataUrl,
   makeHostKindCache,
   isRefusedHostKind,
+  classifyUrlHost,
   classifyServerAddress,
   getDirectServerAddr,
   getResponseHopUrls,
@@ -521,6 +522,10 @@ const crawlDomain = async ({
     // Non-http(s) targets are rejected separately by ALLOWED_NAV_PROTOCOLS.
     return isRefusedHostKind(kind, entryIsInternal);
   };
+  // Fresh lookup, for checks after load: reusing the pre-navigation verdict
+  // would let a host that rebound to an internal address pass.
+  const isRefusedEgressUrlNow = async (target: string): Promise<boolean> =>
+    isRefusedHostKind(await classifyUrlHost(target), entryIsInternal);
   const isRefusedServerAddress = (remoteIp: string): boolean => {
     const kind = classifyServerAddress(remoteIp);
     return kind === 'metadata' || (kind === 'internal' && !entryIsInternal);
@@ -604,7 +609,7 @@ const crawlDomain = async ({
             const ctx = page.context();
             if (guardedContexts.has(ctx)) return;
             guardedContexts.add(ctx);
-            addUrlGuardScript(ctx, { fallbackUrl: url });
+            addUrlGuardScript(ctx, { fallbackUrl: url, refuseNavigation: isRefusedEgressUrlNow });
           };
         })(),
         async ({ request }) => {
@@ -757,7 +762,7 @@ const crawlDomain = async ({
           if (response) {
             let refusedAt: string | null = null;
             for (const hopUrl of getResponseHopUrls(response, actualUrl)) {
-              if (await isRefusedEgressUrl(hopUrl, request)) {
+              if (await isRefusedEgressUrlNow(hopUrl)) {
                 refusedAt = hopUrl;
                 break;
               }
@@ -867,6 +872,10 @@ const crawlDomain = async ({
               });
               return;
             }
+            // PDFs spend from the same page budget as HTML pages. The slot is
+            // reserved now so concurrent downloads cannot overshoot, and given back
+            // if the download does not end up scanned.
+            if (!rateController.claimSlot()) return;
             const { pdfFileName, url: downloadedPdfUrl } = handlePdfDownload(
               randomToken,
               pdfDownloads,
@@ -875,6 +884,15 @@ const crawlDomain = async ({
               urlsCrawled,
               session,
               entryIsInternal,
+              {
+                onScanned: () => {
+                  if (rateController.isLimitReached()) {
+                    isAbortingScanNow = true;
+                    activeCrawler.autoscaledPool?.abort();
+                  }
+                },
+                onNotScanned: () => rateController.releaseSlot(),
+              },
             );
 
             uuidToPdfMapping[pdfFileName] = downloadedPdfUrl;
@@ -1051,6 +1069,24 @@ const crawlDomain = async ({
               return;
             }
 
+            // The page may have navigated itself during the scan; the route
+            // guard blocks refused hosts, this re-checks before reading content.
+            const refuseMovedPage = async (movedTo: string): Promise<boolean> => {
+              if (!movedTo || movedTo === actualUrl || !(await isRefusedEgressUrlNow(movedTo))) {
+                return false;
+              }
+              consoleLogger.warn(`Refusing content from internal address ${movedTo} (${request.url})`);
+              urlsCrawled.userExcluded.push({
+                url: request.url,
+                pageTitle: request.url,
+                actualUrl: request.url,
+                metadata: STATUS_CODE_METADATA[1],
+                httpStatusCode: 1,
+              });
+              return true;
+            };
+            if (await refuseMovedPage(page.url())) return;
+
             await capturePageData(page, actualUrl, randomToken);
 
             // Detect JS redirects that fire during/after axe scan.
@@ -1067,6 +1103,7 @@ const crawlDomain = async ({
               page.off('framenavigated', onFrameNavigated);
 
               const postScanUrl = navigatedToUrl || page.url();
+              if (await refuseMovedPage(postScanUrl)) return;
               if (postScanUrl && postScanUrl !== 'about:blank' && !isFollowStrategy(postScanUrl, request.url, strategy)) {
                 urlsCrawled.notScannedRedirects.push({
                   fromUrl: request.url,

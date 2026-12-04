@@ -18,6 +18,7 @@ import { consoleLogger, errorsTxtPath, silentLogger } from './logs.js';
 import { getAxeConfiguration } from './crawlers/custom/getAxeConfiguration.js';
 import JSZip from 'jszip';
 import { createReadStream, createWriteStream } from 'fs';
+import { randomBytes } from 'crypto';
 
 // Shared telemetry opt-out check: OOBEE_DISABLE_TELEMETRY=1 (or true/yes)
 // disables all telemetry (Sentry) so that
@@ -299,13 +300,17 @@ export async function softCloseBrowserAndContext() {
  */
 export function register(resource: any) {
   const name = resource?.constructor?.name;
+  const has = (...fns: string[]) => fns.every(f => typeof resource?.[f] === 'function');
 
+  // Playwright's class names are mangled (`_BrowserContext`, `Browser2`), so match by shape.
   if (name?.endsWith('Crawler')) {
     constants.resources.crawlers.add(resource);
-  } else if (name === 'BrowserContext') {
+  } else if (has('newPage', 'pages', 'browser', 'close')) {
     constants.resources.browserContexts.add(resource);
-  } else if (name === 'Browser') {
+    resource.once?.('close', () => constants.resources.browserContexts.delete(resource));
+  } else if (has('newContext', 'contexts', 'isConnected', 'close')) {
     constants.resources.browsers.add(resource);
+    resource.once?.('disconnected', () => constants.resources.browsers.delete(resource));
   }
 
   return resource;
@@ -359,7 +364,7 @@ export async function stopAll({ mode = 'graceful', timeoutMs = 10_000 } = {}) {
 
       try {
         const browser = typeof ctx.browser === 'function' ? ctx.browser() : null;
-        if (browser && (browser as any).isClosed?.()) {
+        if (browser && browser.isConnected?.() === false) {
           consoleLogger.info('Skipping BrowserContext (browser already closed)');
           continue;
         }
@@ -386,7 +391,7 @@ export async function stopAll({ mode = 'graceful', timeoutMs = 10_000 } = {}) {
 
         // also close its browser (persistent contexts)
         const b = browser;
-        if (b && !(b as any).isClosed?.()) {
+        if (b && b.isConnected?.() !== false) {
           consoleLogger.info('Closing Browser (from context.browser())...');
           if (typeof b.close === 'function') {
             await Promise.race([b.close(), timeout(timeoutMs)]);
@@ -406,7 +411,7 @@ export async function stopAll({ mode = 'graceful', timeoutMs = 10_000 } = {}) {
     // --- Browsers ---
     for (const b of [...constants.resources.browsers]) {
       try {
-        if ((b as any).isClosed?.()) {
+        if (b.isConnected?.() === false) {
           consoleLogger.info('Skipping Browser (already closed)');
           continue;
         }
@@ -1147,7 +1152,8 @@ export const zipResults = async (zipName: string, resultsPath: string): Promise<
   // Ensure parent dir exists
   fs.mkdirSync(path.dirname(zipFilePath), { recursive: true });
 
-  // Remove any prior zip (checked above to be a regular zip file)
+  // Remove any prior zip (checked above to be a regular zip file) so it is
+  // not swept into the new archive.
   try { fs.unlinkSync(zipFilePath); } catch { /* ignore if not exists */ }
 
   // CWD must exist and be a directory
@@ -1180,12 +1186,32 @@ export const zipResults = async (zipName: string, resultsPath: string): Promise<
     compression: 'DEFLATE',
   });
 
-  await new Promise((resolve, reject) => {
-    const outStream = createWriteStream(zipFilePath);
-    zipStream.pipe(outStream)
-      .on('finish', () => resolve(undefined))
-      .on('error', reject);
-  });
+  // Write to a fresh, never-followed temp name in the same directory and
+  // rename it into place, so a symlink planted at zipFilePath after the
+  // check above is replaced rather than written through.
+  const tmpZipPath = path.join(
+    path.dirname(zipFilePath),
+    `.${path.basename(zipFilePath)}.${randomBytes(8).toString('hex')}.tmp`,
+  );
+  const fd = fs.openSync(
+    tmpZipPath,
+    fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0),
+    0o666,
+  );
+  try {
+    await new Promise((resolve, reject) => {
+      const outStream = createWriteStream(tmpZipPath, { fd });
+      zipStream.on('error', reject);
+      zipStream.pipe(outStream)
+        .on('finish', () => resolve(undefined))
+        .on('error', reject);
+    });
+    assertReplaceableZipTarget(zipFilePath);
+    fs.renameSync(tmpZipPath, zipFilePath);
+  } catch (err) {
+    try { fs.unlinkSync(tmpZipPath); } catch { /* already gone */ }
+    throw err;
+  }
 };
 
 // areLinksEqual compares 2 string URLs and ignores comparison of 'www.' and url protocol

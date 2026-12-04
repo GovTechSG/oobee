@@ -19,9 +19,12 @@ import { consoleLogger, guiInfoLog } from '../logs.js';
 import { ViewportSettingsClass } from '../combine.js';
 import { addUrlGuardScript } from './guards/urlGuard.js';
 import {
+  classifyUrlHost,
   getBrowserToRun,
   getPlaywrightLaunchOptions,
   initModifiedUserAgent,
+  isInternalOrLoopbackUrl,
+  isRefusedHostKind,
   launchPersistentSafeContext,
 } from '../constants/common.js';
 import { BrowserTypes } from '../constants/constants.js';
@@ -128,6 +131,7 @@ const runCustom = async (
   const pagesDict = {};
   const pageClosePromises = [];
 
+  let launchedContext: { close: () => Promise<unknown> } | undefined;
   try {
     // Only the browser type is needed; the context below uses userDataDirectory,
     // so don't clone the user's profile cookies as a side effect.
@@ -193,6 +197,7 @@ const runCustom = async (
       ...(getOperatorHeaderScope() === 'all' && nonAuthHeaders && { extraHTTPHeaders: nonAuthHeaders }),
       ...(httpCredentials && { httpCredentials }),
     });
+    launchedContext = context;
 
     if (getOperatorHeaderScope() !== 'all') {
       await addScopedHeaderRoute(context, url, nonAuthHeaders);
@@ -212,7 +217,19 @@ const runCustom = async (
     // For handling closing playwright browser and continue generate artifacts etc
     registerSoftClose(processPageParams.stopAll);
 
-    addUrlGuardScript(context, { fallbackUrl: url, allowChromeErrors: !!process.env.GOOGLE_SAFE_BROWSING });
+    // Same navigation egress policy as crawlDomain, with a fresh lookup per
+    // navigation: metadata is always refused; internal hosts are refused when
+    // the entry is public or OOBEE_SSRF_PROTECTION is on. A file:// entry is
+    // operator-local content and may reach loopback/intranet hosts.
+    const ssrfProtection = /^(1|true|yes)$/i.test(process.env.OOBEE_SSRF_PROTECTION ?? '');
+    const entryIsInternal =
+      !ssrfProtection && (/^(file:|[a-z]:[\\/])/i.test(url) || (await isInternalOrLoopbackUrl(url)));
+    addUrlGuardScript(context, {
+      fallbackUrl: url,
+      allowChromeErrors: !!process.env.GOOGLE_SAFE_BROWSING,
+      refuseNavigation: async (target: string) =>
+        isRefusedHostKind(await classifyUrlHost(target), entryIsInternal),
+    });
 
     // Persistent Chrome always opens an initial about:blank page. If context.pages()
     // is briefly empty right after launch, wait for that initial page rather than
@@ -288,6 +305,9 @@ const runCustom = async (
     await Promise.race([allPagesClosedPromise(pageClosePromises), contextClosedPromise]);
   } catch (error) {
     log(`PLAYWRIGHT EXECUTION ERROR ${error}`);
+    // Close the headed browser before callers (scanCustomFlow) release their
+    // single-flight lock and delete the session's results directory.
+    await launchedContext?.close().catch(() => {});
     // Default to propagating the error when hooks are provided (library
     // consumers), so we don't kill the caller's process. CLI callers do not
     // pass hooks and continue to receive the historical cleanUpAndExit path.

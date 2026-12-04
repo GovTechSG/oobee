@@ -12,9 +12,17 @@ import {
   deleteClonedProfiles,
   getBrowserToRun,
   getPlaywrightLaunchOptions,
+  isRefusedNavigation,
+  isRefusedRedirectTarget,
   launchPersistentSafeContext,
 } from './constants/common.js';
-import { createCrawleeSubFolders, enrichViolationMessages, filterAxeResults } from './crawlers/commonCrawlerFunc.js';
+import { addUrlGuardScript } from './crawlers/guards/urlGuard.js';
+import {
+  createCrawleeSubFolders,
+  enrichViolationMessages,
+  filterAxeResults,
+  makeHeaderScopeMatcher,
+} from './crawlers/commonCrawlerFunc.js';
 import { createAndUpdateResultsFolders, getStoragePath, getVersion } from './utils.js';
 import generateArtifacts, { createBasicFormHTMLSnippet, sendWcagBreakdownToSentry } from './mergeAxeResults.js';
 import { enrichColorContrastDOMContext, takeScreenshotForHTMLElements } from './screenshotFunc/htmlScreenshotFunc.js';
@@ -387,6 +395,8 @@ export const init = async ({
   fs.writeFileSync(path.join(dirname, 'testScripts.txt'), scripts);
   */
  
+  const inEntrySite = makeHeaderScopeMatcher(entryUrl, 'site');
+
   const pushScanResults = async (
     res: { pageUrl: string; pageTitle: string; axeScanResults: AxeResults },
     metadata: string,
@@ -395,7 +405,20 @@ export const init = async ({
     disableScreenshots: boolean = false, // Only for Cypress (or other library that wants to use it's own screenshotting)
   ) => {
     throwErrorIfTerminated();
-    if (includeScreenshots && !disableScreenshots) {
+    // res comes from window.runA11yScan in the scanned page, so a page can
+    // name any pageUrl. Only reopen it (with the cloned Chrome profile) when
+    // it stays on the entry site and passes the entry-pinned egress policy.
+    let reopenRefused = false;
+    if (includeScreenshots && !disableScreenshots && !page) {
+      reopenRefused =
+        !inEntrySite(res.pageUrl) || (await isRefusedRedirectTarget(entryUrl, res.pageUrl));
+      if (reopenRefused) {
+        consoleLogger.warn(
+          `Skipping screenshots: page URL ${res.pageUrl} is outside the entry site ${entryUrl}`,
+        );
+      }
+    }
+    if (includeScreenshots && !disableScreenshots && !reopenRefused) {
       let browserContext: BrowserContext | undefined;
       let browserToRun: BrowserTypes | undefined;
       let clonedBrowserDataDir: string | undefined;
@@ -413,39 +436,64 @@ export const init = async ({
           viewport: viewportSettings,
           ...getPlaywrightLaunchOptions(browserToRun),
         });
+        // The pre-check above only saw the URL string: guard page-initiated
+        // navigations, then re-check the redirect chain and the loaded URL.
+        addUrlGuardScript(browserContext, {
+          fallbackUrl: res.pageUrl,
+          refuseNavigation: (target: string) => isRefusedRedirectTarget(entryUrl, target),
+        });
         const newPage = await browserContext.newPage();
-        await newPage.goto(res.pageUrl);
-        try {
-          await newPage.waitForLoadState('networkidle', { timeout: 10000 });
-        } catch (e) {
-          console.log('Network idle timeout, continuing with screenshot capture...');
-          // Fall back to domcontentloaded if networkidle times out
-          await newPage.waitForLoadState('domcontentloaded', { timeout: 5000 });
-        } // click on elements to reveal hidden elements so screenshots can be taken
-        if (elementsToClick) {
-          for (const elem of elementsToClick) {
-            try {
-              await newPage.locator(elem).click();
-            } catch (e) {
-              // do nothing if element is not found or not clickable
+        const response = await newPage.goto(res.pageUrl);
+        const isOffPolicy = async (): Promise<string | null> => {
+          const loadedUrl = newPage.url();
+          if (!inEntrySite(loadedUrl)) return loadedUrl;
+          return isRefusedNavigation(entryUrl, response, loadedUrl);
+        };
+        // Checked before the clicks too, so they are never replayed on a page
+        // the policy refuses.
+        let refusedAt = await isOffPolicy();
+        if (!refusedAt) {
+          try {
+            await newPage.waitForLoadState('networkidle', { timeout: 10000 });
+          } catch (e) {
+            console.log('Network idle timeout, continuing with screenshot capture...');
+            // Fall back to domcontentloaded if networkidle times out
+            await newPage.waitForLoadState('domcontentloaded', { timeout: 5000 });
+          } // click on elements to reveal hidden elements so screenshots can be taken
+          if (elementsToClick) {
+            for (const elem of elementsToClick) {
+              try {
+                await newPage.locator(elem).click();
+              } catch (e) {
+                // do nothing if element is not found or not clickable
+              }
             }
           }
+          refusedAt = await isOffPolicy();
+        }
+        if (refusedAt) {
+          consoleLogger.warn(
+            `Skipping screenshots: ${res.pageUrl} ended up at ${refusedAt}, outside the entry site or egress policy`,
+          );
+          reopenRefused = true;
         }
         pageToScan = newPage;
       }
 
-      res.axeScanResults.violations = await takeScreenshotForHTMLElements(
-        res.axeScanResults.violations,
-        pageToScan,
-        randomToken,
-        3000,
-      );
-      res.axeScanResults.incomplete = await takeScreenshotForHTMLElements(
-        res.axeScanResults.incomplete,
-        pageToScan,
-        randomToken,
-        3000,
-      );
+      if (!reopenRefused) {
+        res.axeScanResults.violations = await takeScreenshotForHTMLElements(
+          res.axeScanResults.violations,
+          pageToScan,
+          randomToken,
+          3000,
+        );
+        res.axeScanResults.incomplete = await takeScreenshotForHTMLElements(
+          res.axeScanResults.incomplete,
+          pageToScan,
+          randomToken,
+          3000,
+        );
+      }
 
       if (browserContext && browserToRun) {
         await browserContext.close();
