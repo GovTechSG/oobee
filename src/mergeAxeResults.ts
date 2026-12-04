@@ -533,7 +533,7 @@ const pushResults = async (pageResults, allIssues, isCustomFlow, itemsStore: Ite
         totalItems: count,
         items,
       } = rules[rule];
-      if (!(rule in currCategoryFromAllIssues.rules)) {
+      if (!Object.prototype.hasOwnProperty.call(currCategoryFromAllIssues.rules, rule)) {
         currCategoryFromAllIssues.rules[rule] = {
           description,
           axeImpact,

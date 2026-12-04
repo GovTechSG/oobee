@@ -829,6 +829,8 @@ const targetToXpath = (target: NodeResult['target']): string | null => {
 
 const AXE_CONFORMANCE_TAG = /^(?:wcag\d+a{0,3}(?:-obsolete)?|best-practice)$/;
 
+const AXE_RULE_ID = /^[a-z0-9-]{1,100}$/i;
+
 export const filterAxeResults = (
   results: AxeResultsWithScreenshot,
   pageTitle: string,
@@ -846,6 +848,9 @@ export const filterAxeResults = (
     const { id: rule, help: description, helpUrl, tags, nodes } = item;
 
     if (rule === 'frame-tested') return;
+
+    // Rule ids come back from the page realm and end up in report markup, so drop any odd shapes.
+    if (typeof rule !== 'string' || !AXE_RULE_ID.test(rule)) return;
 
     // Tags come back from the page realm, so only real axe tag shapes are kept.
     const conformance = tags.filter(tag => AXE_CONFORMANCE_TAG.test(tag));
@@ -867,7 +872,7 @@ export const filterAxeResults = (
 
     const addTo = (category: ResultCategory, node: NodeResultWithScreenshot) => {
       const { html, failureSummary, screenshotPath, target, impact: axeImpact, parentHtml } = node;
-      if (!(rule in category.rules)) {
+      if (!Object.prototype.hasOwnProperty.call(category.rules, rule)) {
         category.rules[rule] = {
           description,
           axeImpact,
@@ -937,13 +942,14 @@ export const filterAxeResults = (
     const { id: rule, help: description, impact: axeImpact, helpUrl, tags, nodes } = item;
 
     if (rule === 'frame-tested') return;
+    if (typeof rule !== 'string' || !AXE_RULE_ID.test(rule)) return;
 
     // Tags come back from the page realm, so only real axe tag shapes are kept.
     const conformance = tags.filter(tag => AXE_CONFORMANCE_TAG.test(tag));
 
     nodes.forEach(node => {
       const { html, target } = node;
-      if (!(rule in passed.rules)) {
+      if (!Object.prototype.hasOwnProperty.call(passed.rules, rule)) {
         passed.rules[rule] = {
           description,
           axeImpact,

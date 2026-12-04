@@ -150,3 +150,40 @@ describe('01a23ead-asgard-0001/0002 Authorization stays on the entry origin', ()
     });
   }
 });
+
+describe('01a23ead-asgard-0003 rule ids cannot inject report markup', async () => {
+  const { filterAxeResults } = await load('crawlers/commonCrawlerFunc.js');
+  const payload = 'x"><img src=x onerror=alert(1)>';
+  const node = html => ({ html, target: ['/html/body/img'], impact: 'serious', failureSummary: 'Fix:\n  thing' });
+  const item = id => ({ id, help: 'h', helpUrl: 'u', tags: ['wcag2a'], nodes: [node('<img>')] });
+
+  test('filterAxeResults drops rule ids that are not axe-shaped', () => {
+    const r = filterAxeResults({
+      url: 'http://t.test/',
+      violations: [item(payload), item('image-alt'), item('constructor'), item({ toString: () => 'x' })],
+      incomplete: [item(payload)],
+      passes: [item(payload), item('html-has-lang'), item('__proto__')],
+    }, 't');
+    assert.deepEqual(Object.keys(r.mustFix.rules).sort(), ['constructor', 'image-alt']);
+    assert.equal(r.mustFix.rules.constructor.totalItems, 1);
+    assert.deepEqual(Object.keys(r.needsReview.rules), []);
+    assert.ok(Object.prototype.hasOwnProperty.call(r.passed.rules, 'html-has-lang'));
+    assert.ok(!JSON.stringify(r).includes('onerror'));
+  });
+
+  test('report templates build DOM ids and onClick args through the sanitisers', () => {
+    const ejs = path.join(root, 'src', 'static', 'ejs', 'partials', 'scripts');
+    const utils = fs.readFileSync(path.join(ejs, 'utils.ejs'), 'utf8');
+    const body = utils.match(/function toSafeDomId\(value\) \{([\s\S]*?)\n  \}/)[1];
+    // eslint-disable-next-line no-new-func
+    const toSafeDomId = new Function('value', body);
+    assert.equal(toSafeDomId(payload), 'x___img_src_x_onerror_alert_1__');
+    assert.equal(toSafeDomId('pdf-ua1-7.1-3'), 'pdf-ua1-7_1-3');
+    const files = ['categorySummary.ejs', 'ruleModal/itemCardRenderer.ejs', 'ruleModal/pageAccordionBuilder.ejs'];
+    for (const f of files) {
+      const src = fs.readFileSync(path.join(ejs, ...f.split('/')), 'utf8');
+      assert.doesNotMatch(src, /`\$\{(?:rule|ruleInCategory)\.rule\}-/, f);
+      assert.doesNotMatch(src, /'\$\{ruleInCategory\.rule\}'/, f);
+    }
+  });
+});

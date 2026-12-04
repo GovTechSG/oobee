@@ -79,12 +79,12 @@
   }
 
   function buildItemCardsWithPagination(accordionId, category, ruleInCategory, page, index) {
-    const accordionAIId = `${ruleInCategory.rule}-${category}-accordion-AI-${index}`;
-    const buttonAIId = `${ruleInCategory.rule}-${category}-button-AI-${index}`;
-    const errorAIId = `${ruleInCategory.rule}-${category}-error-AI-${index}`;
-    const genAiAccordionId = `${ruleInCategory.rule}-${category}-genai-accordion-${index}`;
-    const genAiButtonId = `${ruleInCategory.rule}-${category}-genai-button-${index}`;
-    const genAiErrorId = `${ruleInCategory.rule}-${category}-genai-error-${index}`;
+    const accordionAIId = `${toSafeDomId(ruleInCategory.rule)}-${category}-accordion-AI-${index}`;
+    const buttonAIId = `${toSafeDomId(ruleInCategory.rule)}-${category}-button-AI-${index}`;
+    const errorAIId = `${toSafeDomId(ruleInCategory.rule)}-${category}-error-AI-${index}`;
+    const genAiAccordionId = `${toSafeDomId(ruleInCategory.rule)}-${category}-genai-accordion-${index}`;
+    const genAiButtonId = `${toSafeDomId(ruleInCategory.rule)}-${category}-genai-button-${index}`;
+    const genAiErrorId = `${toSafeDomId(ruleInCategory.rule)}-${category}-genai-error-${index}`;
     const accordion = document.getElementById(`${accordionId}-title`).parentElement.parentElement
       .parentElement;
 
@@ -330,7 +330,7 @@
           id="${buttonDivForAiFeedback}"
           class="aiGenerateResponseButton"
           onClick="handleOfflinePurpleAi(
-            '${ruleInCategory.rule}',
+            '${escapeHtmlStringForArg(ruleInCategory.rule)}',
             '${accordionDivToAppendAI}',
             '${escapeHtmlStringForArg(item.html)}',
             '${buttonDivForAiFeedback}',
@@ -346,7 +346,7 @@
           id="${buttonDivForAiFeedback}"
           class="aiGenerateResponseButton"
           onClick="getPurpleAiAnswer(
-            '${ruleInCategory.rule}',
+            '${escapeHtmlStringForArg(ruleInCategory.rule)}',
             '${accordionDivToAppendAI}',
             '${oobeeAiQueryLabel.label}',
             '${buttonDivForAiFeedback}',
@@ -385,7 +385,7 @@
             id="${genAiButtonDiv}"
             class="genAiSuggestFixButton"
             onClick="generateGenAiSuggestFix(
-              '${ruleInCategory.rule}',
+              '${escapeHtmlStringForArg(ruleInCategory.rule)}',
               '${genAiAccordionDiv}',
               '${escapeHtmlStringForArg(item.html)}',
               '${genAiButtonDiv}',
