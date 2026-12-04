@@ -131,6 +131,7 @@ const runCustom = async (
   const pagesDict = {};
   const pageClosePromises = [];
 
+  let launchedContext: { close: () => Promise<unknown> } | undefined;
   try {
     // Only the browser type is needed; the context below uses userDataDirectory,
     // so don't clone the user's profile cookies as a side effect.
@@ -196,6 +197,7 @@ const runCustom = async (
       ...(getOperatorHeaderScope() === 'all' && nonAuthHeaders && { extraHTTPHeaders: nonAuthHeaders }),
       ...(httpCredentials && { httpCredentials }),
     });
+    launchedContext = context;
 
     if (getOperatorHeaderScope() !== 'all') {
       await addScopedHeaderRoute(context, url, nonAuthHeaders);
@@ -303,6 +305,9 @@ const runCustom = async (
     await Promise.race([allPagesClosedPromise(pageClosePromises), contextClosedPromise]);
   } catch (error) {
     log(`PLAYWRIGHT EXECUTION ERROR ${error}`);
+    // Close the headed browser before callers (scanCustomFlow) release their
+    // single-flight lock and delete the session's results directory.
+    await launchedContext?.close().catch(() => {});
     // Default to propagating the error when hooks are provided (library
     // consumers), so we don't kill the caller's process. CLI callers do not
     // pass hooks and continue to receive the historical cleanUpAndExit path.
