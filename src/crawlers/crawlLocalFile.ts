@@ -191,9 +191,10 @@ export const crawlLocalFile = async ({
     addUrlGuardScript(browserContext, {
       fallbackUrl: entryFileUrl,
       allowChromeErrors: true,
-      refuseNavigation: async (target: string) => {
+      refuseNavigation: async (target: string, opts?: { subresource?: boolean }) => {
         const refused = await isRefusedRedirectTarget(entryFileUrl, target);
-        if (refused) refusedTarget ||= target;
+        // A blocked asset does not move the page, so only navigations exclude it.
+        if (refused && !opts?.subresource) refusedTarget ||= target;
         return refused;
       },
     });
