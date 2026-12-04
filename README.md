@@ -597,6 +597,51 @@ Publication writes into a temporary directory, flushes its files and renames it 
 
 This milestone supports HTML-only website scans with local checkpoints. Restoring a published checkpoint and executing `-c resume` remain later milestones. Reusing an existing checkpoint directory for a new scan is refused. `--resume-preview` remains read-only; S3 and other scanner types currently support previews only when opting into this POC. Reports still use the existing dataset pipeline; cumulative report generation from retained findings is a later milestone.
 
+### Resume POC: interruption demonstration
+
+Run a real five-page CLI scan, deliberately terminate it after three successful pages, and inspect the retained state:
+
+```shell
+npm run build && npm run demo:resume-interruption -- \
+  --run-dir ./checkpoints/interruption-demo-001 \
+  --browser chrome \
+  --crash-after-pages 3 \
+  --checkpoint-every-outcomes 2
+```
+
+Use a fresh run directory each time. The runner uses concurrency 1, headless mode and real axe scans against a local fixture. Use `--browser chromium` when Playwright Chromium is installed. The interruption option belongs only to this development runner; ordinary CLI commands and production scan behavior are unchanged.
+
+The fixture has five successful HTTP pages with an intentionally unnamed button to produce real accessibility findings:
+
+```text
+Page 1 discovers Pages 2 and 3
+Page 2 discovers Page 4
+Page 3 discovers Page 5
+```
+
+At the third successful SQLite commit, the runner forcefully terminates its scanner process tree, including its browser children. It skips normal shutdown and final report/checkpoint generation. The runner then checks SQLite integrity, retained findings and the published pointer. A successful demonstration exits with code 0 and prints `PASS`, even though its scanner child was intentionally killed.
+
+For the default settings, expect three scanned pages in working SQLite and two in the latest published checkpoint. That checkpoint retains pending requests for Pages 3 and 4; Page 5 has not yet been discovered in the published state. Working files can already contain newer discovery or an interrupted next page. Recovery from the published checkpoint will need to process Page 3 again and discover Page 5; actual resume execution is milestone 7.
+
+```text
+checkpoints/interruption-demo-001/
+  fixture.json          # Fixture URL, port, link graph and demonstration settings
+  scan.log              # Scanner stdout/stderr up to termination
+  inspection.json       # Working/checkpoint rows, pointer, manifest and exported queue
+  scan/
+    scan-config.json
+    latest.json
+    checkpoint.snapshots/...
+    working/...
+  cli-work/             # Child CLI working directory
+  logs/                 # Oobee diagnostic logs
+  reports/              # Reports normally are not produced before this interruption
+```
+
+`--crash-after-pages` accepts 1–4 successful pages; the checkpoint interval counts page outcomes. To test a crash before the first periodic checkpoint, use a new directory and `--crash-after-pages 1` with interval 2. The initial seed checkpoint should remain usable. Abrupt termination can leave temporary snapshot directories; inspection follows `latest.json` instead of treating those directories as published checkpoints. SQLite may recover a rollback journal when the runner opens working progress for inspection; checkpoint databases are inspected read-only.
+
+For later resume testing, the fixture can be restarted with `npm run demo:resume-fixture -- --port PORT`, replacing `PORT` with the numeric port recorded in `fixture.json`. This serves the same five pages at their original URLs; it does not start or resume a scan. The fixture runner disables inherited proxy, Safe Browsing and validate-only settings for its loopback scan and disables telemetry in the child process.
+
 ### Basic Auth
 
 For sites behind HTTP Basic Authentication, you can provide credentials in two ways:
