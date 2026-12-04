@@ -60,7 +60,6 @@ test('local website starts work without a preview flag and retain default limits
 
 test('unsupported execution remains blocked while previews are accepted', () => {
   for (const args of [
-    { ...startArgs, scanner: 'resume', url: undefined },
     { ...startArgs, 'checkpoint-dir': undefined, 'checkpoint-s3': 's3://bucket/scan-001' },
     { ...startArgs, scanner: ScannerTypes.SITEMAP },
   ]) {
@@ -68,6 +67,35 @@ test('unsupported execution remains blocked while previews are accepted', () => 
     assert.ok(buildResumeRequest({ ...args, 'resume-preview': true }));
   }
   assert.throws(() => buildResumeRequest({ ...startArgs, fileTypes: 'all' }), /html-only/);
+});
+
+test('local resume executes without a preview and still forbids scan configuration overrides', () => {
+  const args = {
+    ...startArgs,
+    scanner: 'resume',
+    url: undefined
+  };
+  assert.equal(buildResumeRequest(args).mode, 'resume');
+  assert.throws(
+    () => buildResumeRequest({ ...args, url: 'https://other.example' }),
+    /saved configuration/,
+  );
+  assert.throws(
+    () => buildResumeRequest({ ...args, maxpages: 10 }),
+    /saved configuration/,
+  );
+  assert.throws(
+    () => buildResumeRequest({ ...args, 'checkpoint-every-outcomes': 3 }),
+    /saved configuration/,
+  );
+  assert.throws(
+    () => buildResumeRequest({
+      ...args,
+      'checkpoint-dir': undefined,
+      'checkpoint-s3': 's3://bucket/run',
+    }),
+    /S3/,
+  );
 });
 
 test('scan ID and exactly one checkpoint location remain required', () => {

@@ -44,7 +44,11 @@ export class ScanCheckpointCoordinator {
     private readonly configuration: SavedScanConfiguration,
     private readonly progress: ScanProgressTracker,
     private readonly discovery: ScanDiscoveryQueue,
+    restoredOutcomeCount?: number,
   ) {
+    this.restored = restoredOutcomeCount !== undefined;
+    this.outcomeCount = restoredOutcomeCount ?? 0;
+    this.publishedOutcomeCount = this.outcomeCount;
     if (
       !Number.isSafeInteger(configuration.checkpointEveryOutcomes) ||
       configuration.checkpointEveryOutcomes < 1
@@ -53,8 +57,13 @@ export class ScanCheckpointCoordinator {
     }
   }
 
+  private readonly restored: boolean;
+
   async initialize(): Promise<void> {
-    await this.publishCheckpoint('initial');
+    // Keep the published restore point until new outcomes or finalization.
+    if (!this.restored) {
+      await this.publishCheckpoint('initial');
+    }
   }
 
   /** Do not await from a handler: pause must let that handler return to Crawlee. */

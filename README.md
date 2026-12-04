@@ -547,9 +547,9 @@ checkpoints/scan-001/
 
 `working/crawlee-queues.json` is a readable export refreshed during checkpoint publication: after the starting URL is queued, at periodic crawl boundaries and when the crawl ends. It includes queue counts and request records tagged `pending` or `handled`. These are Crawlee work states: a handled request can have failed its accessibility scan, and a pending request can already have saved findings while discovery is unfinished. Separate retry requests can share a URL, so queue counts can differ from SQLite's unique-URL counts.
 
-Its `schemaVersion: 1` identifies the first version of our exported JSON structure. Increment it when introducing an incompatible structure change. The future restore reader must check this version and explicitly migrate older formats or reject unsupported versions with a clear error. This value is independent of the SQLite schema version, Crawlee version and Oobee version; restore/version validation is not implemented yet.
+Its `schemaVersion: 1` identifies the first version of our exported JSON structure. Increment it when introducing an incompatible structure change. The restore reader requires version 1 and rejects unsupported formats with a clear error. This value is independent of the SQLite schema version, Crawlee version and Oobee version. Future incompatible formats require an explicit migration or rejection.
 
-`request.userData.oobeeDiscoveryComplete` records whether the request finished its discovery phase. A false value retains unfinished discovery even if Oobee catches the discovery error and Crawlee subsequently marks the request handled. Future resume selection will combine this information with SQLite outcomes to retain successful findings while continuing discovery.
+`request.userData.oobeeDiscoveryComplete` records whether the request finished its discovery phase. A false value retains unfinished discovery even if Oobee catches the discovery error and Crawlee subsequently marks the request handled. Resume selection combines this information with SQLite outcomes to retain successful findings while continuing discovery.
 
 To inspect the exported queue after a scan:
 
@@ -595,7 +595,7 @@ Each checkpoint contains all three stores together: a SQLite backup, exported Cr
 
 Publication writes into a temporary directory, flushes its files and renames it to its final snapshot name. Only then is a temporary latest pointer written and renamed to `latest.json`. A failed publication leaves the previous complete pointer available and stops the tracked scan. A complete snapshot whose pointer update failed may remain unreferenced; it does not replace the previous checkpoint. Earlier snapshots remain available. Working files and checkpoints require retained disk storage; S3 publication comes later.
 
-This milestone supports HTML-only website scans with local checkpoints. Restoring a published checkpoint and executing `-c resume` remain later milestones. Reusing an existing checkpoint directory for a new scan is refused. `--resume-preview` remains read-only; S3 and other scanner types currently support previews only when opting into this POC. Reports still use the existing dataset pipeline; cumulative report generation from retained findings is a later milestone.
+The POC supports HTML-only website scans with local checkpoint restore. Reusing an existing checkpoint directory for a new scan is refused. `--resume-preview` remains read-only; S3 and other scanner types currently support previews only when opting into this POC. Retained findings are loaded into the existing report dataset alongside new results. A shared report generation module and independent report-pair merger remain later milestones.
 
 ### Resume POC: interruption demonstration
 
@@ -621,7 +621,7 @@ Page 3 discovers Page 5
 
 At the third successful SQLite commit, the runner forcefully terminates its scanner process tree, including its browser children. It skips normal shutdown and final report/checkpoint generation. The runner then checks SQLite integrity, retained findings and the published pointer. A successful demonstration exits with code 0 and prints `PASS`, even though its scanner child was intentionally killed.
 
-For the default settings, expect three scanned pages in working SQLite and two in the latest published checkpoint. That checkpoint retains pending requests for Pages 3 and 4; Page 5 has not yet been discovered in the published state. Working files can already contain newer discovery or an interrupted next page. Recovery from the published checkpoint will need to process Page 3 again and discover Page 5; actual resume execution is milestone 7.
+For the default settings, expect three scanned pages in working SQLite and two in the latest published checkpoint. That checkpoint retains pending requests for Pages 3 and 4; Page 5 has not yet been discovered in the published state. Working files can already contain newer discovery or an interrupted next page. Recovery from the published checkpoint processes Page 3 again and discovers Page 5, as shown below.
 
 ```text
 checkpoints/interruption-demo-001/
@@ -641,6 +641,48 @@ checkpoints/interruption-demo-001/
 `--crash-after-pages` accepts 1–4 successful pages; the checkpoint interval counts page outcomes. To test a crash before the first periodic checkpoint, use a new directory and `--crash-after-pages 1` with interval 2. The initial seed checkpoint should remain usable. Abrupt termination can leave temporary snapshot directories; inspection follows `latest.json` instead of treating those directories as published checkpoints. SQLite may recover a rollback journal when the runner opens working progress for inspection; checkpoint databases are inspected read-only.
 
 For later resume testing, the fixture can be restarted with `npm run demo:resume-fixture -- --port PORT`, replacing `PORT` with the numeric port recorded in `fixture.json`. This serves the same five pages at their original URLs; it does not start or resume a scan. The fixture runner disables inherited proxy, Safe Browsing and validate-only settings for its loopback scan and disables telemetry in the child process.
+
+### Resume POC: restore a local checkpoint
+
+For a real website, run:
+
+```shell
+npm run build && npm run cli -- -c resume \
+  -k "GovTech Accessibility:accessibility@tech.gov.sg" \
+  --scan-id scan-001 \
+  --checkpoint-dir ./checkpoints/scan-001
+```
+
+For the interruption demonstration above, first start the test website in another terminal, using the port saved in `checkpoints/interruption-demo-001/fixture.json`:
+
+```shell
+node scripts/resume-fixture.mjs --port PORT
+```
+
+Keep that terminal running, then resume its scan:
+
+```shell
+npm run cli -- -c resume \
+  -k "GovTech Accessibility:accessibility@tech.gov.sg" \
+  --scan-id interruption-demo \
+  --checkpoint-dir ./checkpoints/interruption-demo-001/scan
+```
+
+`-c 6` is equivalent to `-c resume`. Omit `-u`, `-p` and the checkpoint interval: the published checkpoint supplies the original Website scanner, entry URL, browser/device, page limit and scan settings. Contact details are supplied again. Optionally use `-e /path/to/reports` to choose the report destination. Resume creates a fresh report run and uses the existing browser/profile setup and connectivity validation.
+
+The flow is:
+
+1. Read `latest.json` and validate the referenced checkpoint's identity, supported schema versions, SQLite integrity, queue/count consistency and each referenced findings file's content hash.
+2. Prepare a fresh working directory from that checkpoint. Rebuild the native Crawlee queue through its public API, without restoring stale request locks. Only replace `working/` after preparation succeeds. Existing snapshots and the latest pointer stay unchanged during restoration.
+3. Load successful findings into the normal report dataset and skip their axe scans. Continue pending/interrupted requests and eligible failed URLs. Excluded URLs, including HTTP 410, stay excluded. A successful page with unfinished discovery can be visited to discover links without repeating axe.
+4. Enforce the original successful-page limit across retained and new successes. Continue checkpoint outcome counts from the restored checkpoint; discovery-only visits do not add outcomes. New periodic/final checkpoints retain all accepted findings.
+5. Generate reports through the existing pipeline, including retained and newly successful pages.
+
+For the default interruption demo, expect `resume.scan.restored`, two `Retained findings; skip axe` messages for Pages 1 and 2, and new successful scans for Pages 3, 4 and 5. The final checkpoint contains five successful findings. Page 3's newer working result is deliberately discarded in favor of the published checkpoint, matching the planned cloud recovery flow.
+
+Use one active worker per scan ID. Restore always starts from the published checkpoint; newer local working files are not reused. This milestone verifies local interruption recovery. Broader failure/repeated-resume scenarios, other scanner types, the common report merger and S3 recovery follow separately. Checkpoints currently retain findings JSON; screenshot and DOM capture assets are not included yet.
+
+Later milestone note: benchmark restore time and total findings size with 1,000+ pages. Consider validating and copying each findings JSON into staging in a single source-file read to reduce disk I/O. Retain the current POC checks and ensure every referenced findings file is validated before replacing `working/`.
 
 ### Basic Auth
 

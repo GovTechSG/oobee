@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, open, rename, rm } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 
@@ -212,6 +212,27 @@ export class ScanProgressTracker {
     return this.database
       .prepare('SELECT * FROM pages ORDER BY url')
       .all() as unknown as PageProgress[];
+  }
+
+  async readFindings(page: PageProgress): Promise<Record<string, unknown> & { pageTitle: string }> {
+    if (
+      !page.findings_file ||
+      !/^findings\/[a-f0-9]{64}\.json$/.test(page.findings_file)
+    ) {
+      throw new Error(`Invalid saved findings reference for ${page.url}`);
+    }
+
+    const payload = JSON.parse(await readFile(path.join(this.workingDirectory, page.findings_file), 'utf8'));
+    if (
+      payload.schemaVersion !== 1 ||
+      payload.scanId !== this.scanId ||
+      payload.url !== page.url ||
+      !payload.findings
+    ) {
+      throw new Error(`Invalid saved findings for ${page.url}`);
+    }
+
+    return payload.findings;
   }
 
   getPage(url: string): PageProgress | undefined {

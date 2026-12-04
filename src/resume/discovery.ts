@@ -3,6 +3,7 @@ import { mkdir, open, readdir, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { Configuration, MemoryStorage, RequestQueue } from 'crawlee';
 import type { Request, RequestOptions } from 'crawlee';
+import type { PageProgress } from './progress.js';
 
 export type DiscoveryQueueSnapshot = {
   // Version of our JSON snapshot format; increment for incompatible structure changes.
@@ -110,6 +111,55 @@ export class ScanDiscoveryQueue {
     // Crawlee persists userData when it handles or retries the request. A
     // pending request or this false flag retains unfinished discovery work.
     request.userData.oobeeDiscoveryComplete = complete;
+  }
+
+  /** Rebuild a fresh native queue through Crawlee's public API; no old locks survive. */
+  async restore(snapshot: DiscoveryQueueSnapshot, pages: PageProgress[]): Promise<void> {
+    const progressByUrl = new Map(
+      pages.map(page => [page.url, page])
+    );
+    const retainedUrls = new Set<string>();
+
+    for (const saved of snapshot.queues[0].requests) {
+      const options = structuredClone(saved.request) as RequestOptions & Partial<Pick<Request, 'retryCount' | 'loadedUrl'>>;
+      const progress = progressByUrl.get(options.url);
+      retainedUrls.add(options.url);
+
+      // Resume unfinished/failed scans or pending discovery; excluded pages (including 410) stay handled.
+      // Previously scanned pages retain their findings and skip axe when revisited for discovery.
+      const shouldRequeueRequestForResume = progress?.status !== 'excluded' && (
+        progress?.status !== 'scanned' || saved.state === 'pending' ||
+        options.userData?.oobeeDiscoveryComplete === false
+      );
+
+      delete options.id;
+      delete options.handledAt;
+      options.userData ??= {};
+      options.userData.label ??= options.url;
+
+      if (shouldRequeueRequestForResume) {
+        options.retryCount = 0;
+        options.noRetry = false;
+        delete options.loadedUrl;
+        delete options.userData.rateLimitRetried;
+        delete options.userData.__crawlee;
+        options.userData.oobeeDiscoveryComplete = false;
+      }
+
+      const added = await this.queue.addRequest(options);
+      if (!shouldRequeueRequestForResume) {
+        const request = await this.queue.getRequest(added.requestId);
+        if (!request) throw new Error(`Missing restored discovery request: ${added.requestId}`);
+        await this.queue.markRequestHandled(request);
+      }
+    }
+    // SQLite can know an unfinished URL even if its original queue record is absent.
+    for (const page of pages) {
+      if (!retainedUrls.has(page.url) && page.status !== 'scanned' && page.status !== 'excluded') {
+        await this.queue.addRequest({ url: page.url, label: page.url });
+      }
+    }
+    await this.saveState();
   }
 
   async close(): Promise<void> {

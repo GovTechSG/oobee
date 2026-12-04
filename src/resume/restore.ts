@@ -1,0 +1,260 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { copyFile, mkdir, readFile, rename, rm } from 'node:fs/promises';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { FileTypes, ScannerTypes } from '../constants/constants.js';
+import { ScanDiscoveryQueue, type DiscoveryQueueSnapshot } from './discovery.js';
+import type { CheckpointManifest, LatestCheckpoint } from './checkpoint.js';
+import type { PageProgress } from './progress.js';
+import type { SavedScanConfiguration } from './scanState.js';
+
+export type LocalCheckpoint = {
+  configuration: SavedScanConfiguration;
+  manifest: CheckpointManifest;
+  discovery: DiscoveryQueueSnapshot;
+  pages: PageProgress[];
+  directory: string;
+  workingDirectory: string;
+};
+
+async function readVersionedJson<T extends { schemaVersion: number; scanId: string }>(
+  file: string,
+  scanId: string,
+): Promise<T> {
+  const value = JSON.parse(await readFile(file, 'utf8'));
+
+  if (value?.schemaVersion !== 1) {
+    throw new Error(`Unsupported schema version in ${file}`);
+  }
+
+  if (value.scanId !== scanId) {
+    throw new Error(`Scan ID mismatch in ${file}`);
+  }
+
+  return value;
+}
+
+/** Read only a published checkpoint. Newer working files never influence restore. */
+export async function loadLocalCheckpoint(
+  scanId: string,
+  scanDirectory: string,
+): Promise<LocalCheckpoint> {
+  const latest = await readVersionedJson<LatestCheckpoint>(
+    path.join(scanDirectory, 'latest.json'),
+    scanId,
+  );
+
+  if (
+    !/^C\d+-[a-f0-9-]{36}$/.test(latest.checkpointId) ||
+    latest.checkpointDirectory !== `checkpoint.snapshots/${latest.checkpointId}`
+  ) {
+    throw new Error('Invalid checkpoint directory in latest.json.');
+  }
+
+  const directory = path.join(scanDirectory, latest.checkpointDirectory);
+  const manifest = await readVersionedJson<CheckpointManifest>(
+    path.join(directory, 'checkpoint.json'),
+    scanId,
+  );
+
+  if (
+    manifest.checkpointId !== latest.checkpointId ||
+    manifest.outcomeCount !== latest.outcomeCount ||
+    !Number.isSafeInteger(manifest.outcomeCount) ||
+    manifest.outcomeCount < 0
+  ) {
+    throw new Error('Checkpoint manifest does not match latest.json.');
+  }
+
+  const configuration = await readVersionedJson<SavedScanConfiguration>(
+    path.join(directory, 'scan-config.json'),
+    scanId,
+  );
+
+  if (
+    configuration.scanOptions?.scanner !== ScannerTypes.WEBSITE ||
+    (configuration.scanOptions.fileTypes &&
+      configuration.scanOptions.fileTypes !== FileTypes.HtmlOnly)
+  ) {
+    throw new Error('Local restore currently supports html-only website scans.');
+  }
+
+  if (
+    !Number.isSafeInteger(configuration.scanOptions.maxpages) ||
+    configuration.scanOptions.maxpages < 1 ||
+    !Number.isSafeInteger(configuration.checkpointEveryOutcomes) ||
+    configuration.checkpointEveryOutcomes < 1 ||
+    !['http:', 'https:'].includes(new URL(configuration.entryUrl).protocol)
+  ) {
+    throw new Error('Invalid saved scan configuration.');
+  }
+
+  // A retained folder may have moved since its original scan.
+  configuration.checkpoint = {
+    kind: 'local',
+    directory: scanDirectory,
+  };
+  const discovery = await readVersionedJson<DiscoveryQueueSnapshot>(
+    path.join(directory, 'crawlee-queues.json'),
+    scanId,
+  );
+
+  if (!Array.isArray(discovery.queues) || discovery.queues.length !== 1) {
+    throw new Error('Expected one retained website discovery queue.');
+  }
+
+  const queue = discovery.queues[0];
+  if (
+    !/^[a-zA-Z0-9_-]+$/.test(queue.name) ||
+    !Array.isArray(queue.requests) ||
+    queue.totalRequests !== queue.requests.length ||
+    queue.handledRequests !== queue.requests.filter(item => item.state === 'handled').length ||
+    queue.pendingRequests !== queue.requests.filter(item => item.state === 'pending').length ||
+    queue.totalRequests !== queue.handledRequests + queue.pendingRequests
+  ) {
+    throw new Error('Invalid discovery queue snapshot.');
+  }
+
+  const keys = new Set<string>();
+  for (const item of queue.requests) {
+    if (
+      !item.request ||
+      !['http:', 'https:'].includes(new URL(item.request.url).protocol) ||
+      typeof item.request.uniqueKey !== 'string' ||
+      keys.has(item.request.uniqueKey)
+    ) {
+      throw new Error('Invalid or duplicate discovery request.');
+    }
+    keys.add(item.request.uniqueKey);
+  }
+
+  const database = new DatabaseSync(
+    path.join(directory, 'progress.sqlite'),
+    { readOnly: true }
+  );
+  let pages: PageProgress[];
+
+  try {
+    if (
+      database.prepare('PRAGMA user_version').get()?.user_version !== 1 ||
+      database.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok' ||
+      database.prepare('SELECT scan_id FROM scan_metadata').get()?.scan_id !== scanId
+    ) {
+      throw new Error('Invalid progress database schema, integrity or scan ID.');
+    }
+    pages = database.prepare('SELECT * FROM pages ORDER BY url').all() as unknown as PageProgress[];
+  } finally {
+    database.close();
+  }
+
+  const counts = {
+    pending: 0,
+    in_progress: 0,
+    scanned: 0,
+    failed: 0,
+    excluded: 0,
+  };
+  const findings = new Set<string>();
+
+  for (const page of pages) {
+    counts[page.status]++;
+    if (page.status !== 'scanned') {
+      continue;
+    }
+
+    if (!page.findings_file || !/^findings\/[a-f0-9]{64}\.json$/.test(page.findings_file)) {
+      throw new Error(`Invalid saved findings reference for ${page.url}`);
+    }
+
+    const payload = await readFile(path.join(directory, page.findings_file));
+    const digest = createHash('sha256').update(payload).digest('hex');
+    const saved = JSON.parse(payload.toString('utf8'));
+
+    if (
+      page.findings_file !== `findings/${digest}.json` ||
+      saved.schemaVersion !== 1 ||
+      saved.scanId !== scanId ||
+      saved.url !== page.url ||
+      !saved.findings
+    ) {
+      throw new Error(`Invalid saved findings for ${page.url}`);
+    }
+    findings.add(page.findings_file);
+  }
+
+  if (
+    manifest.findingsCount !== findings.size ||
+    (Object.keys(counts) as (keyof typeof counts)[]).some(
+      status => manifest.pages?.[status] !== counts[status],
+    )
+  ) {
+    throw new Error('Checkpoint counts do not match retained progress and findings.');
+  }
+
+  return {
+    configuration,
+    manifest,
+    discovery,
+    pages,
+    directory,
+    workingDirectory: path.join(scanDirectory, 'working'),
+  };
+}
+
+/** Prepare all stores before replacing working/. Published snapshots remain untouched. */
+export async function restoreLocalCheckpoint(checkpoint: LocalCheckpoint): Promise<void> {
+  const {
+    configuration,
+    directory,
+    workingDirectory,
+    pages,
+    discovery,
+  } = checkpoint;
+  const staging = path.join(configuration.checkpoint.directory, `.restore-${randomUUID()}.tmp`);
+  const previous = `${workingDirectory}.${randomUUID()}.previous`;
+  let previousMoved = false;
+  let queue: ScanDiscoveryQueue | undefined;
+
+  try {
+    await mkdir(path.join(staging, 'findings'), { recursive: true, mode: 0o700 });
+    await copyFile(path.join(directory, 'progress.sqlite'), path.join(staging, 'progress.sqlite'));
+
+    for (const page of pages.filter(page => page.status === 'scanned')) {
+      const findingsFile = page.findings_file;
+      if (!findingsFile) throw new Error(`Missing saved findings reference for ${page.url}`);
+      await copyFile(
+        path.join(directory, findingsFile),
+        path.join(staging, findingsFile),
+      );
+    }
+
+    queue = await ScanDiscoveryQueue.open(
+      configuration.scanId,
+      staging,
+      discovery.queues[0].name,
+    );
+
+    await queue.restore(discovery, pages);
+    await queue.close();
+    queue = undefined;
+
+    try {
+      await rename(workingDirectory, previous);
+      previousMoved = true;
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+    }
+
+    try {
+      await rename(staging, workingDirectory);
+    } catch (error) {
+      if (previousMoved) await rename(previous, workingDirectory);
+      throw error;
+    }
+
+    await rm(previous, { recursive: true, force: true });
+  } finally {
+    await queue?.close();
+    await rm(staging, { recursive: true, force: true });
+  }
+}

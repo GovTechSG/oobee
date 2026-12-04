@@ -145,6 +145,25 @@ const crawlDomain = async ({
     urlsCrawled = { ...constants.urlsCrawledObj };
   }
 
+  const retainedSuccessfulUrls = new Set<string>();
+  if (scanProgress) {
+    for (const saved of scanProgress.getPages().filter(page => page.status === 'scanned')) {
+      const findings = await scanProgress.readFindings(saved);
+      await dataset.pushData({
+        ...findings,
+        url: saved.url,
+        actualUrl: saved.actual_url || saved.url,
+      });
+      urlsCrawled.scanned.push({
+        url: saved.url,
+        actualUrl: saved.actual_url || saved.url,
+        pageTitle: findings.pageTitle,
+      });
+      retainedSuccessfulUrls.add(saved.url);
+      console.log(`[resume-poc] Retained findings; skip axe: ${saved.url}`);
+    }
+  }
+
   const pdfDownloads: Promise<void>[] = [];
   const uuidToPdfMapping: Record<string, string> = {};
   const queuedUrlSet = new Set<string>();
@@ -484,7 +503,7 @@ const crawlDomain = async ({
   let isAbortingScanNow = false;
   const checkpointedAttempts = new WeakMap<crawlee.Request, number>();
   const recordCheckpointOutcome = (request: crawlee.Request) => {
-    if (!scanCheckpoint || request.label?.startsWith(CLICK_PASS_LABEL_PREFIX) || checkpointedAttempts.get(request) === request.retryCount) {
+    if (!scanCheckpoint || retainedSuccessfulUrls.has(request.url) || request.label?.startsWith(CLICK_PASS_LABEL_PREFIX) || checkpointedAttempts.get(request) === request.retryCount) {
       return;
     }
     const progress = scanProgress?.getPage(request.url);
@@ -504,7 +523,7 @@ const crawlDomain = async ({
   const maxIdleMs = maxIdleMinutes > 0 ? maxIdleMinutes * 60 * 1000 : 0;
   const remainingBudget = fromCrawlIntelligentSitemap
     ? Math.max(0, maxRequestsPerCrawl - urlsCrawledFromIntelligent.scanned.length)
-    : maxRequestsPerCrawl;
+    : Math.max(0, maxRequestsPerCrawl - retainedSuccessfulUrls.size);
   const rateController = new CrawlRateController(
     remainingBudget,
     specifiedMaxConcurrency || constants.maxConcurrency,
@@ -1489,7 +1508,9 @@ const crawlDomain = async ({
   registerCrawler(crawler);
   const stopEnforcer = startConcurrencyEnforcer('domain', () => crawler.autoscaledPool, rateController);
   try {
-    await crawler.run();
+    if (remainingBudget > 0) {
+      await crawler.run();
+    }
   } finally {
     stopEnforcer();
     // Always unregister and clear the idle watchdog, even if crawler.run()

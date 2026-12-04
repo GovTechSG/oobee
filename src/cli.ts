@@ -33,6 +33,7 @@ import { Answers } from './index.js';
 import { consoleLogger } from './logs.js';
 import { buildResumeRequest, type ResumeCliArgs, type ResumeRequest } from './resume/request.js';
 import { initializeScanState } from './resume/scanState.js';
+import type { LocalCheckpoint } from './resume/restore.js';
 
 type ParsedCliOptions = Answers & Pick<ResumeCliArgs, 'resume-preview'>;
 import { getLanguage, setLanguage } from './i18n/index.js';
@@ -237,7 +238,7 @@ if (options.websiteTag) {
   process.env.OOBEE_TAGGED_WEBSITE = options.websiteTag;
 }
 
-const scanInit = async (argvs: Answers): Promise<string | undefined> => {
+const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): Promise<string | undefined> => {
   const updatedArgvs = { ...argvs };
 
   // Cannot use data.browser and data.isHeadless as the connectivity check comes first before prepareData
@@ -311,19 +312,40 @@ const scanInit = async (argvs: Answers): Promise<string | undefined> => {
 
   const screenToScan = getScreenToScan(data.deviceChosen, data.customDevice, data.viewportWidth);
 
-  if (resumeRequest?.mode === 'start') {
+  if (resumeRequest) {
     try {
-      const { configuration, configurationPath, workingDirectory } = await initializeScanState(
-        resumeRequest, argvs, data, appVersion,
-      );
+      let state: Awaited<ReturnType<typeof initializeScanState>>;
+
+      if (restoredCheckpoint) {
+        const { restoreLocalCheckpoint } = await import('./resume/restore.js');
+        await restoreLocalCheckpoint(restoredCheckpoint);
+        state = {
+          configuration: restoredCheckpoint.configuration,
+          configurationPath: path.join(restoredCheckpoint.directory, 'scan-config.json'),
+          workingDirectory: restoredCheckpoint.workingDirectory,
+        };
+      } else if (resumeRequest.mode === 'start') {
+        state = await initializeScanState(resumeRequest, argvs, data, appVersion);
+      } else {
+        throw new Error('No local checkpoint loaded for resume.');
+      }
+
+      const {
+        configuration,
+        configurationPath,
+        workingDirectory,
+      } = state;
       const { ScanProgressTracker } = await import('./resume/progress.js');
       data.scanProgress = await ScanProgressTracker.open(configuration.scanId, workingDirectory);
       const { ScanDiscoveryQueue } = await import('./resume/discovery.js');
-      data.scanDiscovery = await ScanDiscoveryQueue.open(configuration.scanId, workingDirectory, 'crawlDomain');
+      data.scanDiscovery = await ScanDiscoveryQueue.open(configuration.scanId, workingDirectory,
+        restoredCheckpoint?.discovery.queues[0].name ?? 'crawlDomain');
       const { ScanCheckpointCoordinator } = await import('./resume/checkpoint.js');
-      data.scanCheckpoint = new ScanCheckpointCoordinator(configuration, data.scanProgress, data.scanDiscovery);
+      data.scanCheckpoint = new ScanCheckpointCoordinator(configuration, data.scanProgress, data.scanDiscovery,
+        restoredCheckpoint?.manifest.outcomeCount);
       console.log(JSON.stringify({
-        event: 'resume.scan.initialized',
+        event: restoredCheckpoint ? 'resume.scan.restored' : 'resume.scan.initialized',
+        restoredCheckpointId: restoredCheckpoint?.manifest.checkpointId,
         scanId: configuration.scanId,
         scanner: configuration.scanOptions.scanner,
         maxPages: configuration.scanOptions.maxpages,
@@ -334,10 +356,12 @@ const scanInit = async (argvs: Answers): Promise<string | undefined> => {
         discoveryStorageDirectory: data.scanDiscovery.storageDirectory,
         discoveryStatePath: data.scanDiscovery.statePath,
       }, null, 2));
-      console.log('[resume-poc] Local tracking and checkpoint publication enabled. Resume execution is not implemented yet.');
+      console.log('[resume-poc] Local tracking and checkpoint publication enabled.');
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       consoleLogger.error(`Error initializing scan state: ${errorMessage}`);
+      await data.scanDiscovery?.close();
+      data.scanProgress?.close();
       await cleanUpAndExit(1, data.randomToken);
       return;
     }
@@ -398,8 +422,33 @@ const optionsAnswer: Answers = {
 
 if (options['resume-preview']) {
   console.log('[resume-poc] Hello world — CLI preview only.');
-  console.log('[resume-poc] Checkpoint reads/writes and resume execution are not implemented in this milestone.');
+  console.log('[resume-poc] Preview only; no checkpoint is read or changed.');
   console.log(JSON.stringify({ event: 'resume.preview', milestone: 1, request: resumeRequest }, null, 2));
+} else if (resumeRequest?.mode === 'resume') {
+  try {
+    if (resumeRequest.checkpoint.kind !== 'local') {
+      throw new Error('S3 restore is not implemented yet.');
+    }
+
+    const { loadLocalCheckpoint } = await import('./resume/restore.js');
+    const restoredCheckpoint = await loadLocalCheckpoint(resumeRequest.scanId, resumeRequest.checkpoint.directory);
+    const scanAnswers = {
+      ...restoredCheckpoint.configuration.scanOptions,
+      url: restoredCheckpoint.configuration.entryUrl,
+      nameEmail: options.nameEmail,
+      exportDirectory: options.exportDirectory ?? restoredCheckpoint.configuration.scanOptions.exportDirectory,
+    } as Answers;
+
+    if (scanAnswers.websiteTag) {
+      process.env.OOBEE_TAGGED_WEBSITE = scanAnswers.websiteTag;
+    }
+
+    await scanInit(scanAnswers, restoredCheckpoint);
+    cleanUpAndExit(0);
+  } catch (error) {
+    consoleLogger.error(error instanceof Error ? error.message : String(error));
+    await cleanUpAndExit(1);
+  }
 } else {
   await scanInit(optionsAnswer);
   cleanUpAndExit(0);

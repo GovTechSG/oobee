@@ -85,9 +85,9 @@ export function buildResumeRequest(
   }
 
   if (args.scanner === 'resume') {
-    if (!args['resume-preview']) {
+    if (!args['resume-preview'] && checkpoint.kind === 's3') {
       throw new Error(
-        'Resume execution is not implemented yet. Add --resume-preview to inspect the request.',
+        'S3 checkpoints are not implemented yet. Add --resume-preview to inspect the request.',
       );
     }
     if (
