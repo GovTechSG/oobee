@@ -1,9 +1,9 @@
 const ALLOWED_PROTOCOLS = new Set(['http:', 'https:']);
 
 export function addUrlGuardScript(context, opts = {}) {
-  // refuseNavigation: egress policy for http(s) navigations in any frame, so
-  // page-initiated ones (location =, forms, iframes) are checked as well as
-  // the crawler's own.
+  // refuseNavigation(url, { subresource }): egress policy for http(s)
+  // navigations in any frame (location =, forms, iframes, the crawler's own)
+  // and for sub-resource requests, which pass { subresource: true }.
   const { fallbackUrl, allowChromeErrors, refuseNavigation }: any = opts;
 
   const allowedProtocols = allowChromeErrors
@@ -30,6 +30,32 @@ export function addUrlGuardScript(context, opts = {}) {
     // fallbackUrl not parseable; entryFileUrl stays undefined
   }
 
+  // Sub-resource checks share one lookup per origin for a short window, so a
+  // page with hundreds of assets does not issue hundreds of DNS lookups. Keep
+  // it short: a longer memo would let a host rebind inward unnoticed.
+  const SUBRESOURCE_MEMO_MS = 1000;
+  const subresourceVerdicts = new Map<string, { at: number; refused: Promise<boolean> }>();
+  const isRefusedSubresource = (target: URL): Promise<boolean> => {
+    const key = `${target.protocol}//${target.host}`;
+    const now = Date.now();
+    const hit = subresourceVerdicts.get(key);
+    if (hit && now - hit.at < SUBRESOURCE_MEMO_MS) return hit.refused;
+    const entry = { at: Infinity, refused: null as Promise<boolean> };
+    entry.refused = Promise.resolve(refuseNavigation(target.href, { subresource: true })).finally(
+      () => {
+        entry.at = Date.now();
+      },
+    );
+    subresourceVerdicts.set(key, entry);
+    const { refused } = entry;
+    if (subresourceVerdicts.size > 512) {
+      subresourceVerdicts.forEach((v, k) => {
+        if (now - v.at >= SUBRESOURCE_MEMO_MS) subresourceVerdicts.delete(k);
+      });
+    }
+    return refused;
+  };
+
   // Block navigation requests to non-http(s) schemes BEFORE they are dispatched.
   // The framenavigated listener below is a fallback for in-page navigations
   // that don't hit the network (e.g. history.pushState), but route interception
@@ -43,6 +69,18 @@ export function addUrlGuardScript(context, opts = {}) {
     .route('**/*', async (route, request) => {
       try {
         if (!request.isNavigationRequest()) {
+          // fetch/XHR/img/script requests get the same egress policy; without
+          // this a page could reach internal or metadata hosts directly.
+          if (refuseNavigation) {
+            const sub = new URL(request.url());
+            if (
+              (sub.protocol === 'http:' || sub.protocol === 'https:') &&
+              (await isRefusedSubresource(sub))
+            ) {
+              await route.abort('blockedbyclient');
+              return;
+            }
+          }
           await route.fallback();
           return;
         }
