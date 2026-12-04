@@ -9,6 +9,7 @@ import {
   runAxeScript,
   isUrlPdf,
   splitAuthHeaders,
+  addAuthRouteHandler,
   hasCredentialHeaders,
   recordUserExcluded,
   getOperatorHeaderScope,
@@ -166,7 +167,7 @@ const crawlSitemap = async ({
   const { maxConcurrency } = constants;
   // Bind Basic-auth credentials to the entry URL's origin so Playwright
   // won't auto-attach them after a cross-origin redirect (credential leak).
-  const { nonAuthHeaders, httpCredentials } = splitAuthHeaders(
+  const { authHeader, nonAuthHeaders, httpCredentials } = splitAuthHeaders(
     extraHTTPHeaders,
     userUrl || sitemapUrl,
   );
@@ -184,16 +185,10 @@ const crawlSitemap = async ({
   const scopeHeaders = headerScope !== 'all';
   const headerScopedContexts = new WeakSet<object>();
   const isInHeaderScope = makeHeaderScopeMatcher(userUrl || sitemapUrl, headerScope);
-  // preNavigationHooks copies whatever it is given onto request.headers,
-  // which Crawlee applies page-wide via setExtraHTTPHeaders — that would
-  // re-leak the non-auth headers to every subresource. When scoping, hand it
-  // only Authorization (which it already origin-gates) and let the route
-  // handler below attach the rest per request.
-  const navHeaders = scopeHeaders
-    ? Object.fromEntries(
-        Object.entries(extraHTTPHeaders || {}).filter(([k]) => k.toLowerCase() === 'authorization'),
-      )
-    : extraHTTPHeaders;
+  // preNavigationHooks applies its headers page-wide via setExtraHTTPHeaders,
+  // which would re-leak them to every subresource, so when scoping it gets
+  // none and the route handlers below attach them per request.
+  const navHeaders = scopeHeaders ? {} : extraHTTPHeaders;
 
   // Never send caller-supplied credentials to a server whose certificate
   // couldn't be validated (asgard-0006). Matches the runCustom /
@@ -389,7 +384,7 @@ const crawlSitemap = async ({
         },
       ],
       preNavigationHooks: [
-        ...preNavigationHooks(navHeaders, userUrl || sitemapUrl),
+        ...preNavigationHooks(navHeaders),
         // Renderer crashes are almost always OOM; let the controller shed load.
         async ({ page, request }) => {
           page.once('crash', () => rateController.onRendererCrash(crawler.autoscaledPool, request.url));
@@ -397,11 +392,14 @@ const crawlSitemap = async ({
         // asgard-0004: attach non-Authorization operator headers per request,
         // only when the request is within headerScope. fallback() (not
         // continue()) so any later-registered route handler still runs.
+        // Authorization: exact entry origin only (01a23ead-asgard-0001).
         async ({ page }) => {
-          if (!scopeHeaders || !nonAuthHeaders) return;
+          if (!authHeader && !(scopeHeaders && nonAuthHeaders)) return;
           const ctx = page.context();
           if (headerScopedContexts.has(ctx)) return;
           headerScopedContexts.add(ctx);
+          await addAuthRouteHandler(ctx, userUrl || sitemapUrl, authHeader);
+          if (!scopeHeaders || !nonAuthHeaders) return;
           await ctx.route('**/*', async (route, req) => {
             try {
               if (isInHeaderScope(req.url())) {

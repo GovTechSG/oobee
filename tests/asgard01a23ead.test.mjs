@@ -1,0 +1,152 @@
+// Tests for the asgard 01a23ead scan fixes. Runs against dist/:
+// `npm run build && npm test`. Skipped when no Playwright Chromium is installed.
+import { test, describe, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+process.env.OOBEE_DISABLE_TELEMETRY = '1';
+process.env.CRAWLEE_STORAGE_DIR ??= fs.mkdtempSync(path.join(os.tmpdir(), 'ead-storage-'));
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const load = p => import(pathToFileURL(path.join(root, 'dist', ...p.split('/'))).href);
+const require = createRequire(path.join(root, 'package.json'));
+const { chromium } = require('playwright');
+
+const hasChromium = async () => {
+  try {
+    await (await chromium.launch()).close();
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const listen = async handler => {
+  const server = http.createServer(handler);
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  return server;
+};
+
+// Each crawl gets a fresh process: Crawlee caches its dataset and queue globally.
+const crawlWorker = `
+  import path from 'node:path';
+  import { pathToFileURL } from 'node:url';
+  const config = JSON.parse(process.env.OOBEE_EAD_CASE);
+  const load = p => import(pathToFileURL(path.resolve('dist', p)).href);
+  const { default: constants, FileTypes } = await load('constants/constants.js');
+  const { default: crawlSitemap } = await load('crawlers/crawlSitemap.js');
+  const { default: crawlDomain } = await load('crawlers/crawlDomain.js');
+  constants.exportDirectory = path.join(config.dir, 'results');
+  process.env.CRAWLEE_STORAGE_DIR = constants.exportDirectory;
+  const common = {
+    randomToken: 'ead-test', host: '',
+    viewportSettings: { playwrightDeviceDetailsObject: { viewport: { width: 1280, height: 720 } } },
+    maxRequestsPerCrawl: 5, browser: 'chromium',
+    userDataDirectory: path.join(config.dir, 'profile'), specifiedMaxConcurrency: 1,
+    fileTypes: FileTypes.HtmlOnly, blacklistedPatterns: [],
+    includeScreenshots: false, extraHTTPHeaders: config.headers,
+  };
+  if (config.sitemapBody) {
+    // Remote sitemaps on loopback are refused, so list the pages from a file.
+    const sitemap = path.join(config.dir, 'sitemap.xml');
+    (await import('node:fs')).writeFileSync(sitemap, config.sitemapBody);
+    await crawlSitemap({ ...common, sitemapUrl: sitemap, userUrl: config.url, crawledFromLocalFile: true });
+  }
+  else await crawlDomain({ ...common, url: config.url, safeMode: true });
+  process.exit(0);
+`;
+
+const runCrawl = async config => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oobee-ead-'));
+  try {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', crawlWorker], {
+      cwd: root,
+      env: {
+        ...process.env,
+        CRAWLEE_HEADLESS: '1',
+        ...config.env,
+        OOBEE_EAD_CASE: JSON.stringify({ ...config, dir }),
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    child.stdout.on('data', d => { output += d; });
+    child.stderr.on('data', d => { output += d; });
+    const code = await new Promise(r => child.on('exit', r));
+    assert.equal(code, 0, output.slice(-2000));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+describe('01a23ead-asgard-0001/0002 Authorization stays on the entry origin', () => {
+  let skip = false;
+  let entry;
+  let third;
+  let entryBase;
+  let thirdBase;
+  const seen = [];
+  before(async () => {
+    if (!(await hasChromium())) {
+      skip = 'no Playwright Chromium available';
+      return;
+    }
+    third = await listen((req, res) => {
+      seen.push(['third', req.url, req.headers.authorization || null, req.headers['x-team'] || null]);
+      res.end('x');
+    });
+    // Different origin (host differs), same machine.
+    thirdBase = `http://localhost:${third.address().port}`;
+    entry = await listen((req, res) => {
+      seen.push(['entry', req.url, req.headers.authorization || null, req.headers['x-team'] || null]);
+      if (req.url === '/' || req.url === '/two') {
+        res.setHeader('content-type', 'text/html');
+        return res.end(`<!doctype html><html lang="en"><title>t</title><main><h1>Page</h1>
+<img src="${thirdBase}/img${req.url}" alt="x"><img src="/same.png" alt="y">
+<a href="/two">two</a></main></html>`);
+      }
+      res.end('ok');
+    });
+    entryBase = `http://127.0.0.1:${entry.address().port}`;
+  });
+  after(() => {
+    entry?.close();
+    third?.close();
+  });
+
+  for (const [mode, legacy] of [['crawlDomain', false], ['crawlSitemap', false], ['crawlDomain', true]]) {
+    const label = legacy ? ' (OOBEE_UNSCOPED_OPERATOR_HEADERS=1)' : '';
+    test(`${mode}${label}: third-party sub-resources never receive Authorization`, async t => {
+      if (skip) return t.skip(skip);
+      seen.length = 0;
+      await runCrawl({
+        url: `${entryBase}/`,
+        env: legacy ? { OOBEE_UNSCOPED_OPERATOR_HEADERS: '1' } : {},
+        ...(mode === 'crawlSitemap' && {
+          sitemapBody: `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${entryBase}/</loc></url><url><loc>${entryBase}/two</loc></url></urlset>`,
+        }),
+        headers: { Authorization: 'Bearer T', 'X-Team': 'a11y' },
+      });
+      const entryPages = seen.filter(([who, u]) => who === 'entry' && (u === '/' || u === '/two'));
+      assert.ok(entryPages.length > 0, JSON.stringify(seen));
+      assert.ok(entryPages.every(([, , auth]) => auth === 'Bearer T'), JSON.stringify(seen));
+      assert.ok(
+        seen.some(([who, u, auth]) => who === 'entry' && u === '/same.png' && auth === 'Bearer T'),
+        JSON.stringify(seen),
+      );
+      const thirdHits = seen.filter(([who]) => who === 'third');
+      assert.ok(thirdHits.length > 0, JSON.stringify(seen));
+      assert.deepEqual(thirdHits.filter(([, , auth]) => auth), [], JSON.stringify(seen));
+      // Other operator headers keep their scope rules: site-scoped by default,
+      // everywhere in legacy mode.
+      assert.ok(entryPages.every(([, , , team]) => team === 'a11y'), JSON.stringify(seen));
+      assert.equal(thirdHits.every(([, , , team]) => team === 'a11y'), legacy, JSON.stringify(seen));
+    });
+  }
+});

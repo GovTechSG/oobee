@@ -12,6 +12,7 @@ import {
   shouldSkipClickDueToDisallowedHref,
   shouldSkipDueToUnsupportedContent,
   splitAuthHeaders,
+  addAuthRouteHandler,
   addScopedHeaderRoute,
   getOperatorHeaderScope,
   hasCredentialHeaders,
@@ -472,7 +473,7 @@ const crawlDomain = async ({
 
   // Bind Basic-auth credentials to the entry URL's origin so Playwright
   // won't auto-attach them after a cross-origin redirect (credential leak).
-  const { nonAuthHeaders, httpCredentials } = splitAuthHeaders(extraHTTPHeaders, url);
+  const { authHeader, nonAuthHeaders, httpCredentials } = splitAuthHeaders(extraHTTPHeaders, url);
 
   // Never send caller-supplied credentials to a server whose certificate
   // couldn't be validated (asgard-0004). Matches the crawlSitemap /
@@ -576,24 +577,18 @@ const crawlDomain = async ({
       requestQueue,
       maxRequestRetries: 3,
       preNavigationHooks: [
-        // asgard-0008: preNavigationHooks copies its headers onto
-        // request.headers, which Crawlee applies page-wide. When scoping, give
-        // it only Authorization (already origin-gated) and attach the rest
-        // per request within the entry site.
-        ...preNavigationHooks(
-          scopeOperatorHeaders
-            ? Object.fromEntries(
-                Object.entries(extraHTTPHeaders || {}).filter(([k]) => k.toLowerCase() === 'authorization'),
-              )
-            : extraHTTPHeaders,
-          url,
-        ),
+        // asgard-0008: preNavigationHooks applies its headers page-wide, so
+        // when scoping it gets none. Authorization is attached per request for
+        // the exact entry origin only (01a23ead-asgard-0001), the other
+        // operator headers per request within the entry site.
+        ...preNavigationHooks(scopeOperatorHeaders ? {} : extraHTTPHeaders),
         async ({ page }) => {
-          if (!scopeOperatorHeaders || !nonAuthHeaders) return;
+          if (!authHeader && !(scopeOperatorHeaders && nonAuthHeaders)) return;
           const ctx = page.context();
           if (scopedHeaderContexts.has(ctx)) return;
           scopedHeaderContexts.add(ctx);
-          await addScopedHeaderRoute(ctx, url, nonAuthHeaders);
+          await addAuthRouteHandler(ctx, url, authHeader);
+          if (scopeOperatorHeaders) await addScopedHeaderRoute(ctx, url, nonAuthHeaders);
         },
         // Renderer crashes are almost always OOM; let the controller shed load.
         async ({ page, request }) => {
