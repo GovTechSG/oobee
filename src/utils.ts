@@ -300,13 +300,17 @@ export async function softCloseBrowserAndContext() {
  */
 export function register(resource: any) {
   const name = resource?.constructor?.name;
+  const has = (...fns: string[]) => fns.every(f => typeof resource?.[f] === 'function');
 
+  // Playwright's class names are mangled (`_BrowserContext`, `Browser2`), so match by shape.
   if (name?.endsWith('Crawler')) {
     constants.resources.crawlers.add(resource);
-  } else if (name === 'BrowserContext') {
+  } else if (has('newPage', 'pages', 'browser', 'close')) {
     constants.resources.browserContexts.add(resource);
-  } else if (name === 'Browser') {
+    resource.once?.('close', () => constants.resources.browserContexts.delete(resource));
+  } else if (has('newContext', 'contexts', 'isConnected', 'close')) {
     constants.resources.browsers.add(resource);
+    resource.once?.('disconnected', () => constants.resources.browsers.delete(resource));
   }
 
   return resource;
@@ -360,7 +364,7 @@ export async function stopAll({ mode = 'graceful', timeoutMs = 10_000 } = {}) {
 
       try {
         const browser = typeof ctx.browser === 'function' ? ctx.browser() : null;
-        if (browser && (browser as any).isClosed?.()) {
+        if (browser && browser.isConnected?.() === false) {
           consoleLogger.info('Skipping BrowserContext (browser already closed)');
           continue;
         }
@@ -387,7 +391,7 @@ export async function stopAll({ mode = 'graceful', timeoutMs = 10_000 } = {}) {
 
         // also close its browser (persistent contexts)
         const b = browser;
-        if (b && !(b as any).isClosed?.()) {
+        if (b && b.isConnected?.() !== false) {
           consoleLogger.info('Closing Browser (from context.browser())...');
           if (typeof b.close === 'function') {
             await Promise.race([b.close(), timeout(timeoutMs)]);
@@ -407,7 +411,7 @@ export async function stopAll({ mode = 'graceful', timeoutMs = 10_000 } = {}) {
     // --- Browsers ---
     for (const b of [...constants.resources.browsers]) {
       try {
-        if ((b as any).isClosed?.()) {
+        if (b.isConnected?.() === false) {
           consoleLogger.info('Skipping Browser (already closed)');
           continue;
         }
