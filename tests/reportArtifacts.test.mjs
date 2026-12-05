@@ -18,6 +18,7 @@ after(() => fs.rm(root, { recursive: true, force: true }));
 const { default: generateArtifacts } = await import('../dist/mergeAxeResults.js');
 const { default: constants, ScannerTypes } = await import('../dist/constants/constants.js');
 const { filterAxeResults } = await import('../dist/crawlers/commonCrawlerFunc.js');
+const { mergeScanResults } = await import('../dist/mergeAxeResults/mergeScanResults.js');
 
 function decodePayload(html, id) {
   const match = html.match(new RegExp(`<script type="text/plain" id="${id}">([^<]*)</script>`));
@@ -185,6 +186,16 @@ for (const [scanType, generateJsonFiles] of [
       assert.equal(items.mustFix.rules[0].pagesAffected.length, 2);
       assert.ok(items.mustFix.rules[0].pagesAffected.every(page => page.items.length === 1));
       assert.equal(items.passed, undefined, 'Keep the existing omission of passed item details');
+      if (!isCustom) {
+        const scanData = JSON.parse(
+          await fs.readFile(path.join(directory, 'scanData.json'), 'utf8'),
+        );
+        const merged = await mergeScanResults([{ scanData, scanItems: items }]);
+        assert.equal(merged.scanData.totalItems, 4);
+        assert.equal(merged.scanItems.passed.totalItems, 2);
+        assert.equal(merged.scanData.mergeMetadata.passedCountsComplete, true);
+        assert.equal(merged.scanData.mergeMetadata.passedDetailsComplete, false);
+      }
       if (isCustom)
         assert.deepEqual(
           items.mustFix.rules[0].pagesAffected.map(page => page.pageIndex),

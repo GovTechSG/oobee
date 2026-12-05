@@ -595,7 +595,7 @@ Each checkpoint contains all three stores together: a SQLite backup, exported Cr
 
 Publication writes into a temporary directory, flushes its files and renames it to its final snapshot name. Only then is a temporary latest pointer written and renamed to `latest.json`. A failed publication leaves the previous complete pointer available and stops the tracked scan. A complete snapshot whose pointer update failed may remain unreferenced; it does not replace the previous checkpoint. Earlier snapshots remain available. Working files and checkpoints require retained disk storage; S3 publication comes later.
 
-The POC supports HTML-only website scans with local checkpoint restore. Reusing an existing checkpoint directory for a new scan is refused. `--resume-preview` remains read-only; S3 and other scanner types currently support previews only when opting into this POC. Retained findings are loaded into the existing report dataset alongside new results. A shared report generation module and independent report-pair merger remain later milestones.
+The POC supports HTML-only website scans with local checkpoint restore. Reusing an existing checkpoint directory for a new scan is refused. `--resume-preview` remains read-only; S3 and other scanner types currently support previews only when opting into this POC. Retained findings are loaded into the existing report dataset alongside new results. A shared report writer and independent result-pair merger are available as development modules (see Development and Testing Helpers). Connecting independent merged results to report generation remains a later milestone.
 
 ### Resume POC: interruption demonstration
 
@@ -680,7 +680,7 @@ The flow is:
 
 For the default interruption demo, expect `resume.scan.restored`, two `Retained findings; skip axe` messages for Pages 1 and 2, and new successful scans for Pages 3, 4 and 5. The final checkpoint contains five successful findings. Page 3's newer working result is deliberately discarded in favor of the published checkpoint, matching the planned cloud recovery flow.
 
-Use one active worker per scan ID. Restore always starts from the published checkpoint; newer local working files are not reused. Local interruption recovery and repeated-resume/failure verification are described here and below. Other scanner types, the common report merger and S3 recovery follow separately. Checkpoints currently retain findings JSON; screenshot and DOM capture assets are not included yet.
+Use one active worker per scan ID. Restore always starts from the published checkpoint; newer local working files are not reused. Local interruption recovery and repeated-resume/failure verification are described here and below. Other scanner types, standalone merged-report generation and S3 recovery follow separately. Checkpoints currently retain findings JSON; screenshot and DOM capture assets are not included yet.
 
 Later milestone note: benchmark restore time and total findings size with 1,000+ pages. Consider validating and copying each findings JSON into staging in a single source-file read to reduce disk I/O. Retain the current POC checks and ensure every referenced findings file is validated before replacing `working/`.
 
@@ -1010,7 +1010,8 @@ Useful helpers for Oobee developers
 summaries and the disk-backed `ItemsStore` to write HTML, PDF, CSV, JSON and the
 sitemap. JSON retention, streamed output and the existing report formats are
 preserved. Scan cleanup, telemetry and ZIP packaging remain in `generateArtifacts()`.
-Combining independently supplied results will be added in the following milestones.
+The result merger below prepares independent results; connecting it to this writer
+will follow in milestone 11.
 
 Verify the extraction with:
 
@@ -1020,6 +1021,59 @@ npm run build && node --use-system-ca --test tests/reportArtifacts.test.mjs
 
 These tests render real reports and mock only the PDF browser calls. The existing
 `tests/resumeRetries.browser.test.mjs` suite verifies the real CLI, axe and PDF output.
+
+### Merge existing result pairs (resume milestone 10)
+
+`mergeScanResults()` accepts an array of parsed `scanData.json` / `scanItems.json`
+pairs and returns one JSON-serializable `{ scanData, scanItems }` pair. It does not
+change source files, scan pages or generate report files in this milestone.
+
+```js
+import { readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { mergeScanResults } from './dist/mergeAxeResults/mergeScanResults.js';
+
+const reportDirectories = ['./reports/first-report', './reports/second-report'];
+const pairs = await Promise.all(reportDirectories.map(async directory => ({
+  scanData: JSON.parse(await readFile(path.join(directory, 'scanData.json'), 'utf8')),
+  scanItems: JSON.parse(await readFile(path.join(directory, 'scanItems.json'), 'utf8')),
+})));
+const merged = await mergeScanResults(pairs);
+await writeFile('./merged-results.json', JSON.stringify(merged, null, 2));
+console.log(merged.scanData.mergeMetadata);
+```
+
+- Each pair requires valid `startTime` and `endTime`. For the same exact requested
+  URL, the outcome from the latest scan `endTime` wins, regardless of array order.
+  Equal timestamps use the later array entry. Within a single pair, a successful
+  result takes precedence over failed attempts for that URL.
+- A newer success replaces that page's older findings completely, including issues
+  that have been resolved. A newer failure removes the older successful findings
+  from the combined report data. URLs absent from newer results retain their
+  earlier outcomes. This independent-merger policy does not change resume's
+  retention of saved successes.
+- Counts, affected-page lists, top issues, HTML groups, page breakdowns and scores
+  are rebuilt from the selected results using the installed Oobee scoring code.
+  Report-level display metadata comes from the latest input; the time range spans
+  all inputs. `storagePath` is cleared for a future report caller to supply.
+- Devices, viewport labels/dimensions and enabled-check settings must match. This
+  POC uses URL identity and rejects Custom-flow reports, whose separate steps can
+  share a URL. Query strings and redirect aliases retain their distinct identities.
+- Use full `scanItems.json` files, rather than summaries or the HTML's light payload.
+  Current exports omit passed items. The merger recovers per-page/per-rule passed
+  counts from `scanData.scanPagesDetail` when available; it cannot recreate omitted
+  item details. `scanData.mergeMetadata` records source dates, missing-count/detail
+  URLs and warnings. If passed counts are unavailable, `totalItems` contains only
+  known occurrences and `passedCountsComplete` is false. These limitations survive
+  merging an already-merged pair again.
+- Input JSON is parsed in memory. Screenshot/DOM assets are not copied. The existing
+  HTML-only runner remains available until its planned replacement in milestone 12.
+
+Verify the merger and its compatibility with real exported report data:
+
+```sh
+npm run build && node --use-system-ca --test tests/mergeScanResults.test.mjs tests/reportArtifacts.test.mjs
+```
 
 ### Generate new HTML
 When working on EJS (HTML, CSS, JS), use the following helper script to test your changes so that you do not need to run a full scan to get the new report in results directory.
