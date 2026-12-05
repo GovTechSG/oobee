@@ -1002,6 +1002,25 @@ Oobee may send information to the website or URL where the user chooses to initi
 ## Development and Testing Helpers
 
 Useful helpers for Oobee developers
+
+### Shared report writer (resume milestone 9)
+
+`generateArtifacts()` still reads and aggregates the scan dataset. It now calls
+`writeReportArtifacts()` in `src/mergeAxeResults/reportArtifacts.ts` with prepared
+summaries and the disk-backed `ItemsStore` to write HTML, PDF, CSV, JSON and the
+sitemap. JSON retention, streamed output and the existing report formats are
+preserved. Scan cleanup, telemetry and ZIP packaging remain in `generateArtifacts()`.
+Combining independently supplied results will be added in the following milestones.
+
+Verify the extraction with:
+
+```sh
+npm run build && node --use-system-ca --test tests/reportArtifacts.test.mjs
+```
+
+These tests render real reports and mock only the PDF browser calls. The existing
+`tests/resumeRetries.browser.test.mjs` suite verifies the real CLI, axe and PDF output.
+
 ### Generate new HTML
 When working on EJS (HTML, CSS, JS), use the following helper script to test your changes so that you do not need to run a full scan to get the new report in results directory.
 
