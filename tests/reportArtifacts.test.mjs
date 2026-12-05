@@ -19,6 +19,7 @@ const { default: generateArtifacts } = await import('../dist/mergeAxeResults.js'
 const { default: constants, ScannerTypes } = await import('../dist/constants/constants.js');
 const { filterAxeResults } = await import('../dist/crawlers/commonCrawlerFunc.js');
 const { mergeScanResults } = await import('../dist/mergeAxeResults/mergeScanResults.js');
+const { generateReports } = await import('../dist/mergeAxeResults/generateReports.js');
 
 function decodePayload(html, id) {
   const match = html.match(new RegExp(`<script type="text/plain" id="${id}">([^<]*)</script>`));
@@ -195,6 +196,14 @@ for (const [scanType, generateJsonFiles] of [
         assert.equal(merged.scanItems.passed.totalItems, 2);
         assert.equal(merged.scanData.mergeMetadata.passedCountsComplete, true);
         assert.equal(merged.scanData.mergeMetadata.passedDetailsComplete, false);
+        const regenerated = await generateReports({
+          results: [{ scanData, scanItems: items }],
+          outputDirectory: path.join(directory, 'regenerated'),
+          preferredBrowser: 'chromium',
+        });
+        const regeneratedData = JSON.parse(await fs.readFile(regenerated.scanDataPath, 'utf8'));
+        assert.equal(regeneratedData.totalPagesScanned, scanData.totalPagesScanned);
+        assert.equal(regeneratedData.totalItems, scanData.totalItems);
       }
       if (isCustom)
         assert.deepEqual(
