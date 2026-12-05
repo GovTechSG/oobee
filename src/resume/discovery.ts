@@ -142,6 +142,7 @@ export class ScanDiscoveryQueue {
         options.noRetry = false;
         delete options.loadedUrl;
         delete options.userData.rateLimitRetried;
+        delete options.userData.serverErrorRetried;
         delete options.userData.__crawlee;
         options.userData.oobeeDiscoveryComplete = false;
       }

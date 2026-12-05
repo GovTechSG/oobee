@@ -680,9 +680,46 @@ The flow is:
 
 For the default interruption demo, expect `resume.scan.restored`, two `Retained findings; skip axe` messages for Pages 1 and 2, and new successful scans for Pages 3, 4 and 5. The final checkpoint contains five successful findings. Page 3's newer working result is deliberately discarded in favor of the published checkpoint, matching the planned cloud recovery flow.
 
-Use one active worker per scan ID. Restore always starts from the published checkpoint; newer local working files are not reused. This milestone verifies local interruption recovery. Broader failure/repeated-resume scenarios, other scanner types, the common report merger and S3 recovery follow separately. Checkpoints currently retain findings JSON; screenshot and DOM capture assets are not included yet.
+Use one active worker per scan ID. Restore always starts from the published checkpoint; newer local working files are not reused. Local interruption recovery and repeated-resume/failure verification are described here and below. Other scanner types, the common report merger and S3 recovery follow separately. Checkpoints currently retain findings JSON; screenshot and DOM capture assets are not included yet.
 
 Later milestone note: benchmark restore time and total findings size with 1,000+ pages. Consider validating and copying each findings JSON into staging in a single source-file read to reduce disk I/O. Retain the current POC checks and ensure every referenced findings file is validated before replacing `working/`.
+
+### Resume POC: verify failure retries and repeated resumes
+
+Run the real CLI and axe against a six-page loopback fixture, starting once and resuming four times:
+
+```shell
+npm run build && OOBEE_RESUME_TEST_BROWSER=chrome \
+  OOBEE_RESUME_TEST_DIR=./checkpoints/retry-demo-001 \
+  node --use-system-ca --test tests/resumeRetries.browser.test.mjs
+```
+
+Use a fresh directory. Omit `OOBEE_RESUME_TEST_DIR` to create a temporary artifact folder, whose path is printed and retained. Use `OOBEE_RESUME_TEST_BROWSER=chromium` when Playwright Chromium is installed. The test starts and stops its own fixture; the five-page interruption fixture does not need to be running. This browser suite is separate from `npm test`.
+
+Page 1 links to Pages 2–6. The fixture changes its responses between invocations:
+
+| Invocation | Page 2 | Page 3 | Page 4 | Page 5 | Page 6 | Expected successful pages |
+|---|---|---|---|---|---|---|
+| Initial scan | 403 | 429 | 410 | 500 | 529 | 1 |
+| First resume | 404 | 500 | 200 | 529 | 529 | 1 |
+| Second resume | 200 | 529 | 200 | 200 | 529 | 3 |
+| Third resume | 200 | 200 | 200 | 200 | 200 | 4 |
+| Fourth resume | 200 | 200 | 200 | 200 | 200 | 4 |
+
+Page 1 always returns 200. Page 4 remains excluded after its initial 410 and must not be requested again, even though the fixture would now return 200. Previously successful pages retain their findings and attempt counts. The entry URL still receives the existing CLI connectivity check on each invocation.
+
+A retained success may receive a discovery-only visit if its saved queue record is pending or discovery is unfinished; its axe findings and attempt count must remain unchanged. Browser pool profiles are retained during checkpoint pauses and cleaned up after the browser closes.
+
+The original successful-page limit is four, with concurrency two. On the third resume, only one of the remaining Pages 3 and 6 can become an accepted success. The other remains unfinished/failed. The fourth resume retains all four successes and does not scan further pages because the cumulative limit has been reached. Checkpoint outcome counts can exceed successful-page counts because failures and internal retries also count.
+
+The artifact folder contains `attempt-1.log` through `attempt-5.log`, `requests.json`, `inspection.json`, the scan state under `scan/`, and generated reports under `reports-1/` through `reports-5/`. Successful URLs must appear only once in each report and agree with SQLite. Each accepted fixture result must have HTTP 200. If navigation returns no response, Oobee uses the observed main-document response. If neither source is available, the URL remains failed with unknown HTTP status 0 and no successful findings, eligible for a later resume. The fixture contains real axe violations; only its HTTP response schedule is controlled. Child processes disable telemetry and S3 report upload for this local test.
+
+Fast state-only coverage runs with `npm test`. To verify the concurrent original/retry-request case separately:
+
+```shell
+OOBEE_REDIRECT_TEST_BROWSER=chrome node --use-system-ca --test \
+  --test-name-pattern='website resume accepts' tests/localSitemapRedirect.test.mjs
+```
 
 ### Basic Auth
 

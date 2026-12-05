@@ -1,6 +1,6 @@
 import crawlee, { EnqueueStrategy } from 'crawlee';
 import { CrawlRateController, startConcurrencyEnforcer } from './crawlRateController.js';
-import type { BrowserContext, ElementHandle, Frame, Page } from 'playwright';
+import type { BrowserContext, ElementHandle, Frame, Page, Response } from 'playwright';
 import type { PlaywrightCrawlingContext, RequestOptions } from 'crawlee';
 import {
   createCrawleeSubFolders,
@@ -165,6 +165,7 @@ const crawlDomain = async ({
   }
 
   const pdfDownloads: Promise<void>[] = [];
+  const navigationResponses = new WeakMap<crawlee.Request, { response?: Response; stop: () => void }>();
   const uuidToPdfMapping: Record<string, string> = {};
   const queuedUrlSet = new Set<string>();
   const scannedUrlSet = new Set<string>(urlsCrawled.scanned.map(item => normUrl(item.url)));
@@ -631,6 +632,31 @@ const crawlDomain = async ({
       requestQueue,
       maxRequestRetries: 3,
       preNavigationHooks: [
+        async ({ page, request }) => {
+          if (!scanProgress) {
+            return;
+          }
+
+          navigationResponses.get(request)?.stop();
+          const captureNavigationResponse = (response: Response) => {
+            if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) {
+              const observed = navigationResponses.get(request);
+              if (observed) {
+                observed.response = response;
+              }
+            }
+          };
+
+          const stop = () => {
+            page.off('response', captureNavigationResponse);
+            page.off('close', stop);
+            navigationResponses.delete(request);
+          };
+
+          navigationResponses.set(request, { stop });
+          page.on('response', captureNavigationResponse);
+          page.once('close', stop);
+        },
         async ({ request }) => {
           if (!request.label?.startsWith(CLICK_PASS_LABEL_PREFIX)) {
             scanProgress?.beginAttempt(request.url);
@@ -696,7 +722,25 @@ const crawlDomain = async ({
       ],
       postNavigationHooks: [
         async crawlingContext => {
+          // goto() can return null even when the document response was observed.
+          const observed = navigationResponses.get(crawlingContext.request);
+
+          if (!crawlingContext.response && observed?.response) {
+            crawlingContext.response = observed.response;
+          }
+
+          observed?.stop();
           const { page, request, response } = crawlingContext;
+
+          // A loaded DOM without its HTTP response is not evidence of success.
+          // Retain an unknown failure for a later resume if neither source has it.
+          if (
+            scanProgress && !response && !request.skipNavigation &&
+            !request.label?.startsWith(CLICK_PASS_LABEL_PREFIX)
+          ) {
+            request.noRetry = true;
+            throw new Error(`Missing HTTP navigation response for ${request.url}`);
+          }
 
           // Blocked responses are recorded/retried without being scanned, so
           // there's nothing to wait for. Without this, every 403/429 paid the
@@ -1167,6 +1211,13 @@ const crawlDomain = async ({
             const savedFindings = scanProgress
               ? await scanProgress.saveFindings(request.url, actualUrl, pageStatusCode ?? 0, results)
               : undefined;
+
+            // Restored original/retry records can finish the same URL together.
+            // Recheck after the async findings write, before claiming a page slot.
+            if (scanProgress && scannedUrlSet.has(normUrl(request.url))) {
+              await enqueueProcess(page, enqueueLinks, browserContext, request);
+              return;
+            }
 
             if (isRedirected) {
               const isLoadedUrlInCrawledUrls = scannedResolvedUrlSet.has(normUrl(actualUrl));

@@ -2100,16 +2100,23 @@ export const getPreLaunchHook = (userDataDirectory: string) => {
 };
 
 export const getPostPageCloseHook = (userDataDirectory: string) => {
+  const cleanupRegistered = new WeakSet<object>();
+
   return async (_pageId: string, browserController: any) => {
     if (browserController.activePages === 0) {
       const dir = browserController.launchContext?.userDataDir;
       if (dir && dir !== userDataDirectory && dir.includes('_pool')) {
-        const fsp = await import('fs/promises').then(m => m.default);
+        if (cleanupRegistered.has(browserController)) {
+          return;
+        }
+
+        cleanupRegistered.add(browserController);
         // Chrome on Windows writes optimization/segmentation data during shutdown;
         // wait longer (5s) for the process to fully release file handles.
         const isWin = process.platform === 'win32';
         const initialDelay = isWin ? 5000 : 2000;
-        setTimeout(async () => {
+        const scheduleCleanup = () => setTimeout(async () => {
+          const fsp = await import('fs/promises').then(m => m.default);
           for (let attempt = 0; attempt < 3; attempt++) {
             try {
               await fsp.rm(dir, { recursive: true, force: true });
@@ -2120,6 +2127,13 @@ export const getPostPageCloseHook = (userDataDirectory: string) => {
             }
           }
         }, initialDelay);
+        // Zero active pages can be a checkpoint pause; the browser still owns
+        // its profile until BrowserController has closed it.
+        if (browserController.isActive === false) {
+          scheduleCleanup();
+        } else {
+          browserController.once('browserClosed', scheduleCleanup);
+        }
       }
     }
   };

@@ -20,6 +20,7 @@ const worker = `
   import dns from 'node:dns/promises';
   import { chromium } from 'playwright';
   const config = JSON.parse(process.env.OOBEE_REDIRECT_CASE);
+  let suppressedNavigationResponses = 0;
   const load = p => import(pathToFileURL(path.resolve('dist', p)).href);
   if (!config.live) {
     const lookup = dns.lookup;
@@ -29,6 +30,24 @@ const worker = `
     const launch = chromium.launchPersistentContext.bind(chromium);
     chromium.launchPersistentContext = async (...args) => {
       const context = await launch(...args);
+      if (config.missingNavigationResponse) {
+        context.on('page', page => {
+          if (config.missingNavigationResponse === 'always') {
+            const on = page.on.bind(page);
+            page.on = (event, listener) => event === 'response' ? page : on(event, listener);
+          }
+          const goto = page.goto.bind(page);
+          page.goto = async (...navigationArgs) => {
+            const response = await goto(...navigationArgs);
+            if (navigationArgs[0] === config.url &&
+              (config.missingNavigationResponse === 'always' || suppressedNavigationResponses === 0)) {
+              suppressedNavigationResponses++;
+              return null;
+            }
+            return response;
+          };
+        });
+      }
       await context.route('**/*', route => {
         const url = route.request().url();
         if (config.routes?.[url]) return route.fulfill(config.routes[url]);
@@ -63,6 +82,15 @@ const worker = `
     scanProgress = await ScanProgressTracker.open('discovery-test', path.join(config.dir, 'working'));
     const { ScanDiscoveryQueue } = await load('resume/discovery.js');
     scanDiscovery = await ScanDiscoveryQueue.open('discovery-test', path.join(config.dir, 'working'), 'crawlDomain');
+    if (config.duplicateResumeRequests) {
+      // A previous 403 can leave both the original request and its retry record.
+      scanProgress.recordFailure(config.url, 403, 'Previous attempt was forbidden');
+      await scanDiscovery.queue.addRequest({ url: config.url, label: config.url });
+      await scanDiscovery.queue.addRequest({
+        url: config.url, label: config.url, uniqueKey: 'ratelimit_' + config.url,
+        userData: { rateLimitRetried: true },
+      });
+    }
   }
   const { urlsCrawled } = await crawl({
     ...(config.domain ? { url: config.url, safeMode: true } : config.sitemapDefaults || config.remote
@@ -71,7 +99,7 @@ const worker = `
     randomToken: 'redirect-test', host: '',
     viewportSettings: { playwrightDeviceDetailsObject: { viewport: { width: 1280, height: 720 } } },
     maxRequestsPerCrawl: config.maxPages || 10, browser: process.env.OOBEE_REDIRECT_TEST_BROWSER || 'chromium',
-    userDataDirectory: path.join(config.dir, 'profile'), specifiedMaxConcurrency: 1,
+    userDataDirectory: path.join(config.dir, 'profile'), specifiedMaxConcurrency: config.concurrency || 1,
     fileTypes: FileTypes.HtmlOnly, blacklistedPatterns: [],
     includeScreenshots: false, extraHTTPHeaders: {},
     ...(config.strategy && { strategy: config.strategy }),
@@ -80,6 +108,7 @@ const worker = `
   });
   fs.writeFileSync(path.join(config.dir, 'outcome.json'), JSON.stringify({
     ...urlsCrawled,
+    ...(config.missingNavigationResponse && { suppressedNavigationResponses }),
     ...(scanProgress && { progress: scanProgress.getPages() }),
     ...(scanDiscovery && { discovery: JSON.parse(fs.readFileSync(scanDiscovery.statePath, 'utf8')) }),
   }));
@@ -251,6 +280,42 @@ for (const strategy of [undefined, 'same-hostname']) {
     }
   });
 }
+
+test('website resume accepts a successful URL only once when restored retry records run concurrently', async () => {
+  const result = await crawl({
+    url: proxy, domain: true, trackProgress: true, duplicateResumeRequests: true,
+    concurrency: 2, maxPages: 3,
+    routes: { [proxy]: page('Concurrent resumed page') },
+  });
+  assert.equal(result.progress.filter(page => page.status === 'scanned').length, 1);
+  assert.equal(result.scanned.length, 1, 'Duplicate requests must not claim two successful-page slots');
+  assert.equal(result.scanned[0].url, proxy);
+});
+
+test('website progress uses the observed document response when navigation returns no response', async () => {
+  const result = await crawl({
+    url: proxy, domain: true, trackProgress: true, missingNavigationResponse: true,
+    routes: { [proxy]: { ...page('HTTP error fixture'), status: 529 } },
+  });
+  assert.equal(result.suppressedNavigationResponses, 1);
+  assert.equal(result.scanned.length, 0, 'Missing HTTP response must never become a successful scan');
+  assert.equal(result.progress[0].status, 'failed');
+  assert.equal(result.progress[0].http_status, 529);
+  assert.equal(result.progress[0].attempts, 1, 'Observed HTTP status needs no navigation retry');
+});
+
+test('website progress keeps an unavailable HTTP response failed for a later resume', async () => {
+  const result = await crawl({
+    url: proxy, domain: true, trackProgress: true, missingNavigationResponse: 'always',
+    routes: { [proxy]: { ...page('HTTP error fixture'), status: 529 } },
+  });
+  assert.equal(result.suppressedNavigationResponses, 1);
+  assert.equal(result.scanned.length, 0);
+  assert.equal(result.progress[0].status, 'failed');
+  assert.equal(result.progress[0].http_status, 0, 'Unavailable HTTP status must remain unknown');
+  assert.equal(result.progress[0].findings_file, null);
+  assert.match(result.progress[0].reason, /Missing HTTP navigation response/);
+});
 
 for (const strategy of ['same-domain', 'same-hostname']) {
   test(`website progress: ${strategy} records accepted URLs after scope filtering`, async () => {
