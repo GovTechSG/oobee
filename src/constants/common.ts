@@ -50,6 +50,7 @@ import { tc } from '../i18n/cliText.js';
 import { getProxyInfo, proxyInfoToResolution, ProxySettings } from '../proxyService.js';
 import { ensureAndInjectSafeBrowsing, getSafeBrowsingIgnoredArgs } from '../safeBrowsingProfile.js';
 import { waitForMainThreadIdleInPage } from '../crawlers/custom/waitForMainThreadIdleInPage.js';
+import { addUrlGuardScript } from '../crawlers/guards/urlGuard.js';
 import { readSettledContent, settleClientRedirects } from '../settleNavigation.js';
 
 // validateDirPath validates a provided directory path
@@ -1114,22 +1115,40 @@ const getRobotsTxtViaPlaywright = async (
   }
 
   try {
+    // asgard-0007: robots.txt is fetched for whatever origin is being scanned,
+    // including intranet/localhost/Tailscale targets, so a blanket internal-IP
+    // refusal (asgard's patch) would silently drop robots rules for those scans.
+    // Instead: never touch metadata space, and refuse an internal server only
+    // when the robots origin itself is public — that is the redirect / DNS
+    // rebinding pivot. Throwing is safe: callers treat it as "no robots.txt".
+    if (await isLinkLocalOrMetadataUrl(robotsUrl)) {
+      throw new Error('Refusing robots.txt fetch targeting a link-local/metadata address');
+    }
+    const originIsInternal = await isInternalOrLoopbackUrl(robotsUrl);
+    // Redirect hops and anything the response loads go through the egress proxy and guard.
+    const { withEgressProxy } = await import('../crawlers/guards/egressProxy.js');
+    const robotsLaunchOptions = await withEgressProxy(getPlaywrightLaunchOptions(browser), originIsInternal);
     if (process.env.CRAWLEE_HEADLESS === '1') {
       browserContext = await launchPersistentSafeContext(robotsDataDir, {
-        ...getPlaywrightLaunchOptions(browser),
+        ...robotsLaunchOptions,
+        javaScriptEnabled: false,
         ...(process.env.OOBEE_USER_AGENT && { userAgent: process.env.OOBEE_USER_AGENT }),
       });
       register(browserContext);
     } else {
       // In headful mode, avoid launchPersistentContext with custom user data dir to prevent "Browser window not found"
-      const launchOptions = getPlaywrightLaunchOptions(browser);
-      browserInstance = await constants.launcher.launch(launchOptions);
+      browserInstance = await constants.launcher.launch(robotsLaunchOptions);
       register(browserInstance as unknown as { close: () => Promise<void> });
 
       browserContext = await browserInstance.newContext({
+        javaScriptEnabled: false,
         ...(process.env.OOBEE_USER_AGENT && { userAgent: process.env.OOBEE_USER_AGENT }),
       });
     }
+    addUrlGuardScript(browserContext, {
+      fallbackUrl: robotsUrl,
+      refuseNavigation: (target: string) => isRefusedRedirectTarget(robotsUrl, target),
+    });
 
     // Headers go only on the first request to robotsUrl itself. Context-wide
     // extraHTTPHeaders, and route.continue() header overrides, are also sent
@@ -1160,17 +1179,6 @@ const getRobotsTxtViaPlaywright = async (
     }
 
     const page = await browserContext.newPage();
-
-    // asgard-0007: robots.txt is fetched for whatever origin is being scanned,
-    // including intranet/localhost/Tailscale targets, so a blanket internal-IP
-    // refusal (asgard's patch) would silently drop robots rules for those scans.
-    // Instead: never touch metadata space, and refuse an internal server only
-    // when the robots origin itself is public — that is the redirect / DNS
-    // rebinding pivot. Throwing is safe: callers treat it as "no robots.txt".
-    if (await isLinkLocalOrMetadataUrl(robotsUrl)) {
-      throw new Error('Refusing robots.txt fetch targeting a link-local/metadata address');
-    }
-    const originIsInternal = await isInternalOrLoopbackUrl(robotsUrl);
     const response = await page.goto(robotsUrl, { waitUntil: 'networkidle', timeout: 30000 });
     // Redirect hops + direct-connection address (proxy-safe; see isRefusedNavigation).
     for (const hopUrl of getResponseHopUrls(response, page.url())) {
@@ -1856,11 +1864,15 @@ export const getLinksFromSitemap = async (
       }
 
       try {
+        // Only public sitemap URLs reach here, so every internal destination is refused.
+        const { withEgressProxy } = await import('../crawlers/guards/egressProxy.js');
+        const sitemapLaunchOptions = await withEgressProxy(getPlaywrightLaunchOptions(browser), false);
         if (process.env.CRAWLEE_HEADLESS === '1') {
           browserContext = await launchPersistentSafeContext(
             finalUserDataDirectory,
             {
-              ...getPlaywrightLaunchOptions(browser),
+              ...sitemapLaunchOptions,
+              javaScriptEnabled: false,
               // Not necessary to parse http_credentials as I am parsing it directly in URL
               // Bug in Chrome which causes browser pool crash when userDataDirectory is set in non-headless mode
               ...(process.env.CRAWLEE_HEADLESS === '1' && { userDataDir: userDataDirectory }),
@@ -1873,16 +1885,20 @@ export const getLinksFromSitemap = async (
           register(browserContext);
         } else {
           // In headful mode, avoid launchPersistentContext with custom user data dir to prevent "Browser window not found"
-          const launchOptions = getPlaywrightLaunchOptions(browser);
-          browserInstance = await constants.launcher.launch(launchOptions);
+          browserInstance = await constants.launcher.launch(sitemapLaunchOptions);
           register(browserInstance as unknown as { close: () => Promise<void> });
 
           browserContext = await browserInstance.newContext({
+            javaScriptEnabled: false,
             ...(sitemapContextHeaders && { extraHTTPHeaders: sitemapContextHeaders }),
             ...(sitemapAuth.httpCredentials && { httpCredentials: sitemapAuth.httpCredentials }),
             ...(process.env.OOBEE_USER_AGENT && { userAgent: process.env.OOBEE_USER_AGENT }),
           });
         }
+        addUrlGuardScript(browserContext, {
+          fallbackUrl: url,
+          refuseNavigation: (target: string) => isRefusedRedirectTarget(url, target),
+        });
 
         if (sitemapHeaderScope !== 'all' && /^https?:/i.test(userUrl || '')) {
           if (sitemapAuth.authHeader && !sitemapAuth.httpCredentials) {

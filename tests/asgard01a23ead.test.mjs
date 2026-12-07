@@ -273,3 +273,97 @@ describe('01a23ead-asgard-0004 redirect hops cannot reach refused hosts', () => 
     assert.equal(await withEgressProxy(pac, false), pac);
   });
 });
+
+// Internal sitemap URLs are refused up front, so the worker makes `pub.test`
+// (unresolvable, hence "public" to the pre-checks) reach a loopback server.
+const robotsSitemapWorker = `
+  import net from 'node:net';
+  import path from 'node:path';
+  import { pathToFileURL } from 'node:url';
+  const { port, dir } = JSON.parse(process.env.OOBEE_EAD_CASE);
+  const load = p => import(pathToFileURL(path.resolve('dist', p)).href);
+  const connect = net.Socket.prototype.connect;
+  net.Socket.prototype.connect = function (...args) {
+    const o = Array.isArray(args[0]) ? args[0][0] : args[0];
+    if (o && typeof o === 'object' && o.host === 'pub.test') { o.host = '127.0.0.1'; delete o.lookup; }
+    return connect.apply(this, args);
+  };
+  const { default: constants } = await load('constants/constants.js');
+  const common = await load('constants/common.js');
+  const rules = '--host-resolver-rules=MAP pub.test 127.0.0.1';
+  const launcher = constants.launcher;
+  constants.launcher = {
+    launch: o => launcher.launch({ ...o, args: [...(o.args || []), rules] }),
+    launchPersistentContext: (d, o) => launcher.launchPersistentContext(d, { ...o, args: [...(o.args || []), rules] }),
+  };
+  const base = 'http://pub.test:' + port;
+  const sitemaps = await common.getSitemapsFromRobotsTxt(base + '/', 'chromium', dir, {});
+  const links = await common.getLinksFromSitemap(base + '/sitemap.xml', 10, 'chromium', dir, base + '/', false, {});
+  console.log('RESULT' + JSON.stringify({ sitemaps, links: links.map(l => l.url ?? l) }));
+  process.exit(0);
+`;
+
+describe('01a23ead-asgard-0005 robots.txt and sitemap fetches cannot load refused hosts', () => {
+  let skip = false;
+  let target;
+  let pub;
+  const hits = [];
+  before(async () => {
+    if (!(await hasChromium())) {
+      skip = 'no Playwright Chromium available';
+      return;
+    }
+    target = await listen((req, res) => {
+      hits.push(`${req.headers.host}${req.url}`);
+      res.end('SECRET');
+    });
+    const targetPort = target.address().port;
+    pub = await listen((req, res) => {
+      if (req.url.startsWith('/x-')) {
+        res.statusCode = 302;
+        res.setHeader('location', `http://0.0.0.0:${targetPort}/hop${req.url}`);
+        return res.end();
+      }
+      const base = `http://pub.test:${pub.address().port}`;
+      const bait = n => `<img src="/x-${n}-img"><iframe src="/x-${n}-frame"></iframe>`
+        + `<script>fetch('/x-${n}-fetch', { mode: 'no-cors' }).catch(() => {})</script>`;
+      res.setHeader('content-type', 'text/html');
+      if (req.url === '/robots.txt') {
+        return res.end(`<html><body>${bait('robots')}<pre>User-agent: *\nSitemap: ${base}/sitemap.xml\n</pre></body></html>`);
+      }
+      if (req.url === '/sitemap.xml') {
+        return res.end(`<urlset><url><loc>${base}/page</loc></url></urlset>${bait('sitemap')}`);
+      }
+      res.statusCode = 404;
+      res.end();
+    });
+  });
+  after(() => {
+    pub?.close();
+    target?.close();
+  });
+
+  test('sub-resources and scripts in the fetched body never reach 0.0.0.0, parsing still works', async t => {
+    if (skip) return t.skip(skip);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oobee-ead5-'));
+    try {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', robotsSitemapWorker], {
+        cwd: root,
+        env: { ...process.env, CRAWLEE_HEADLESS: '1', OOBEE_EAD_CASE: JSON.stringify({ port: pub.address().port, dir }) },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let output = '';
+      child.stdout.on('data', d => { output += d; });
+      child.stderr.on('data', d => { output += d; });
+      assert.equal(await new Promise(r => child.on('exit', r)), 0, output.slice(-2000));
+      const base = `http://pub.test:${pub.address().port}`;
+      assert.deepEqual(JSON.parse(output.match(/RESULT(.*)/)[1]), {
+        sitemaps: [`${base}/sitemap.xml`],
+        links: [`${base}/page`],
+      });
+      assert.deepEqual(hits, []);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
