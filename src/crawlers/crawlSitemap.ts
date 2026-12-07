@@ -52,6 +52,7 @@ import {
 import { consoleLogger, guiInfoLog } from '../logs.js';
 import { ViewportSettingsClass } from '../combine.js';
 import { capturePageData } from './pageCapture.js';
+import { withEgressProxy } from './guards/egressProxy.js';
 import { registerCrawler, unregisterCrawler, isShutdownRequested } from '../shutdownController.js';
 
 const crawlSitemap = async ({
@@ -283,7 +284,7 @@ const crawlSitemap = async ({
       httpClient,
       launchContext: {
         launcher: constants.launcher,
-        launchOptions: getPlaywrightLaunchOptions(browser),
+        launchOptions: await withEgressProxy(getPlaywrightLaunchOptions(browser), entryIsInternal),
       },
       retryOnBlocked: false,
       // Crawlee's session pool treats 401/403/429 as "blocked" by default: it

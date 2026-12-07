@@ -187,3 +187,89 @@ describe('01a23ead-asgard-0003 rule ids cannot inject report markup', async () =
     }
   });
 });
+
+describe('01a23ead-asgard-0004 redirect hops cannot reach refused hosts', () => {
+  let skip = false;
+  let target;
+  let entry;
+  let entryBase;
+  let targetPort;
+  const hits = [];
+  before(async () => {
+    if (!(await hasChromium())) {
+      skip = 'no Playwright Chromium available';
+      return;
+    }
+    target = await listen((req, res) => {
+      hits.push(`${req.headers.host}${req.url}`);
+      res.end('SECRET');
+    });
+    targetPort = target.address().port;
+    entry = await listen((req, res) => {
+      if (req.url.startsWith('/r')) {
+        res.statusCode = 302;
+        res.setHeader('location', `http://0.0.0.0:${targetPort}/hop${req.url}`);
+        return res.end();
+      }
+      if (req.url !== '/') {
+        res.statusCode = 404;
+        return res.end();
+      }
+      res.setHeader('content-type', 'text/html');
+      res.end(`<!doctype html><html lang="en"><title>t</title><main><h1>Page</h1>
+<img src="/r-img" alt="x"><iframe title="f" src="/r-frame"></iframe>
+<script>fetch('/r-fetch', { mode: 'no-cors' }).catch(() => {});</script></main></html>`);
+    });
+    entryBase = `http://127.0.0.1:${entry.address().port}`;
+  });
+  after(() => {
+    entry?.close();
+    target?.close();
+  });
+
+  for (const mode of ['crawlDomain', 'crawlSitemap']) {
+    test(`${mode}: sub-resource redirects to 0.0.0.0 are not followed`, async t => {
+      if (skip) return t.skip(skip);
+      hits.length = 0;
+      await runCrawl({
+        url: `${entryBase}/`,
+        ...(mode === 'crawlSitemap' && {
+          sitemapBody: `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${entryBase}/</loc></url></urlset>`,
+        }),
+        headers: {},
+      });
+      assert.deepEqual(hits, []);
+    });
+  }
+
+  test('the egress proxy refuses loopback for public entries, including names that resolve there', async t => {
+    if (skip) return t.skip(skip);
+    const { getEgressProxyUrl, withEgressProxy } = await load('crawlers/guards/egressProxy.js');
+    const viaProxy = (proxy, target, method = 'GET') => new Promise(resolve => {
+      const { hostname, port } = new URL(proxy);
+      const t = new URL(target);
+      const req = http.request({ host: hostname, port, method, path: method === 'CONNECT' ? t.host : target, headers: { host: t.host } });
+      req.on('connect', res => { res.socket?.destroy?.(); resolve(res.statusCode); });
+      req.on('response', res => { res.resume(); resolve(res.statusCode); });
+      req.on('error', () => resolve('error'));
+      req.end();
+    });
+    const targets = ['127.0.0.1', 'localhost', '[::ffff:127.0.0.1]', '0.0.0.0'].map(h => `http://${h}:${targetPort}/via`);
+    hits.length = 0;
+    const pub = await getEgressProxyUrl(false);
+    for (const u of targets) {
+      assert.notEqual(await viaProxy(pub, u), 200, u);
+      assert.notEqual(await viaProxy(pub, u, 'CONNECT'), 200, u);
+    }
+    assert.deepEqual(hits, []);
+    const internal = await getEgressProxyUrl(true);
+    assert.equal(await viaProxy(internal, targets[0]), 200);
+    assert.notEqual(await viaProxy(internal, targets[3]), 200);
+    assert.deepEqual(hits, ['127.0.0.1:' + targetPort + '/via']);
+    assert.match((await withEgressProxy({}, false)).proxy.server, /^http:\/\/127\.0\.0\.1:\d+$/);
+    const manual = { proxy: { server: 'http://corp:3128' } };
+    assert.equal(await withEgressProxy(manual, false), manual);
+    const pac = { args: ['--proxy-pac-url=http://corp/pac'] };
+    assert.equal(await withEgressProxy(pac, false), pac);
+  });
+});
