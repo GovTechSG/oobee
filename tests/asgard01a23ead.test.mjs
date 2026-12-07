@@ -274,6 +274,87 @@ describe('01a23ead-asgard-0004 redirect hops cannot reach refused hosts', () => 
   });
 });
 
+describe('01a23ead-asgard-0006 client scanner telemetry never touches the host page Sentry', () => {
+  let skip = false;
+  let dir;
+  let bundle;
+  let site;
+  // Same shape as the CDN bundle: merges its API into any existing window.Sentry.
+  const stubSdk = `var Sentry=function(t){t=window.Sentry||{};var log=window.top.__oobeeSdkCalls;
+t.init=function(o){log.push(['init',o.dsn,o.defaultIntegrations,window===window.top])};
+t.setUser=function(u){log.push(['setUser',u])};
+t.captureEvent=function(e){log.push(['event',e.message,e.tags])};
+t.flush=function(){return Promise.resolve(true)};return t}({});`;
+  before(async () => {
+    if (!(await hasChromium())) {
+      skip = 'no Playwright Chromium available';
+      return;
+    }
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oobee-ead6-'));
+    const out = path.join(dir, 'scanner.js');
+    const { createHash } = await import('node:crypto');
+    const sri = `sha384-${createHash('sha384').update(stubSdk).digest('base64')}`;
+    const r = spawn(process.execPath, [path.join(root, 'dist', 'generateOobeeClientScanner.js'), out], {
+      env: { ...process.env, OOBEE_SENTRY_SDK_SRI: sri, OOBEE_CLIENT_SENTRY_DSN: 'https://k@o1.ingest.sentry.io/1' },
+      stdio: 'ignore',
+    });
+    assert.equal(await new Promise(res => r.on('exit', res)), 0);
+    bundle = fs.readFileSync(out, 'utf8');
+    site = await listen((req, res) => {
+      res.setHeader('content-type', 'text/html');
+      res.end(`<!doctype html><html lang="en"><title>t</title><body><main><h1>Host</h1><img src="data:," ></main>
+<script>window.__oobeeSdkCalls = []; window.__hostCalls = [];
+window.Sentry = { init: function () { __hostCalls.push('init'); }, captureException: function () { __hostCalls.push('capture'); } };
+window.__hostSentry = window.Sentry; window.__hostKeys = Object.keys(window.Sentry).join();</script></body></html>`);
+    });
+  });
+  after(() => {
+    site?.close();
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('telemetry is still captured, in an isolated SDK, across repeated scans', async t => {
+    if (skip) return t.skip(skip);
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      await page.route('https://browser.sentry-cdn.com/**', route => route.fulfill({
+        contentType: 'application/javascript',
+        headers: { 'access-control-allow-origin': '*' },
+        body: stubSdk,
+      }));
+      await page.goto(`http://127.0.0.1:${site.address().port}/q?token=secret#x`);
+      await page.addScriptTag({ content: bundle });
+      const scan = () => page.evaluate(async () => {
+        const r = await window.oobee.scan({ userInfo: { email: 'a@b.c', name: 'N' } });
+        return r.mustFix.totalItems;
+      });
+      assert.ok((await scan()) > 0);
+      await page.waitForFunction(() => window.__oobeeSdkCalls.some(c => c[0] === 'event'));
+      assert.ok((await scan()) > 0);
+      await page.waitForFunction(() => window.__oobeeSdkCalls.filter(c => c[0] === 'event').length === 2);
+      const state = await page.evaluate(() => ({
+        calls: window.__oobeeSdkCalls,
+        hostCalls: window.__hostCalls,
+        sameObject: window.Sentry === window.__hostSentry,
+        hostKeys: Object.keys(window.Sentry).join() === window.__hostKeys,
+      }));
+      assert.deepEqual(state.hostCalls, []);
+      assert.ok(state.sameObject && state.hostKeys, 'host window.Sentry was modified');
+      const inits = state.calls.filter(c => c[0] === 'init');
+      assert.deepEqual(inits, [['init', 'https://k@o1.ingest.sentry.io/1', false, false]]);
+      assert.deepEqual(state.calls.find(c => c[0] === 'setUser')[1], { email: 'a@b.c', username: 'N' });
+      const [, message, tags] = state.calls.find(c => c[0] === 'event');
+      assert.equal(message, 'Accessibility Scan Page');
+      assert.equal(tags.entryUrl, `http://127.0.0.1:${site.address().port}/q`);
+      assert.equal(tags.event_type, 'accessibility_scan');
+      assert.ok(Number(tags['WCAG-MustFix-Occurrences']) > 0);
+    } finally {
+      await browser.close();
+    }
+  });
+});
+
 // Internal sitemap URLs are refused up front, so the worker makes `pub.test`
 // (unresolvable, hence "public" to the pre-checks) reach a loopback server.
 const robotsSitemapWorker = `

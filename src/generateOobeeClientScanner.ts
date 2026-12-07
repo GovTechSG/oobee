@@ -325,18 +325,22 @@ const sentryTelemetryScript = (
   var _oobeeSentryLoadPromise  = null;
 
   /**
-   * Lazily load the Sentry JavaScript browser SDK from CDN and return the
-   * global Sentry object.  Subsequent calls reuse the same promise.
+   * Lazily load the Sentry JavaScript browser SDK from CDN and return
+   * oobee's own Sentry object.  Subsequent calls reuse the same promise.
    */
   function _oobeeLoadSentry() {
     if (_oobeeSentryLoadPromise) return _oobeeSentryLoadPromise;
 
     _oobeeSentryLoadPromise = new Promise(function(resolve, reject) {
-      // Already present (e.g. host page loaded Sentry itself)
-      if (window.Sentry && typeof window.Sentry.init === 'function') {
-        resolve(window.Sentry);
-        return;
-      }
+      // The bundle merges into an existing window.Sentry and shares the page's
+      // __SENTRY__ carrier, so it gets a same-origin frame of its own: a host
+      // page's Sentry is never reused, re-initialised or modified.
+      var frame = document.createElement('iframe');
+      frame.hidden = true;
+      frame.title = 'oobee telemetry';
+      frame.tabIndex = -1;
+      frame.setAttribute('aria-hidden', 'true');
+      frame.setAttribute('data-oobee-telemetry', '');
       // asgard-0007: never inject the CDN script without an integrity pin.
       // The generator refuses to emit a bundle without one; this is defence
       // in depth for a hand-edited or older bundle. Telemetry is skipped,
@@ -345,7 +349,15 @@ const sentryTelemetryScript = (
         reject(new Error('[oobee] No SRI pin for the Sentry SDK; refusing to load it.'));
         return;
       }
-      var script = document.createElement('script');
+      (document.body || document.documentElement).appendChild(frame);
+      var frameWindow = frame.contentWindow;
+      var frameDocument = frameWindow && frameWindow.document;
+      if (!frameDocument) {
+        frame.remove();
+        reject(new Error('[oobee] Could not create an isolated frame for the Sentry SDK'));
+        return;
+      }
+      var script = frameDocument.createElement('script');
       script.src = 'https://browser.sentry-cdn.com/' + _oobeeSentryVersion + '/bundle.min.js';
       script.crossOrigin = 'anonymous';
       // Pin the CDN response with Subresource Integrity so the browser
@@ -353,16 +365,18 @@ const sentryTelemetryScript = (
       // (or a MITM against a scanned page) serves modified code.
       script.integrity = _oobeeSentrySdkSri;
       script.onload = function() {
-        if (window.Sentry && typeof window.Sentry.init === 'function') {
-          resolve(window.Sentry);
+        if (frameWindow.Sentry && typeof frameWindow.Sentry.init === 'function') {
+          resolve(frameWindow.Sentry);
         } else {
+          frame.remove();
           reject(new Error('[oobee] Sentry SDK loaded but window.Sentry not found'));
         }
       };
       script.onerror = function() {
+        frame.remove();
         reject(new Error('[oobee] Failed to load Sentry browser SDK from CDN'));
       };
-      document.head.appendChild(script);
+      (frameDocument.head || frameDocument.documentElement).appendChild(script);
     });
 
     return _oobeeSentryLoadPromise;
