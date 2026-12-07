@@ -274,7 +274,66 @@ describe('01a23ead-asgard-0004 redirect hops cannot reach refused hosts', () => 
   });
 });
 
-describe('01a23ead-asgard-0006 client scanner telemetry never touches the host page Sentry', () => {
+describe('01a23ead-asgard-0008 crawlSitemap refuses sub-resources to refused hosts', () => {
+  let skip = false;
+  let target;
+  let entry;
+  let operatorProxy;
+  const hits = [];
+  const forwarded = [];
+  before(async () => {
+    if (!(await hasChromium())) {
+      skip = 'no Playwright Chromium available';
+      return;
+    }
+    target = await listen((req, res) => {
+      hits.push(`${req.headers.host}${req.url}`);
+      res.end('SECRET');
+    });
+    const t = `http://0.0.0.0:${target.address().port}`;
+    entry = await listen((req, res) => {
+      if (req.url !== '/') {
+        res.statusCode = 404;
+        return res.end();
+      }
+      res.setHeader('content-type', 'text/html');
+      res.end(`<!doctype html><html lang="en"><title>t</title><main><h1>Page</h1>
+<img src="${t}/img" alt="x"><script>fetch('${t}/fetch', { mode: 'no-cors' }).catch(() => {});</script></main></html>`);
+    });
+    // An unguarded operator proxy: the egress proxy steps aside, so only the route guard applies.
+    const { Server, RequestError } = require('proxy-chain');
+    operatorProxy = new Server({ host: '127.0.0.1', port: 0, prepareRequestFunction: ({ hostname }) => {
+      forwarded.push(hostname);
+      // Keep browser background traffic off the network.
+      if (hostname !== '127.0.0.1' && hostname !== '0.0.0.0') throw new RequestError('test proxy', 403);
+      return {};
+    } });
+    await operatorProxy.listen();
+  });
+  after(async () => {
+    await operatorProxy?.close(true);
+    for (const s of [entry, target]) {
+      s?.closeAllConnections();
+      s?.close();
+    }
+  });
+
+  test('direct img/fetch to 0.0.0.0 are aborted behind an operator proxy', async t => {
+    if (skip) return t.skip(skip);
+    const entryBase = `http://127.0.0.1:${entry.address().port}`;
+    const proxy = `http://127.0.0.1:${operatorProxy.port}`;
+    await runCrawl({
+      url: `${entryBase}/`,
+      env: { HTTP_PROXY: proxy, HTTPS_PROXY: proxy, http_proxy: proxy, https_proxy: proxy, NO_PROXY: '', no_proxy: '' },
+      sitemapBody: `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${entryBase}/</loc></url></urlset>`,
+      headers: {},
+    });
+    assert.ok(forwarded.includes('127.0.0.1'), `operator proxy unused: ${JSON.stringify(forwarded)}`);
+    assert.deepEqual(hits, []);
+  });
+});
+
+describe('01a23ead-asgard-0006client scanner telemetry never touches the host page Sentry', () => {
   let skip = false;
   let dir;
   let bundle;

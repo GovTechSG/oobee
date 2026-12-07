@@ -53,6 +53,7 @@ import { consoleLogger, guiInfoLog } from '../logs.js';
 import { ViewportSettingsClass } from '../combine.js';
 import { capturePageData } from './pageCapture.js';
 import { withEgressProxy } from './guards/egressProxy.js';
+import { createSubresourceGuard } from './guards/urlGuard.js';
 import { registerCrawler, unregisterCrawler, isShutdownRequested } from '../shutdownController.js';
 
 const crawlSitemap = async ({
@@ -420,9 +421,15 @@ const crawlSitemap = async ({
           const ctx = page.context();
           if (egressGuardedContexts.has(ctx)) return;
           egressGuardedContexts.add(ctx);
+          const isRefusedSubresource = createSubresourceGuard(isRefusedEgressUrlNow);
           await ctx.route('**/*', async (route, req) => {
             try {
-              if (req.isNavigationRequest() && (await isRefusedEgressUrlNow(req.url()))) {
+              if (!req.isNavigationRequest()) {
+                if (await isRefusedSubresource(req.url())) {
+                  await route.abort('blockedbyclient');
+                  return;
+                }
+              } else if (await isRefusedEgressUrlNow(req.url())) {
                 consoleLogger.warn(`Refusing in-page navigation to internal/metadata address: ${req.url()}`);
                 await route.abort('blockedbyclient');
                 return;
