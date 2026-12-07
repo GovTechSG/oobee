@@ -89,7 +89,7 @@ export const getPdfStoragePath = (randomToken: string): string => {
 // Only allow randomToken values that consist of the same character set the
 // generators produce ([A-Za-z0-9._-]). Anything else could contain path
 // separators (`/`, `\`) or `..` segments and escape the results directory.
-const SAFE_RANDOM_TOKEN = /^[\w.-]+$/;
+const SAFE_RANDOM_TOKEN = /^(?!\.+$)[\w.-]+$/;
 const assertSafeRandomToken = (randomToken: string): void => {
   if (!randomToken || !SAFE_RANDOM_TOKEN.test(randomToken)) {
     throw new Error(`getStoragePath: unsafe randomToken`);
@@ -100,7 +100,7 @@ const assertPathContains = (parent: string, candidate: string): void => {
   const resolvedParent    = path.resolve(parent);
   const resolvedCandidate = path.resolve(candidate);
   const rel = path.relative(resolvedParent, resolvedCandidate);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
     throw new Error(`getStoragePath: computed path escapes results root`);
   }
 };

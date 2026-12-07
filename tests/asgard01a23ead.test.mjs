@@ -355,6 +355,29 @@ window.__hostSentry = window.Sentry; window.__hostKeys = Object.keys(window.Sent
   });
 });
 
+describe('01a23ead-asgard-0007 dot-only randomToken cannot select the results root', async () => {
+  const { default: constants } = await load('constants/constants.js');
+  const { getStoragePath } = await load('utils.js');
+  const { scanCustomFlow } = await load('crawlers/scanCustomFlow.js');
+
+  test('getStoragePath and scanCustomFlow reject ".", ".." and "..."', () => {
+    const saved = constants.exportDirectory;
+    constants.exportDirectory = undefined;
+    try {
+      for (const token of ['.', '..', '...']) {
+        assert.throws(() => getStoragePath(token), /unsafe randomToken/, token);
+        assert.throws(
+          () => scanCustomFlow({ url: 'http://pub.test/', randomToken: token }),
+          /Invalid randomToken/,
+          token,
+        );
+      }
+    } finally {
+      constants.exportDirectory = saved;
+    }
+  });
+});
+
 // Internal sitemap URLs are refused up front, so the worker makes `pub.test`
 // (unresolvable, hence "public" to the pre-checks) reach a loopback server.
 const robotsSitemapWorker = `
