@@ -6,6 +6,7 @@ import { randomUUID } from 'crypto';
 import { createRequire } from 'module';
 import os from 'os';
 import path from 'path';
+import tls from 'tls';
 import { pipeline } from 'stream/promises';
 import { Transform } from 'stream';
 import type { FileHandle } from 'fs/promises';
@@ -394,8 +395,52 @@ export const createPdfEgressGuards = (entryIsInternal: boolean) => {
     return true;
   };
 
-  return { assertUrlAllowed, dnsLookup, followRedirect };
+  // got-scraping probes ALPN with its own tls.connect() before each https
+  // request, and that socket never uses got's dnsLookup. This probe does.
+  const resolveProtocol = (options: AlpnProbeOptions): Promise<AlpnProbeResult> => {
+    const key = `${options.host}:${options.port}:${[...(options.ALPNProtocols || [])].sort().join(',')}`;
+    if (alpnCache.has(key)) return Promise.resolve({ alpnProtocol: alpnCache.get(key) });
+    return new Promise((resolve, reject) => {
+      const socket = tls.connect({
+        ...options,
+        port: Number(options.port),
+        lookup: dnsLookup as unknown as net.LookupFunction,
+      });
+      socket.once('secureConnect', () => {
+        const { alpnProtocol } = socket;
+        socket.destroy();
+        if (alpnCache.size >= 256) alpnCache.clear();
+        alpnCache.set(key, alpnProtocol);
+        resolve({ alpnProtocol });
+      });
+      socket.once('timeout', () => {
+        const { alpnProtocol } = socket;
+        socket.destroy();
+        resolve({ alpnProtocol, timeout: true });
+      });
+      socket.once('error', reject);
+    });
+  };
+
+  // got rejects unknown top-level options, so set it where got-scraping reads it.
+  const hooks = {
+    init: [
+      (_raw: unknown, options: object) => {
+        (options as { resolveProtocol?: typeof resolveProtocol }).resolveProtocol = resolveProtocol;
+      },
+    ],
+  };
+
+  return { assertUrlAllowed, dnsLookup, followRedirect, hooks };
 };
+
+type AlpnProbeOptions = tls.ConnectionOptions & {
+  host: string;
+  port: number | string;
+  ALPNProtocols?: string[];
+};
+type AlpnProbeResult = { alpnProtocol?: string | false | null; timeout?: boolean };
+const alpnCache = new Map<string, string | false | null>();
 
 // asgard-0009 (2026-10-09 scan): PDF URLs come from scanned pages and can carry
 // a malformed percent-escape (e.g. "%E0%A4%A"), on which decodeURI throws
@@ -516,6 +561,7 @@ export const handlePdfDownload = (
             // asgard-0004: check every resolved address and every redirect hop.
             dnsLookup: egress.dnsLookup,
             followRedirect: egress.followRedirect,
+            hooks: egress.hooks,
           });
         } catch (e) {
           if (isRefusedAddrError(e)) {

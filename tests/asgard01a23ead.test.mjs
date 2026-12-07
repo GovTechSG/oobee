@@ -333,7 +333,7 @@ describe('01a23ead-asgard-0008 crawlSitemap refuses sub-resources to refused hos
   });
 });
 
-describe('01a23ead-asgard-0006client scanner telemetry never touches the host page Sentry', () => {
+describe('01a23ead-asgard-0006 client scanner telemetry never touches the host page Sentry', () => {
   let skip = false;
   let dir;
   let bundle;
@@ -528,5 +528,48 @@ describe('01a23ead-asgard-0005 robots.txt and sitemap fetches cannot load refuse
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('01a23ead-asgard-0009 PDF ALPN probe honours the egress lookup', () => {
+  let srv;
+  let conns = 0;
+  let createPdfEgressGuards;
+  let client;
+  before(async () => {
+    ({ createPdfEgressGuards } = await load('crawlers/pdfScanFunc.js'));
+    const { GotScrapingHttpClient } = require('@crawlee/core');
+    client = new GotScrapingHttpClient();
+    const net = await import('node:net');
+    srv = net.createServer(s => {
+      conns += 1;
+      s.destroy();
+    });
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  });
+  after(() => srv.close());
+
+  const fetchPdf = entryIsInternal => {
+    const g = createPdfEgressGuards(entryIsInternal);
+    return client.stream({
+      url: `https://localhost:${srv.address().port}/x.pdf`,
+      method: 'GET',
+      dnsLookup: g.dnsLookup,
+      followRedirect: g.followRedirect,
+      hooks: g.hooks,
+    });
+  };
+
+  test('public entry: https PDF on a refused host opens no socket', async () => {
+    conns = 0;
+    await assert.rejects(fetchPdf(false), e =>
+      [e.code, e.cause?.code].includes('EOOBEE_REFUSED_ADDR') || /internal\/metadata/.test(e.message));
+    assert.equal(conns, 0);
+  });
+
+  test('internal entry: the probe still dials the allowed host', async () => {
+    conns = 0;
+    await assert.rejects(fetchPdf(true));
+    assert.ok(conns >= 1);
   });
 });
