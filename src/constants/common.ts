@@ -1895,17 +1895,18 @@ export const getLinksFromSitemap = async (
             ...(process.env.OOBEE_USER_AGENT && { userAgent: process.env.OOBEE_USER_AGENT }),
           });
         }
-        addUrlGuardScript(browserContext, {
-          fallbackUrl: url,
-          refuseNavigation: (target: string) => isRefusedRedirectTarget(url, target),
-        });
-
+        // Credential routes fulfill their requests, so register them before
+        // the guard (Playwright runs the newest route first).
         if (sitemapHeaderScope !== 'all' && /^https?:/i.test(userUrl || '')) {
           if (sitemapAuth.authHeader && !sitemapAuth.httpCredentials) {
             await addAuthRouteHandler(browserContext, userUrl, sitemapAuth.authHeader);
           }
           await addScopedHeaderRoute(browserContext, userUrl, sitemapAuth.nonAuthHeaders);
         }
+        addUrlGuardScript(browserContext, {
+          fallbackUrl: url,
+          refuseNavigation: (target: string) => isRefusedRedirectTarget(url, target),
+        });
 
         const page = await browserContext.newPage();
 

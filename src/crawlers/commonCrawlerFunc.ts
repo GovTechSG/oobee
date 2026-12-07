@@ -16,7 +16,7 @@ import {
   resolveNodeTarget,
   takeScreenshotForHTMLElements,
 } from '../screenshotFunc/htmlScreenshotFunc.js';
-import { isFilePath, waitForMainThreadIdle } from '../constants/common.js';
+import { isFilePath, isInternalOrLoopbackUrl, waitForMainThreadIdle } from '../constants/common.js';
 import { extractAndGradeText } from './custom/extractAndGradeText.js';
 import { ItemsInfo } from '../mergeAxeResults.js';
 import { evaluateAltText } from './custom/evaluateAltText.js';
@@ -1895,31 +1895,98 @@ const CREDENTIAL_HEADER_RE = /^(authorization|proxy-authorization|cookie|x-api-k
 export const hasCredentialHeaders = (headers?: Record<string, string> | null): boolean =>
   Object.keys(headers || {}).some(k => CREDENTIAL_HEADER_RE.test(k) || /token|secret|session/i.test(k));
 
-// Attaches `headers` only to requests inside the entry URL's scope. Uses
-// route.fallback() so later-registered handlers (auth, URL guard) still run.
+// Chromium re-sends route.fallback({ headers }) overrides on every redirect
+// hop, so credentialed requests are fetched with maxRedirects: 0 and fulfilled;
+// the browser then follows any 3xx as a fresh, uncredentialed request.
+// A fulfilled request skips the remaining handlers, so all credential
+// contributors share one route per context, registered before the URL guard.
+type HeaderContributor = (url: string) => Record<string, string> | null;
+const headerContributors = new WeakMap<BrowserContext, HeaderContributor[]>();
+const CREDENTIAL_FETCH_TIMEOUT_MS = 60_000;
+
+const mergeHeaders = (base: Record<string, string>, extra: Record<string, string>) => {
+  const merged: Record<string, string> = { ...base };
+  for (const [k, v] of Object.entries(extra)) {
+    for (const existing of Object.keys(merged)) {
+      if (existing.toLowerCase() === k.toLowerCase()) delete merged[existing];
+    }
+    merged[k] = v;
+  }
+  return merged;
+};
+
+const addCredentialHeaderContributor = async (
+  context: BrowserContext,
+  contributor: HeaderContributor,
+): Promise<void> => {
+  const existing = headerContributors.get(context);
+  if (existing) {
+    existing.push(contributor);
+    return;
+  }
+  const contributors: HeaderContributor[] = [contributor];
+  headerContributors.set(context, contributors);
+  const lnaChecked = new Set<string>();
+  await context.route('**/*', async (route, request) => {
+    let headers: Record<string, string> = request.headers();
+    let attached = false;
+    try {
+      for (const contribute of contributors) {
+        const extra = contribute(request.url());
+        if (extra && Object.keys(extra).length > 0) {
+          headers = mergeHeaders(headers, extra);
+          attached = true;
+        }
+      }
+    } catch {
+      attached = false;
+    }
+    if (!attached) {
+      await route.fallback();
+      return;
+    }
+    try {
+      const response = await route.fetch({
+        headers,
+        maxRedirects: 0,
+        timeout: CREDENTIAL_FETCH_TIMEOUT_MS,
+      });
+      // Chromium gives a fulfilled document the public address space, so its
+      // requests to other intranet hosts would hit Local Network Access
+      // blocks. Grant the permission an internal origin would have natively.
+      if (request.resourceType() === 'document') {
+        const { origin } = new URL(request.url());
+        if (!lnaChecked.has(origin)) {
+          lnaChecked.add(origin);
+          if (await isInternalOrLoopbackUrl(origin)) {
+            await context.grantPermissions(['local-network-access'], { origin }).catch(() => {});
+          }
+        }
+      }
+      await route.fulfill({ response });
+    } catch {
+      // Abort rather than resend without credentials (a retried POST could
+      // repeat a side effect).
+      try { await route.abort('failed'); } catch { /* context closed */ }
+    }
+  });
+};
+
+// Attaches `headers` only to requests inside the entry URL's scope.
 export const addScopedHeaderRoute = async (
   context: BrowserContext,
   entryUrl: string,
   headers: Record<string, string> | null | undefined,
+  scope: OperatorHeaderScope = getOperatorHeaderScope(),
 ): Promise<void> => {
   if (!headers || Object.keys(headers).length === 0) return;
-  const inScope = makeHeaderScopeMatcher(entryUrl);
-  await context.route('**/*', async (route, request) => {
-    try {
-      if (inScope(request.url())) {
-        await route.fallback({ headers: { ...request.headers(), ...headers } });
-        return;
-      }
-    } catch {
-      // fall through to an unmodified request
-    }
-    await route.fallback();
-  });
+  const inScope = makeHeaderScopeMatcher(entryUrl, scope);
+  await addCredentialHeaderContributor(context, url => (inScope(url) ? headers : null));
 };
 
 /**
- * Adds a route handler to a BrowserContext that sends the Authorization header
- * only to same-origin requests, preventing CORS preflight failures on cross-origin CDN resources.
+ * Sends the Authorization header (and extraHeaders) only to same-origin
+ * requests, preventing CORS preflight failures on cross-origin CDN resources.
  */
 export const addAuthRouteHandler = async (
   context: BrowserContext,
@@ -1930,24 +1997,12 @@ export const addAuthRouteHandler = async (
   if (!authHeader && !extraHeaders) return;
 
   const entryOrigin = new URL(entryUrl).origin;
-  await context.route('**/*', async (route, request) => {
-    try {
-      // fallback(), not continue(): lets other route handlers (scoped
-      // operator headers, URL guard) also run for the same request.
-      if (new URL(request.url()).origin === entryOrigin) {
-        await route.fallback({
-          headers: {
-            ...request.headers(),
-            ...(extraHeaders || {}),
-            ...(authHeader && { Authorization: authHeader }),
-          },
-        });
-      } else {
-        await route.fallback();
-      }
-    } catch {
-      await route.fallback();
-    }
+  await addCredentialHeaderContributor(context, url => {
+    if (new URL(url).origin !== entryOrigin) return null;
+    return {
+      ...(extraHeaders || {}),
+      ...(authHeader && { Authorization: authHeader }),
+    };
   });
 };
 

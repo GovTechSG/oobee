@@ -10,10 +10,10 @@ import {
   isUrlPdf,
   splitAuthHeaders,
   addAuthRouteHandler,
+  addScopedHeaderRoute,
   hasCredentialHeaders,
   recordUserExcluded,
   getOperatorHeaderScope,
-  makeHeaderScopeMatcher,
 } from './commonCrawlerFunc.js';
 
 import constants, {
@@ -186,7 +186,6 @@ const crawlSitemap = async ({
   const headerScope = getOperatorHeaderScope();
   const scopeHeaders = headerScope !== 'all';
   const headerScopedContexts = new WeakSet<object>();
-  const isInHeaderScope = makeHeaderScopeMatcher(userUrl || sitemapUrl, headerScope);
   // preNavigationHooks applies its headers page-wide via setExtraHTTPHeaders,
   // which would re-leak them to every subresource, so when scoping it gets
   // none and the route handlers below attach them per request.
@@ -392,8 +391,7 @@ const crawlSitemap = async ({
           page.once('crash', () => rateController.onRendererCrash(crawler.autoscaledPool, request.url));
         },
         // asgard-0004: attach non-Authorization operator headers per request,
-        // only when the request is within headerScope. fallback() (not
-        // continue()) so any later-registered route handler still runs.
+        // only when the request is within headerScope.
         // Authorization: exact entry origin only (01a23ead-asgard-0001).
         async ({ page }) => {
           if (!authHeader && !(scopeHeaders && nonAuthHeaders)) return;
@@ -402,17 +400,7 @@ const crawlSitemap = async ({
           headerScopedContexts.add(ctx);
           await addAuthRouteHandler(ctx, userUrl || sitemapUrl, authHeader);
           if (!scopeHeaders || !nonAuthHeaders) return;
-          await ctx.route('**/*', async (route, req) => {
-            try {
-              if (isInHeaderScope(req.url())) {
-                await route.fallback({ headers: { ...req.headers(), ...nonAuthHeaders } });
-                return;
-              }
-            } catch {
-              // fall through to an unmodified request
-            }
-            await route.fallback();
-          });
+          await addScopedHeaderRoute(ctx, userUrl || sitemapUrl, nonAuthHeaders, headerScope);
         },
         // Page-initiated navigations (location =, forms, iframes) never pass
         // the pre-nav check below, so apply the egress policy where the
