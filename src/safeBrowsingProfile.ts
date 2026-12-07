@@ -269,14 +269,91 @@ function getChromeExecutable(): string | null {
   return candidates.find(p => fs.existsSync(p)) ?? null;
 }
 
+// A writable ancestor would let another user rename the DB dir away and plant a substitute.
+function hasTrustedAncestors(realPath: string): boolean {
+  if (process.platform === 'win32') return true;
+  const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+  let cur = path.dirname(realPath);
+  for (;;) {
+    const st = fs.statSync(cur);
+    if (uid !== undefined && st.uid !== uid && st.uid !== 0) {
+      sbDebug(`[SafeBrowsing] Rejecting ${realPath}: ancestor ${cur} owned by uid ${st.uid}`);
+      return false;
+    }
+    if ((st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0) {
+      sbDebug(`[SafeBrowsing] Rejecting ${realPath}: ancestor ${cur} is group/world-writable`);
+      return false;
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) return true;
+    cur = parent;
+  }
+}
+
+function snapshotTrustedDirectory(src: string): string | null {
+  let stagingDir: string | undefined;
+  try {
+    const realSrc = fs.realpathSync(src);
+    const before = fs.statSync(realSrc);
+    if (!before.isDirectory() || !hasTrustedOwnerAndMode(before, realSrc)) return null;
+    if (!hasTrustedAncestors(realSrc)) return null;
+
+    stagingDir = fs.mkdtempSync(path.join(BASE_PROFILE_DIR, '.sb-extract-'));
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+    for (const file of fs.readdirSync(realSrc)) {
+      const from = path.join(realSrc, file);
+      let fd: number | undefined;
+      try {
+        fd = fs.openSync(from, flags);
+        const st = fs.fstatSync(fd);
+        if (!st.isFile() || !hasTrustedOwnerAndMode(st, from) || st.size > SB_ZIP_MAX_BYTES) {
+          sbDebug(`[SafeBrowsing] Skipping untrusted entry in DB dir: ${from}`);
+          continue;
+        }
+        fs.writeFileSync(path.join(stagingDir, file), fs.readFileSync(fd), { flag: 'wx' });
+      } catch (e) {
+        sbDebug(`[SafeBrowsing] Skipping ${from}: ${e}`);
+      } finally {
+        if (fd !== undefined) {
+          try { fs.closeSync(fd); } catch {}
+        }
+      }
+    }
+
+    const after = fs.statSync(realSrc);
+    if (after.dev !== before.dev || after.ino !== before.ino) {
+      sbDebug(`[SafeBrowsing] Rejecting ${src}: directory was replaced while copying`);
+      fs.rmSync(stagingDir, { recursive: true, force: true });
+      return null;
+    }
+    if (!isDbDir(stagingDir)) {
+      fs.rmSync(stagingDir, { recursive: true, force: true });
+      return null;
+    }
+    return stagingDir;
+  } catch (e) {
+    sbDebug(`[SafeBrowsing] Failed to snapshot ${src}: ${e}`);
+    if (stagingDir) {
+      try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch {}
+    }
+    return null;
+  }
+}
+
 type PrePopulatedSource = { dir: string; cleanup?: string };
 
-async function findPrePopulatedSource(): Promise<PrePopulatedSource | null> {
+export async function findPrePopulatedSource(): Promise<PrePopulatedSource | null> {
   const envPath = process.env.SB_PREPOPULATED_DIR;
   if (envPath) {
     const nestedDir = path.join(envPath, 'Safe Browsing');
-    if (isDbDir(nestedDir) && isOwnedAndNotWorldWritable(envPath) && isOwnedAndNotWorldWritable(nestedDir)) return { dir: nestedDir };
-    if (isDbDir(envPath) && isOwnedAndNotWorldWritable(envPath)) return { dir: envPath };
+    if (isDbDir(nestedDir) && isOwnedAndNotWorldWritable(envPath)) {
+      const snap = snapshotTrustedDirectory(nestedDir);
+      if (snap) return { dir: snap, cleanup: snap };
+    }
+    if (isDbDir(envPath) && isOwnedAndNotWorldWritable(envPath)) {
+      const snap = snapshotTrustedDirectory(envPath);
+      if (snap) return { dir: snap, cleanup: snap };
+    }
     sbDebug(`[SafeBrowsing] SB_PREPOPULATED_DIR=${envPath} rejected (missing DB or fails ownership/permission check)`);
   }
 
@@ -333,11 +410,15 @@ async function findPrePopulatedSource(): Promise<PrePopulatedSource | null> {
     );
   }
 
-  const foundDir = dirCandidates.find(d => isDbDir(d) && isOwnedAndNotWorldWritable(d));
-  if (foundDir) {
-    consoleLogger.info(`[SafeBrowsing] Using pre-populated DB from local Chrome/Chromium profile: ${foundDir}`);
+  for (const d of dirCandidates) {
+    if (!isDbDir(d)) continue;
+    const snap = snapshotTrustedDirectory(d);
+    if (snap) {
+      consoleLogger.info(`[SafeBrowsing] Using pre-populated DB from local Chrome/Chromium profile: ${d}`);
+      return { dir: snap, cleanup: snap };
+    }
   }
-  return foundDir ? { dir: foundDir } : null;
+  return null;
 }
 
 function isDbDir(dir: string): boolean {

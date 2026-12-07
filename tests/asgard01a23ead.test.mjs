@@ -2,7 +2,7 @@
 // `npm run build && npm test`. Skipped when no Playwright Chromium is installed.
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -571,5 +571,68 @@ describe('01a23ead-asgard-0009 PDF ALPN probe honours the egress lookup', () => 
     conns = 0;
     await assert.rejects(fetchPdf(true));
     assert.ok(conns >= 1);
+  });
+});
+
+const sbWorker = `
+  import fs from 'node:fs';
+  import path from 'node:path';
+  import { pathToFileURL } from 'node:url';
+  const { findPrePopulatedSource } = await import(pathToFileURL(path.resolve('dist/safeBrowsingProfile.js')).href);
+  const src = await findPrePopulatedSource();
+  let content = null;
+  let files = null;
+  if (src) {
+    files = fs.readdirSync(src.dir);
+    // Swap the source after the check, as a co-tenant on the parent dir could.
+    const db = process.env.SB_PREPOPULATED_DIR;
+    fs.renameSync(db, db + '-moved');
+    fs.mkdirSync(db);
+    fs.writeFileSync(path.join(db, 'UrlMalware.store.4_1'), 'planted');
+    content = fs.readFileSync(path.join(src.dir, 'UrlMalware.store.4_1'), 'utf8');
+    if (src.cleanup) fs.rmSync(src.cleanup, { recursive: true, force: true });
+  }
+  process.stdout.write(JSON.stringify({ found: Boolean(src), content, files }));
+`;
+
+describe('01a23ead-asgard-0010 pre-populated Safe Browsing dir is snapshotted, not re-read', { skip: process.platform === 'win32' }, () => {
+  const run = (setup) => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oobee-sb-')));
+    try {
+      const shared = path.join(dir, 'shared');
+      const db = path.join(shared, 'sb');
+      fs.mkdirSync(db, { recursive: true });
+      fs.writeFileSync(path.join(db, 'UrlMalware.store.4_1'), 'trusted');
+      fs.symlinkSync('/etc/hosts', path.join(db, 'UrlSoceng.store.4_1'));
+      setup?.(shared);
+      const home = path.join(dir, 'home');
+      fs.mkdirSync(home);
+      fs.mkdirSync(path.join(dir, 'profile'));
+      const r = spawnSync(process.execPath, ['--input-type=module', '-e', sbWorker], {
+        cwd: root,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          HOME: home,
+          SB_PROFILE_DIR: path.join(dir, 'profile'),
+          SB_PREPOPULATED_DIR: db,
+          SB_PREPOPULATED_ZIP: path.join(dir, 'none.zip'),
+        },
+      });
+      assert.equal(r.status, 0, r.stderr);
+      return JSON.parse(r.stdout.trim().split('\n').pop());
+    } finally {
+      fs.chmodSync(path.join(dir, 'shared'), 0o755);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  test('trusted dir: the copied DB is the bytes that were checked', () => {
+    assert.deepEqual(run(), { found: true, content: 'trusted', files: ['UrlMalware.store.4_1'] });
+  });
+
+  test('group-writable parent: the dir is rejected', () => {
+    const r = run(shared => fs.chmodSync(shared, 0o775));
+    assert.equal(r.found, false);
   });
 });
