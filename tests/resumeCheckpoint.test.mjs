@@ -1,12 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { ScanCheckpointCoordinator } from '../dist/resume/checkpoint.js';
 import { ScanDiscoveryQueue } from '../dist/resume/discovery.js';
 import { ScanProgressTracker } from '../dist/resume/progress.js';
+import { consoleLogger } from '../dist/logs.js';
 
 async function fixture(t, interval = 2) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-checkpoint-'));
@@ -107,9 +109,19 @@ test('the initial checkpoint retains configuration, a pending seed and all three
     discovery,
     checkpoint,
   } = await fixture(t);
+  const checkpointMessages = [];
+  t.mock.method(consoleLogger, 'info', message => {
+    // Consumers may start uploading as soon as this log arrives.
+    const published = JSON.parse(readFileSync(path.join(directory, 'latest.json'), 'utf8'));
+    assert.ok(message.startsWith(`Checkpoint published: ${published.checkpointId}; `));
+    assert.ok(message.includes('scanId=scan-001, outcomes=0, scanned=0, findings=0, reason=initial'));
+    checkpointMessages.push(message);
+    return consoleLogger;
+  });
   await discovery.queue.addRequest({ url: configuration.entryUrl });
   progress.discover(configuration.entryUrl);
   await checkpoint.initialize();
+  assert.equal(checkpointMessages.length, 1);
   const saved = await latest(directory);
   assert.equal(saved.manifest.reason, 'initial');
   assert.equal(saved.manifest.outcomeCount, 0);

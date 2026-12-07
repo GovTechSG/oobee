@@ -4,6 +4,7 @@ import { copyFile, mkdir, open, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
+import { consoleLogger } from '../logs.js';
 import type { AutoscaledPool } from 'crawlee';
 import type { ScanDiscoveryQueue } from './discovery.js';
 import type { PageProgress, PageProgressStatus, ScanProgressTracker } from './progress.js';
@@ -220,8 +221,8 @@ export class ScanCheckpointCoordinator {
       await this.writeJson(pointerTemporaryPath, latest);
       await rename(pointerTemporaryPath, path.join(scanDirectory, 'latest.json'));
       this.publishedOutcomeCount = manifest.outcomeCount;
-      console.log(
-        `[resume-poc] Checkpoint published: ${checkpointId}; outcomes=${manifest.outcomeCount}, scanned=${counts.scanned}, findings=${findings.size} (${reason})`,
+      consoleLogger.info(
+        `Checkpoint published: ${checkpointId}; scanId=${scanId}, outcomes=${manifest.outcomeCount}, scanned=${counts.scanned}, findings=${findings.size}, reason=${reason}`,
       );
     } finally {
       await rm(staging, { recursive: true, force: true }).catch(() => {});
