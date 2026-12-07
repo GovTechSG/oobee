@@ -65,9 +65,13 @@ jobs:
             oobee-portable-windows.zip
             oobee-portable-windows.zip.sha256
 
-  mac-install-oobee:
+  # Build and signing are separate jobs: npm install runs third-party
+  # lifecycle scripts, and within one job they could persist into the signing
+  # steps (GITHUB_ENV/GITHUB_PATH, exported shell functions, a background
+  # process reading the keychain). This job has no environment or secrets; the
+  # signing job runs on a fresh runner and never executes npm or node.
+  mac-build-oobee:
     runs-on: macos-latest
-    environment: macos
 
     steps:
       - name: Clean Workspace Folder
@@ -113,9 +117,39 @@ jobs:
           if [ "$(uname -m)" = "arm64" ]; then node_dir=nodejs-mac-arm64; else node_dir=nodejs-mac-x64; fi
           (cd oobee && "../${node_dir}/bin/node" -e "require('@napi-rs/canvas'); console.log('@napi-rs/canvas loads on ' + process.arch)")
 
-      # Signing secrets are scoped to this step only, so the earlier npm
-      # install/build steps (which run third-party lifecycle scripts) never
-      # have them in their environment.
+      - name: Archive unsigned workspace
+        run: |
+          zip -q -y -r "$RUNNER_TEMP/oobee-unsigned-mac.zip" ./
+
+      - name: Upload unsigned workspace
+        uses: actions/upload-artifact@v4
+        with:
+          name: oobee-unsigned-mac
+          path: ${{ runner.temp }}/oobee-unsigned-mac.zip
+          retention-days: 1
+
+  mac-sign-oobee:
+    needs: mac-build-oobee
+    runs-on: macos-latest
+    environment: macos
+
+    steps:
+      - name: Clean Workspace Folder
+        run: |
+          rm -rf ./* || true
+          rm -rf ./.??* || true
+
+      - name: Download unsigned workspace
+        uses: actions/download-artifact@v4
+        with:
+          name: oobee-unsigned-mac
+          path: ${{ runner.temp }}/unsigned
+
+      - name: Unpack unsigned workspace
+        run: |
+          unzip -q "$RUNNER_TEMP/unsigned/oobee-unsigned-mac.zip" -d "$GITHUB_WORKSPACE"
+          rm -rf "$RUNNER_TEMP/unsigned"
+
       - name: Decode & import certs into temporary keychain
         env:
           CER_B64:     ${{ secrets.ORG_DEVELOPER_ID_APPLICATION_CERT_CER }}
