@@ -33,6 +33,7 @@ import {
   getOperatorHeaderScope,
   hasCredentialHeaders,
   makeHeaderScopeMatcher,
+  splitAuthHeaders,
 } from './crawlers/commonCrawlerFunc.js';
 import { Answers } from './index.js';
 import { consoleLogger } from './logs.js';
@@ -268,13 +269,23 @@ const scanInit = async (argvs: Answers): Promise<string> => {
         data.entryUrl,
         headerScope === 'origin' ? 'origin' : 'site',
       );
+      // Authorization is bound to the exact entry origin, so a redirect to
+      // another origin (even same-site) must not inherit it.
+      const hasAuthorization = Boolean(splitAuthHeaders(data.extraHTTPHeaders).authHeader);
+      const sameOrigin = (() => {
+        try {
+          return new URL(res.url).origin === new URL(data.entryUrl).origin;
+        } catch {
+          return false;
+        }
+      })();
       if (
         res.url !== data.entryUrl &&
         hasCredentialHeaders(data.extraHTTPHeaders) &&
-        !inCredentialScope(res.url)
+        (!inCredentialScope(res.url) || (hasAuthorization && !sameOrigin))
       ) {
         const msg =
-          'Refusing to scan: entry URL redirected to a different site while credentials are configured. Scan the final URL directly instead.';
+          'Refusing to scan: entry URL redirected to a different site or origin while credentials are configured. Scan the final URL directly instead.';
         printMessage([msg], messageOptions);
         consoleLogger.info(`${msg} (${res.url})`);
         cleanUpAndExit(statuses.systemError.code);

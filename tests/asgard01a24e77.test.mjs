@@ -2,6 +2,7 @@
 // `npm run build && npm test`. Skipped when no Playwright Chromium is installed.
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -152,5 +153,65 @@ describe('01a24e77-asgard-0002: credential headers are not replayed on redirect 
     const page = await ctx.newPage();
     await assert.rejects(page.goto(`${deadOrigin}/`));
     await ctx.close();
+  });
+});
+
+const runCli = (args, env = {}) =>
+  new Promise(resolve => {
+    const outRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'e77-cli-'));
+    const child = spawn(
+      process.execPath,
+      [path.join(root, 'dist', 'cli.js'), ...args, '-h', 'yes', '-g', 'yes', '-k', 'Oobee Test:accessibility@tech.gov.sg', '-e', outRoot],
+      { cwd: root, env: { ...process.env, OOBEE_DISABLE_TELEMETRY: '1', OOBEE_VALIDATE_URL: '1', ...env } },
+    );
+    let log = '';
+    child.stdout.on('data', d => { log += d; });
+    child.stderr.on('data', d => { log += d; });
+    const timer = setTimeout(() => child.kill('SIGKILL'), 120_000);
+    child.on('close', code => {
+      clearTimeout(timer);
+      fs.rmSync(outRoot, { recursive: true, force: true });
+      resolve({ code, log });
+    });
+  });
+
+describe('01a24e77-asgard-0003: entry redirect to another origin is refused when Authorization is set', async () => {
+  const skip = !(await hasChromium());
+  let target;
+  let entry;
+  let targetAuth;
+
+  before(async () => {
+    if (skip) return;
+    targetAuth = [];
+    target = await listen((req, res) => {
+      targetAuth.push(req.headers.authorization || null);
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<title>t</title><main>target</main>');
+    });
+    // Same site (127.0.0.1), different origin (port).
+    entry = await listen((req, res) => {
+      res.writeHead(302, { Location: `http://127.0.0.1:${target.address().port}/` });
+      res.end();
+    });
+  });
+
+  after(() => {
+    entry?.close();
+    target?.close();
+  });
+
+  const entryUrl = () => `http://127.0.0.1:${entry.address().port}/`;
+
+  test('Authorization: refused', { skip }, async () => {
+    const { code, log } = await runCli(['-c', '2', '-u', entryUrl(), '-m', 'Authorization Bearer SECRET']);
+    assert.match(log, /redirected to a different site or origin/);
+    assert.notEqual(code, 0);
+  });
+
+  test('same-site non-Authorization credential header: still accepted', { skip }, async () => {
+    const { code, log } = await runCli(['-c', '2', '-u', entryUrl(), '-m', 'X-Api-Key k']);
+    assert.doesNotMatch(log, /Refusing to scan/);
+    assert.equal(code, 0);
   });
 });
