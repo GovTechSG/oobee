@@ -14,10 +14,12 @@ import { formatInspectPresetScanDate } from '../inspectPresetScan.js';
 import { formatAboutStartTime } from '../mergeAxeResults.js';
 import { sanitizeReportTitle } from '../reportMetadata/reportMetadata.js';
 import { ItemsStore } from './itemsStore.js';
+import { writeJsonFileAndCompressedJsonFile } from './jsonArtifacts.js';
 import { mergeScanResults } from './mergeScanResults.js';
 import type { MergeMetadata, MergedScanResults, ScanResultPair } from './mergeScanResults.js';
-import { writeReportArtifacts } from './reportArtifacts.js';
-import type { AllIssues } from './types.js';
+import { writeHTML, writeReportArtifacts } from './reportArtifacts.js';
+import itemTypeDescription from '../constants/itemTypeDescription.js';
+import type { AllIssues, PageInfo, RuleInfo } from './types.js';
 
 export type GenerateReportsOptions = {
   results: readonly ScanResultPair[];
@@ -36,13 +38,30 @@ export type GeneratedReports = {
   mergeMetadata: MergeMetadata;
 };
 
+export type GeneratedHtmlPreview = {
+  outputDirectory: string;
+  htmlPath: string;
+  htmlOnly: true;
+};
+
+type ReportInput = {
+  scanData: Record<string, unknown> &
+    Pick<
+      MergedScanResults['scanData'],
+      | 'startTime'
+      | 'endTime'
+      | 'pagesScanned'
+      | 'pagesNotScanned'
+      | 'totalPagesScanned'
+      | 'totalPagesNotScanned'
+      | 'totalItems'
+    >;
+  scanItems: MergedScanResults['scanItems'];
+};
+
 /** Restore runtime-only functions and current template reference maps after JSON merging. */
-function prepareReport(merged: MergedScanResults, storagePath: string): AllIssues {
-  const {
-    startTime,
-    endTime: savedEndTime,
-    ...savedMetadata
-  } = merged.scanData;
+function prepareReport(merged: ReportInput, storagePath: string): AllIssues {
+  const { startTime, endTime: savedEndTime, ...savedMetadata } = merged.scanData;
   const metadata = savedMetadata as Partial<AllIssues>;
   const { oobeeAppVersion: _version, ...items } = merged.scanItems;
   const endTime = new Date(savedEndTime);
@@ -59,7 +78,7 @@ function prepareReport(merged: MergedScanResults, storagePath: string): AllIssue
     deviceChosen: metadata.deviceChosen ?? 'Desktop',
     viewport: metadata.viewport ?? metadata.deviceChosen ?? 'Desktop',
     formatAboutStartTime,
-    isCustomFlow: false,
+    isCustomFlow: metadata.scanType === ScannerTypes.CUSTOM,
     customFlowLabel: metadata.customFlowLabel ?? '',
     isInspectPresetScan: metadata.isInspectPresetScan ?? false,
     inspectPresetScanDate: formatInspectPresetScanDate(endTime),
@@ -168,4 +187,188 @@ export async function generateReports({
   } finally {
     await itemsStore.cleanup();
   }
+}
+
+/** Regenerate report.html from saved results to preview EJS/CSS changes without rescanning. */
+export async function generateHtmlPreview({
+  result,
+  outputDirectory,
+}: {
+  result: ScanResultPair;
+  outputDirectory: string;
+}): Promise<GeneratedHtmlPreview> {
+  if (typeof outputDirectory !== 'string' || !outputDirectory.trim()) {
+    throw new Error('An output directory is required.');
+  }
+
+  if (
+    !result?.scanData ||
+    !result.scanItems ||
+    typeof result.scanData !== 'object' ||
+    typeof result.scanItems !== 'object' ||
+    Array.isArray(result.scanData) ||
+    Array.isArray(result.scanItems)
+  ) {
+    throw new Error('HTML preview requires one saved scanData / scanItems pair.');
+  }
+
+  const data = structuredClone(result.scanData);
+  const savedItems = structuredClone(result.scanItems);
+  const count = (value: unknown, fallback: number): number =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
+  const entries = (value: unknown): [string, Record<string, unknown>][] => {
+    if (!value || typeof value !== 'object') {
+      return [];
+    }
+
+    return Object.entries(value).map(([key, entry]) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        throw new Error('Invalid rule or page in saved HTML preview data.');
+      }
+
+      return [key, entry as Record<string, unknown>];
+    });
+  };
+
+  const category = (name: keyof AllIssues['items']): AllIssues['items'][typeof name] => {
+    const raw = savedItems[name] as Record<string, unknown> | undefined;
+    const rules = entries(raw?.rules).map(([key, rule]) => {
+      const pagesAffected = entries(rule.pagesAffected).map(([url, page]) => ({
+        ...page,
+        url: typeof page.url === 'string' ? page.url : url,
+        pageTitle: typeof page.pageTitle === 'string' ? page.pageTitle : '',
+        itemsCount: count(page.itemsCount, Array.isArray(page.items) ? page.items.length : 0),
+      })) as PageInfo[];
+
+      return {
+        ...rule,
+        rule: typeof rule.rule === 'string' ? rule.rule : key,
+        description: typeof rule.description === 'string' ? rule.description : key,
+        axeImpact: typeof rule.axeImpact === 'string' ? rule.axeImpact : '',
+        helpUrl: typeof rule.helpUrl === 'string' ? rule.helpUrl : '',
+        conformance: Array.isArray(rule.conformance) ? rule.conformance : [],
+        pagesAffected,
+        pagesAffectedCount: pagesAffected.length,
+        totalItems: count(
+          rule.totalItems,
+          pagesAffected.reduce((sum, page) => sum + (page.itemsCount ?? 0), 0),
+        ),
+      } as RuleInfo;
+    });
+
+    return {
+      description:
+        typeof raw?.description === 'string' ? raw.description : itemTypeDescription[name],
+      totalItems: count(
+        raw?.totalItems,
+        rules.reduce((sum, rule) => sum + rule.totalItems, 0),
+      ),
+      totalRuleIssues: count(raw?.totalRuleIssues, rules.length),
+      rules,
+    };
+  };
+
+  const items: AllIssues['items'] = {
+    mustFix: category('mustFix'),
+    goodToFix: category('goodToFix'),
+    needsReview: category('needsReview'),
+    passed: category('passed'),
+  };
+
+  if (savedItems.passed === undefined) {
+    const detail = data.scanPagesDetail as
+      | { pagesAffected?: unknown[]; pagesNotAffected?: unknown[] }
+      | undefined;
+    const byRule = new Map<string, RuleInfo>();
+    const descriptions: Readonly<Record<string, string>> = a11yRuleShortDescriptionMap;
+    for (const [key, summary] of entries([
+      ...(detail?.pagesAffected ?? []),
+      ...(detail?.pagesNotAffected ?? []),
+    ])) {
+      for (const [, issue] of entries(summary.typesOfIssues)) {
+        const occurrences = count(issue.occurrencesPassed, 0);
+
+        if (!occurrences || typeof issue.ruleId !== 'string') {
+          continue;
+        }
+
+        const rule: RuleInfo = byRule.get(issue.ruleId) ?? {
+          rule: issue.ruleId,
+          description: descriptions[issue.ruleId] ?? issue.ruleId,
+          axeImpact: '',
+          helpUrl: '',
+          conformance: Array.isArray(issue.wcagConformance)
+            ? (issue.wcagConformance as string[])
+            : [],
+          totalItems: 0,
+          pagesAffectedCount: 0,
+          pagesAffected: [],
+        };
+        rule.totalItems += occurrences;
+        rule.pagesAffected.push({
+          url: String(summary.url ?? key),
+          actualUrl: String(summary.url ?? key),
+          pageTitle: String(summary.pageTitle ?? ''),
+          itemsCount: occurrences,
+        });
+        rule.pagesAffectedCount = rule.pagesAffected.length;
+        byRule.set(rule.rule, rule);
+      }
+    }
+    items.passed.rules = [...byRule.values()];
+    items.passed.totalRuleIssues = byRule.size;
+    items.passed.totalItems = items.passed.rules.reduce((sum, rule) => sum + rule.totalItems, 0);
+  }
+
+  const pagesScanned = Array.isArray(data.pagesScanned) ? (data.pagesScanned as PageInfo[]) : [];
+  const pagesNotScanned = Array.isArray(data.pagesNotScanned)
+    ? (data.pagesNotScanned as PageInfo[])
+    : [];
+  const startTime = new Date(String(data.startTime));
+  const endTime = new Date(String(data.endTime));
+
+  if (!Number.isFinite(startTime.getTime()) || !Number.isFinite(endTime.getTime())) {
+    throw new Error('HTML preview requires valid saved startTime and endTime values.');
+  }
+
+  const storagePath = path.resolve(outputDirectory);
+  const allIssues = prepareReport(
+    {
+      scanData: {
+        ...data,
+        startTime: startTime.toISOString(),
+        endTime: endTime.toISOString(),
+        pagesScanned,
+        pagesNotScanned,
+        totalPagesScanned: count(data.totalPagesScanned, pagesScanned.length),
+        totalPagesNotScanned: count(data.totalPagesNotScanned, pagesNotScanned.length),
+        totalItems: count(
+          data.totalItems,
+          Object.values(items).reduce((sum, item) => sum + item.totalItems, 0),
+        ),
+      },
+      scanItems: { ...items, oobeeAppVersion: String(data.oobeeAppVersion ?? '') },
+    },
+    storagePath,
+  );
+  await fs.mkdir(path.dirname(storagePath), { recursive: true });
+  await fs.mkdir(storagePath);
+  const temporary = await fs.mkdtemp(path.join(storagePath, '.html-preview-'));
+
+  try {
+    const { items: _items, ...scanData } = allIssues;
+    const { base64FilePath } = await writeJsonFileAndCompressedJsonFile(
+      scanData,
+      temporary,
+      'scanData',
+    );
+    await writeHTML(allIssues, storagePath, 'report', base64FilePath);
+  } finally {
+    await fs.rm(temporary, { recursive: true, force: true });
+  }
+  return {
+    outputDirectory: storagePath,
+    htmlPath: path.join(storagePath, 'report.html'),
+    htmlOnly: true,
+  };
 }

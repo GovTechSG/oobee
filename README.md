@@ -593,7 +593,7 @@ Each checkpoint contains all three stores together: a SQLite backup, exported Cr
 }
 ```
 
-Publication writes into a temporary directory, flushes its files and renames it to its final snapshot name. Only then is a temporary latest pointer written and renamed to `latest.json`. A failed publication leaves the previous complete pointer available and stops the tracked scan. A complete snapshot whose pointer update failed may remain unreferenced; it does not replace the previous checkpoint. Earlier snapshots remain available. Working files and checkpoints require retained disk storage; S3 publication comes later.
+Publication writes into a temporary directory, flushes its files and renames it to its final snapshot name. Only then is a temporary latest pointer written and renamed to `latest.json`. A failed publication leaves the previous complete pointer available and stops the tracked scan. A complete snapshot whose pointer update failed may remain unreferenced; it does not replace the previous checkpoint. Earlier snapshots remain available. Working files and checkpoints require retained disk storage. For cloud use, the wrapper owns uploading/downloading complete checkpoints; Oobee restores the downloaded local files. See [the resume roadmap](RESUME_MILESTONES.md).
 
 The POC supports HTML-only website scans with local checkpoint restore. Reusing an existing checkpoint directory for a new scan is refused. `--resume-preview` remains read-only; S3 and other scanner types currently support previews only when opting into this POC. Retained findings are loaded into the existing report dataset alongside new results. The shared report writer, independent result-pair merger and `generateReports()` entry point are described under Development and Testing Helpers.
 
@@ -680,9 +680,25 @@ The flow is:
 
 For the default interruption demo, expect `resume.scan.restored`, two `Retained findings; skip axe` messages for Pages 1 and 2, and new successful scans for Pages 3, 4 and 5. The final checkpoint contains five successful findings. Page 3's newer working result is deliberately discarded in favor of the published checkpoint, matching the planned cloud recovery flow.
 
-Use one active worker per scan ID. Restore always starts from the published checkpoint; newer local working files are not reused. Local interruption recovery and repeated-resume/failure verification are described here and below. Other scanner types, the standalone report runner and S3 recovery follow separately. Checkpoints currently retain findings JSON; screenshot and DOM capture assets are not included yet.
+Use one active worker per scan ID. Restore always starts from the published checkpoint; newer local working files are not reused. Local interruption recovery and repeated-resume/failure verification are described here and below. Other scanner types and wrapper-managed cloud recovery follow separately. The standalone report command is documented below. Checkpoints currently retain findings JSON; screenshot and DOM capture assets are not included yet.
 
 Later milestone note: benchmark restore time and total findings size with 1,000+ pages. Consider validating and copying each findings JSON into staging in a single source-file read to reduce disk I/O. Retain the current POC checks and ensure every referenced findings file is validated before replacing `working/`.
+
+Post-milestone TODO: after the end-to-end resume milestones are complete, revisit
+large-data correctness for both resumed reports and independent result merging.
+Preserve the existing streamed output while reviewing:
+
+- Whole-file JSON reads/parsing and loading multiple inputs together.
+- In-memory merging/cloning before disk-backed item storage; consider streamed
+  parsing and disk-backed selection/staging.
+- Large individual pages, rules, HTML groups and discovery snapshot serialization.
+- Browser reassembly, decompression and parsing of the embedded report payload.
+- Byte-size stress tests near the previous `Invalid string length` failure, with
+  memory measurements and both single-large-item and multiple-large-input cases.
+
+The 1,005-page fixture does not establish arbitrary-size safety. Base64/chunking
+and a larger Node heap do not remove per-string limits. This TODO is deferred
+until the agreed milestones are finished and is separate from restore I/O tuning.
 
 ### Resume POC: verify failure retries and repeated resumes
 
@@ -1066,8 +1082,7 @@ console.log(merged.scanData.mergeMetadata);
   URLs and warnings. If passed counts are unavailable, `totalItems` contains only
   known occurrences and `passedCountsComplete` is false. These limitations survive
   merging an already-merged pair again.
-- Input JSON is parsed in memory. Screenshot/DOM assets are not copied. The existing
-  HTML-only runner remains available until its planned replacement in milestone 12.
+- Input JSON is parsed in memory. Screenshot/DOM assets are not copied. The report command below generates files from these result pairs.
 
 Verify the merger and its compatibility with real exported report data:
 
@@ -1121,8 +1136,8 @@ Normal / resumed scan → generateArtifacts() → writeReportArtifacts()
 Exported result pairs → generateReports() → mergeScanResults() → writeReportArtifacts()
 ```
 
-The CLI scan/resume commands and existing HTML-only runner are unchanged here.
-Runner replacement follows in milestone 12. Parsed input pairs and merge selection
+The CLI scan/resume commands retain their existing flow. The report command is
+documented in milestone 12 below. Parsed input pairs and merge selection
 are still held in memory; this milestone verifies a 1,005-page fixture rather than
 claiming streaming JSON input or a fixed memory bound.
 
@@ -1147,14 +1162,70 @@ PDF text and opens the HTML in the browser to verify decoded totals. It is exclu
 from `npm test`. The real CLI/axe/resume fixture remains
 `tests/resumeRetries.browser.test.mjs`.
 
-### Generate new HTML
-When working on EJS (HTML, CSS, JS), use the following helper script to test your changes so that you do not need to run a full scan to get the new report in results directory.
+### Generate reports from the command line (resume milestone 12)
 
-It uses the existing report *.json files for the embedded HTML dataset.
+Build once, then use the common report command instead of the former HTML-only
+runners. By default it generates HTML, PDF, CSV and JSON through `generateReports()`;
+`--html-only` supports template previews from a single saved snapshot:
 
+```sh
+npm run build
+
+# Regenerate one exported report into a fresh folder.
+npm run reports:generate -- ./results/first-report \
+  --output-dir ./results/regenerated-001 --browser chrome
+
+# Merge multiple exported reports and generate all report formats.
+npm run reports:generate -- ./results/first-report ./results/second-report \
+  --output-dir ./results/merged-001 --browser chrome
+
+# Use the combined JSON pair written by mergeScanResults(), or a JSON array of pairs.
+npm run reports:generate -- ./merged-results.json \
+  --output-dir ./results/regenerated-002 --browser chrome
+
+npm run reports:generate -- --help
 ```
-npx tsx dev/runGenerateJustHtmlReport.ts results/<report directory>
+
+Each input directory must contain `scanData.json` and full `scanItems.json`.
+Alternatively, supply a JSON file containing `{ "scanData": ..., "scanItems": ... }`
+or a non-empty array of those pairs. Directory and JSON-file inputs can be mixed.
+Raw Crawlee storage folders and checkpoint directories are not exported result pairs.
+
+For CSS, HTML or EJS template previews, older exports may contain only
+`itemsCount` and `htmlGroups`, rather than full per-page findings. Use HTML-only
+mode to render one saved report without rescanning or launching a PDF browser:
+
+```sh
+npm run build && npm run reports:regenerate-html-only -- ./results/first-report \
+  --output-dir ./results/css-preview-001
 ```
+
+The `reports:regenerate-html-only` script supplies `--html-only` automatically.
+This mode preserves the saved counts and HTML groups and refreshes template
+reference maps from the current code. It writes only `report.html`. It accepts
+exactly one result pair and does not merge inputs or generate CSV/PDF/JSON.
+Full report generation still requires complete non-passed findings; grouped
+representatives cannot safely reconstruct every original occurrence or message.
+
+`--output-dir` / `-o` is required and must identify a new folder. `--browser` / `-b`
+accepts `chrome`, `chromium` or `msedge`; PDF generation requires an available browser.
+JSON output is enabled by default; add `--no-json` to remove JSON/base64 files after
+embedding their data in the HTML. Inputs are preserved. Merge policies and passed
+count requirements are the same as the modules documented above.
+
+A successful command prints a `reports.generated` JSON event with the input paths,
+output paths and merge metadata. Argument, input, merge or generation errors exit
+with code 1. The command generates report files; it does not perform a crawl.
+
+This replaces `dev/runGenerateJustHtmlReport.ts` and
+`src/runGenerateJustHtmlReport.ts`. The existing `generateHtmlReport()` helper is
+retained for the deferred codebase refactoring review. No `tsx` installation is
+needed for the new compiled runner.
+
+After building, run `node --use-system-ca --test tests/runGenerateReports.test.mjs`
+for command tests. They run real child processes and writers with a mocked PDF
+browser. The manual `tests/generateReports.browser.test.mjs` suite now uses the
+command with a JSON array input, real Chrome PDF generation and HTML verification.
 
 ### Update the CLI help in the READMEs
 The CLI help blocks in `README.md` (English) and `README.ja.md` (Japanese) are generated from the built CLI. After changing CLI options or `src/i18n/locales/*/cli.json`, regenerate them:

@@ -99,7 +99,7 @@ const writeHTML = async (
   storagePath: string,
   htmlFilename = 'report',
   scanDetailsFilePath: string,
-  scanItemsFilePath: string,
+  _scanItemsFilePath?: string,
 ): Promise<void> => {
   const htmlFilePath = await compileHtmlWithEJS(allIssues, storagePath, htmlFilename);
   const { topFilePath, bottomFilePath } = await splitHtmlAndCreateFiles(htmlFilePath, storagePath);

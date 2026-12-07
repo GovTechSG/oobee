@@ -1,23 +1,26 @@
 // Manual verification: synthetic scan findings, real report rendering and Chrome PDF.
 // This checks reports, not a 1,005-page axe crawl. Excluded from npm test.
 import { test } from 'node:test';
+import { execFile } from 'node:child_process';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 import { createReportResults } from './fixtures/reportResults.mjs';
 
 process.env.OOBEE_DISABLE_TELEMETRY = '1';
 process.env.PROXY_API_BASE_URL = '';
-const { generateReports } = await import('../dist/mergeAxeResults/generateReports.js');
+const execFileAsync = promisify(execFile);
+const runner = fileURLToPath(new URL('../dist/runGenerateReports.js', import.meta.url));
 const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
 const browser =
   process.env.OOBEE_REPORT_TEST_BROWSER || (process.platform === 'linux' ? 'chromium' : 'chrome');
 
 test(
-  'real Chrome renders a 1,005-page merged report and matching PDF/CSV/JSON',
+  'report command renders a 1,005-page merged report and matching PDF/CSV/JSON with real Chrome',
   { timeout: 180_000 },
   async t => {
     const directory = process.env.OOBEE_REPORT_TEST_DIR
@@ -33,11 +36,25 @@ test(
       largeHtml: true,
       omitPassed: true,
     });
-    const generated = await generateReports({
-      results,
-      outputDirectory: path.join(directory, 'report'),
-      preferredBrowser: browser,
-    });
+    const input = path.join(directory, 'results.json');
+    await fs.writeFile(input, JSON.stringify(results));
+    const { stdout, stderr } = await execFileAsync(
+      process.execPath,
+      [
+        '--use-system-ca',
+        runner,
+        input,
+        '--output-dir',
+        path.join(directory, 'report'),
+        '--browser',
+        browser,
+      ],
+      { timeout: 120_000, maxBuffer: 4 * 1024 * 1024 },
+    );
+    await fs.writeFile(path.join(directory, 'command.log'), stdout + stderr);
+    const event = stdout.split('\n').find(line => line.startsWith('{"event":"reports.generated"'));
+    assert.ok(event, stdout);
+    const generated = JSON.parse(event);
     const data = JSON.parse(await fs.readFile(generated.scanDataPath, 'utf8'));
     const items = JSON.parse(await fs.readFile(generated.scanItemsPath, 'utf8'));
     assert.equal(data.totalPagesScanned, expected.scanned);
