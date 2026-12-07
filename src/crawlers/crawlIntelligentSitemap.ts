@@ -14,7 +14,10 @@ import {
   launchPersistentSafeContext,
   isRefusedRedirectTarget,
   isRefusedNavigation,
+  isInternalOrLoopbackUrl,
 } from '../constants/common.js';
+import { withEgressProxy } from './guards/egressProxy.js';
+import { addUrlGuardScript } from './guards/urlGuard.js';
 import { register } from '../utils.js';
 
 const crawlIntelligentSitemap = async (
@@ -65,7 +68,10 @@ const crawlIntelligentSitemap = async (
     const homeUrl = getHomeUrl(link);
     let sitemapLink = '';
 
-    const launchOptions = getPlaywrightLaunchOptions(browser);
+    // The probe only needs a status code, so run with JavaScript off and route
+    // through the egress proxy and URL guard like the robots.txt fetch does.
+    const entryIsInternal = await isInternalOrLoopbackUrl(url);
+    const launchOptions = await withEgressProxy(getPlaywrightLaunchOptions(browser), entryIsInternal);
     const { authHeader, nonAuthHeaders, httpCredentials } = splitAuthHeaders(extraHTTPHeaders, link);
     let context;
     let browserInstance;
@@ -81,6 +87,7 @@ const crawlIntelligentSitemap = async (
       const effectiveUserDataDirectory = userDataDirectory || '';
       context = await launchPersistentSafeContext(effectiveUserDataDirectory, {
         ...launchOptions,
+        javaScriptEnabled: false,
         ...(httpCredentials && { httpCredentials }),
         ...(process.env.OOBEE_USER_AGENT && { userAgent: process.env.OOBEE_USER_AGENT }),
       });
@@ -89,6 +96,7 @@ const crawlIntelligentSitemap = async (
       browserInstance = await constants.launcher.launch(launchOptions);
       register(browserInstance as unknown as { close: () => Promise<void> });
       context = await browserInstance.newContext({
+        javaScriptEnabled: false,
         ...(httpCredentials && { httpCredentials }),
         ...(process.env.OOBEE_USER_AGENT && { userAgent: process.env.OOBEE_USER_AGENT }),
       });
@@ -100,6 +108,11 @@ const crawlIntelligentSitemap = async (
     if (nonAuthHeaders) {
       await addScopedHeaderRoute(context, link, nonAuthHeaders);
     }
+    // Registered after the credential routes so it runs first.
+    addUrlGuardScript(context, {
+      fallbackUrl: link,
+      refuseNavigation: (target: string) => isRefusedRedirectTarget(url, target),
+    });
 
     const page = await context.newPage();
 

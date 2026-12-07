@@ -215,3 +215,61 @@ describe('01a24e77-asgard-0003: entry redirect to another origin is refused when
     assert.equal(code, 0);
   });
 });
+
+describe('01a24e77-asgard-0004: the intelligent-scan sitemap probe runs without JavaScript', async () => {
+  const skip = !(await hasChromium());
+
+  const scan = async handler => {
+    const hits = [];
+    const server = await listen((req, res) => {
+      hits.push(req.url);
+      handler(req, res);
+    });
+    try {
+      const { code, log } = await runCli(
+        ['-c', '4', '-u', `http://127.0.0.1:${server.address().port}/`, '-p', '1', '-a', 'none'],
+        { OOBEE_VALIDATE_URL: '' },
+      );
+      return { code, log, hits };
+    } finally {
+      server.close();
+    }
+  };
+  const page = res => {
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end('<html lang="en"><title>t</title><main><h1>home</h1></main></html>');
+  };
+
+  test('a script in the probed sitemap response never runs', { skip }, async () => {
+    const { code, hits } = await scan((req, res) => {
+      if (req.url === '/sitemap.xml') {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end('<html><body><script>new Image().src = "/beacon-js"</script></body></html>');
+        return;
+      }
+      page(res);
+    });
+    assert.equal(code, 0);
+    assert.ok(hits.includes('/sitemap.xml'), JSON.stringify(hits));
+    assert.ok(!hits.some(h => h.startsWith('/beacon-js')), JSON.stringify(hits));
+  });
+
+  test('probe status handling is unchanged: 404 moves on, 200 stops', { skip }, async () => {
+    const { code, hits } = await scan((req, res) => {
+      if (req.url === '/sitemap.xml') {
+        res.writeHead(404, { 'content-type': 'text/html' });
+        res.end('<html><body>not found</body></html>');
+        return;
+      }
+      if (req.url === '/sitemap/sitemap.xml') {
+        res.writeHead(200, { 'content-type': 'application/xml' });
+        res.end('<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></urlset>');
+        return;
+      }
+      page(res);
+    });
+    assert.equal(code, 0);
+    assert.ok(hits.includes('/sitemap/sitemap.xml'), JSON.stringify(hits));
+    assert.ok(!hits.includes('/sitemap-index.xml'), JSON.stringify(hits));
+  });
+});
