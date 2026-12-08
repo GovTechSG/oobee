@@ -395,24 +395,6 @@ type OverlayOpts = {
   maxPagesToScan?: number;
 };
 
-export const updateMenu = async (page, urlsCrawled) => {
-  log(`Overlay menu: updating: ${page.url()}`);
-  await page.evaluate(
-    vars => {
-      const shadowHost = document.querySelector('#oobeeShadowHost');
-      if (shadowHost) {
-        const p = shadowHost.shadowRoot.querySelector('#oobee-p-pages-scanned');
-        if (p) {
-          p.textContent = `Pages Scanned: ${vars.urlsCrawled.scanned.length}`;
-        }
-      }
-    },
-    { urlsCrawled },
-  );
-
-  consoleLogger.info(`Overlay menu updated`);
-};
-
 export const addOverlayMenu = async (
   page,
   urlsCrawled,
@@ -1600,7 +1582,9 @@ export const addOverlayMenu = async (
         document.documentElement.classList.remove('oobee-snap');
         const shadowHost = document.createElement('div');
         shadowHost.id = 'oobeeShadowHost';
-        const shadowRoot = shadowHost.attachShadow({ mode: 'open' });
+        // Closed and created in the isolated world: page scripts get no
+        // reference to the scanned-page history rendered inside it.
+        const shadowRoot = shadowHost.attachShadow({ mode: 'closed' });
 
         shadowRoot.adoptedStyleSheets = [sheet];
 

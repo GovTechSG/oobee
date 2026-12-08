@@ -403,6 +403,65 @@ describe('01a25427-asgard-0009: a remote sitemap cannot list file: or other non-
   });
 });
 
+describe('01a25427-asgard-0010: page scripts cannot read the overlay scanned-page history', () => {
+  test('the list renders in a shadow root the main world cannot reach', async t => {
+    if (!(await hasChromium())) return t.skip('no Playwright Chromium available');
+    const { addOverlayMenu } = await load('crawlers/custom/utils.js');
+    const { createOverlayWorld } = await load('crawlers/custom/overlayWorld.js');
+    const secret = 'https://intranet.example/admin/users?token=SECRET123';
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      await page.route('http://third-party.test/**', r =>
+        r.fulfill({
+          contentType: 'text/html',
+          body: `<html><head><title>t</title><script>
+            window.__roots = [];
+            const orig = Element.prototype.attachShadow;
+            Element.prototype.attachShadow = function (o) { const r = orig.call(this, o); window.__roots.push(r); return r; };
+          </script></head><body><main><h1>Third party</h1></main></body></html>`,
+        }),
+      );
+      await page.goto('http://third-party.test/');
+      const world = await createOverlayWorld(page, {
+        handleOnScanClick: () => null,
+        handleOnStopClick: () => null,
+        updateMenuPos: () => null,
+      });
+      assert.ok(world);
+      await addOverlayMenu(
+        page,
+        { scanned: [{ url: secret, pageTitle: 'Admin users SECRET123' }] },
+        'RIGHT',
+        { inProgress: false, collapsed: false },
+        world,
+      );
+      const seen = await page.evaluate(() => {
+        const host = document.getElementById('oobeeShadowHost');
+        return {
+          host: !!host,
+          shadowRoot: host ? host.shadowRoot : 'no host',
+          hooked: window.__roots.length,
+          text: document.documentElement.innerHTML.includes('SECRET123') || document.body.innerText.includes('SECRET123'),
+        };
+      });
+      assert.deepEqual(seen, { host: true, shadowRoot: null, hooked: 0, text: false });
+
+      const cdp = await page.context().newCDPSession(page);
+      const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
+      const texts = [];
+      const walk = n => {
+        if (n.nodeType === 3) texts.push(n.nodeValue);
+        [...(n.children || []), ...(n.shadowRoots || [])].forEach(walk);
+      };
+      walk(root);
+      assert.ok(texts.some(v => v.includes('Admin users SECRET123')), 'scanned history is no longer rendered');
+    } finally {
+      await browser.close();
+    }
+  });
+});
+
 describe('01a25427-asgard-0008: crawlLocalFile launches behind the egress proxy', () => {
   test('the local-file browser uses the public-entry egress proxy', async t => {
     if (!(await hasChromium())) return t.skip('no Playwright Chromium available');
