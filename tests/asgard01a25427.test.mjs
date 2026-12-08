@@ -218,3 +218,54 @@ describe('01a25427-asgard-0003: sub-resource redirect hops get the egress check'
     }
   });
 });
+
+describe('01a25427-asgard-0008: crawlLocalFile launches behind the egress proxy', () => {
+  test('the local-file browser uses the public-entry egress proxy', async t => {
+    if (!(await hasChromium())) return t.skip('no Playwright Chromium available');
+    process.env.CRAWLEE_HEADLESS = '1';
+    const { default: constants } = await load('constants/constants.js');
+    const { getEgressProxyUrl } = await load('crawlers/guards/egressProxy.js');
+    const { crawlLocalFile } = await load('crawlers/crawlLocalFile.js');
+    const launched = [];
+    const original = constants.launcher;
+    constants.launcher = new Proxy(original, {
+      get(target, prop) {
+        if (prop === 'launchPersistentContext') {
+          return (dir, opts) => {
+            launched.push(opts);
+            return target.launchPersistentContext(dir, opts);
+          };
+        }
+        const v = Reflect.get(target, prop);
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'a25427-lf-'));
+    const file = path.join(dir, 'page.html');
+    fs.writeFileSync(file, '<html lang="en"><head><title>p</title></head><body><main><h1>p</h1></main></body></html>');
+    const token = `a25427_lf_${Date.now()}`;
+    try {
+      const r = await crawlLocalFile({
+        url: file,
+        randomToken: token,
+        host: '',
+        viewportSettings: { playwrightDeviceDetailsObject: {} },
+        maxRequestsPerCrawl: 1,
+        browser: 'chromium',
+        userDataDirectory: path.join(dir, 'ud'),
+        specifiedMaxConcurrency: 1,
+        fileTypes: 'html-only',
+        blacklistedPatterns: [],
+        includeScreenshots: false,
+        extraHTTPHeaders: {},
+      });
+      assert.equal((r.urlsCrawled || r).scanned.length, 1);
+      assert.equal(launched.length, 1);
+      assert.equal(launched[0].proxy?.server, await getEgressProxyUrl(false));
+    } finally {
+      constants.launcher = original;
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(path.join(root, 'results', token), { recursive: true, force: true });
+    }
+  });
+});

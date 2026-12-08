@@ -22,6 +22,7 @@ import {
   isRefusedRedirectTarget,
 } from '../constants/common.js';
 import { addUrlGuardScript } from './guards/urlGuard.js';
+import { withEgressProxy } from './guards/egressProxy.js';
 import { runPdfScan, mapPdfScanResults, doPdfScreenshots } from './pdfScanFunc.js';
 import { consoleLogger, guiInfoLog } from '../logs.js';
 import crawlSitemap from './crawlSitemap.js';
@@ -163,7 +164,7 @@ export const crawlLocalFile = async ({
       effectiveUserDataDirectory,
       {
         headless: process.env.CRAWLEE_HEADLESS === '1',
-        ...getPlaywrightLaunchOptions(browser),
+        ...(await withEgressProxy(getPlaywrightLaunchOptions(browser), false)),
         ...playwrightDeviceDetailsObject,
         ...(process.env.OOBEE_DISABLE_BROWSER_DOWNLOAD && { acceptDownloads: false }),
       },
