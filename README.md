@@ -785,3 +785,22 @@ npm run build && node scripts/updateReadmeCliHelp.mjs
 ```
 
 `node scripts/updateReadmeCliHelp.mjs --check` exits with an error if either block is out of date.
+
+### Run the tests
+```
+npm run test:unit   # fast unit tests (Node's built-in test runner)
+npm run test:e2e    # end-to-end tests (starts real scans, takes several minutes)
+npm run lint        # ESLint, must have zero warnings
+```
+Pull requests run the unit and e2e tests (`PR Tests` workflow).
+
+### What to do when a test fails or is flaky
+This is the rule for all Oobee repositories (Desktop, the VS Code extension and genome link here).
+
+1. A red check is never ignored, and never merged over.
+2. The pull request author looks first. For failures on `main`/`master`, in a scheduled run or in a release run, the QE looks first and tells the team.
+3. If the log shows an infrastructure problem (runner lost, download timeout, job hung), re-run the failed jobs once. If it fails again, treat it as a real failure.
+4. Retries in code: Desktop Playwright keeps `retries: 2` on CI; the other repositories use none. Do not add retries to hide a failing test.
+5. A flaky test (passes only on retry, or fails then passes on a re-run with no code change) gets an issue within one working day, with the run link. Fix it within the sprint. If it is not fixed after 2 weeks, skip it with a comment that links the issue, so the checks stay trustworthy.
+6. A failed release check (`release-tests`, or Desktop `image.yml`) stops the release. Re-run once for an infrastructure problem; otherwise stop and tell the team. Do not bypass the check by editing the workflow on a branch.
+7. After a month, review the pass rate of each smoke test (`gh run list --workflow <file>`) and adjust this rule.
