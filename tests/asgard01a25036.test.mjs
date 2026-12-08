@@ -179,3 +179,86 @@ describe('01a25036-asgard-0003: the connectivity check browser applies the egres
     assert.ok(hits.includes('/img'), JSON.stringify(hits));
   });
 });
+
+describe('01a25036-asgard-0004: WebSockets are guarded and the custom flow uses the egress proxy', async () => {
+  const skip = !(await hasChromium());
+  let browser;
+  let guard;
+  let target;
+  let upgrades;
+  before(async () => {
+    if (skip) return;
+    const { chromium } = require('playwright');
+    const { WebSocketServer } = require('ws');
+    guard = await load('crawlers/guards/urlGuard.js');
+    upgrades = [];
+    target = await listen((req, res) => {
+      upgrades.push(`http:${req.url}`);
+      res.writeHead(200, { 'access-control-allow-origin': '*' });
+      res.end('internal');
+    });
+    const wss = new WebSocketServer({ server: target });
+    wss.on('connection', (sock, req) => {
+      upgrades.push(`ws:${req.url}`);
+      sock.on('message', m => sock.send(`echo:${m}`));
+    });
+    browser = await chromium.launch();
+  });
+  after(async () => {
+    await browser?.close();
+    target?.close();
+  });
+
+  // The page is served from localhost; the guard refuses 127.0.0.1.
+  const guardedPage = async ctx => {
+    const entry = `http://localhost:${target.address().port}/`;
+    guard.addUrlGuardScript(ctx, {
+      fallbackUrl: entry,
+      refuseNavigation: t => new URL(t).hostname === '127.0.0.1',
+    });
+    const page = await ctx.newPage();
+    await page.goto(entry);
+    upgrades.length = 0;
+    return page;
+  };
+
+  const openWs = (page, url) =>
+    page.evaluate(
+      u =>
+        new Promise(resolve => {
+          const ws = new WebSocket(u);
+          ws.onopen = () => ws.send('hi');
+          ws.onmessage = e => resolve(String(e.data));
+          ws.onerror = () => resolve('error');
+          ws.onclose = () => resolve('closed');
+          setTimeout(() => resolve('timeout'), 3000);
+        }),
+      url,
+    );
+
+  test('a WebSocket to a refused host is closed before it connects', { skip }, async () => {
+    upgrades.length = 0;
+    const ctx = await browser.newContext();
+    const page = await guardedPage(ctx);
+    const out = await openWs(page, `ws://127.0.0.1:${target.address().port}/refused`);
+    await ctx.close();
+    assert.notEqual(out, 'echo:hi');
+    assert.deepEqual(upgrades, []);
+  });
+
+  test('a WebSocket to an allowed host still works', { skip }, async () => {
+    upgrades.length = 0;
+    const ctx = await browser.newContext();
+    const page = await guardedPage(ctx);
+    const out = await openWs(page, `ws://localhost:${target.address().port}/ok`);
+    await ctx.close();
+    assert.equal(out, 'echo:hi');
+    assert.deepEqual(upgrades, ['ws:/ok']);
+  });
+
+  test('the custom flow browser is launched through the egress proxy', () => {
+    const src = fs.readFileSync(path.join(root, 'dist', 'crawlers', 'runCustom.js'), 'utf8');
+    assert.match(src, /withEgressProxy\(baseLaunchOptions, entryIsInternal\)/);
+    assert.match(src, /launchPersistentSafeContext\(userDataDirectory, \{\s*\.\.\.egressLaunchOptions/);
+  });
+});

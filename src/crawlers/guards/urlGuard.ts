@@ -113,6 +113,33 @@ export function addUrlGuardScript(context, opts = {}) {
       // context may have closed before route setup; safe to ignore
     });
 
+  // WebSockets never reach context.route, so apply the sub-resource policy here.
+  if (isRefusedSubresource && typeof context.routeWebSocket === 'function') {
+    Promise.resolve(
+      context.routeWebSocket(
+        () => true,
+        async ws => {
+          let refused = true;
+          try {
+            const target = new URL(ws.url());
+            if (target.protocol === 'ws:') target.protocol = 'http:';
+            else if (target.protocol === 'wss:') target.protocol = 'https:';
+            refused = await isRefusedSubresource(target.href);
+          } catch {
+            refused = true;
+          }
+          if (refused) {
+            await ws.close().catch(() => {});
+            return;
+          }
+          ws.connectToServer();
+        },
+      ),
+    ).catch(() => {
+      // context may have closed before route setup; safe to ignore
+    });
+  }
+
   const attachGuardsToPage = page => {
     if (!lastAllowedUrlByPage.has(page) && fallbackUrl) {
       lastAllowedUrlByPage.set(page, String(fallbackUrl));

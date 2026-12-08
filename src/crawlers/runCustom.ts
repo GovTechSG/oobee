@@ -18,6 +18,7 @@ import { DEBUG, initNewPage, log } from './custom/utils.js';
 import { consoleLogger, guiInfoLog } from '../logs.js';
 import { ViewportSettingsClass } from '../combine.js';
 import { addUrlGuardScript } from './guards/urlGuard.js';
+import { withEgressProxy } from './guards/egressProxy.js';
 import {
   classifyUrlHost,
   getBrowserToRun,
@@ -182,8 +183,16 @@ const runCustom = async (
       );
     }
 
+    // A file:// entry is operator-local content and may reach loopback/intranet hosts.
+    const ssrfProtection = /^(1|true|yes)$/i.test(process.env.OOBEE_SSRF_PROTECTION ?? '');
+    const entryIsInternal =
+      !ssrfProtection && (/^(file:|[a-z]:[\\/])/i.test(url) || (await isInternalOrLoopbackUrl(url)));
+    // The route guard only sees the first URL of a request and never sees
+    // WebSockets; the egress proxy checks every connection, redirect hops included.
+    const egressLaunchOptions = await withEgressProxy(baseLaunchOptions, entryIsInternal);
+
     const context = await launchPersistentSafeContext(userDataDirectory, {
-      ...baseLaunchOptions,
+      ...egressLaunchOptions,
       args: mergedArgs,
       headless: false,
       ignoreHTTPSErrors: allowInsecureTls,
@@ -219,11 +228,7 @@ const runCustom = async (
 
     // Same navigation egress policy as crawlDomain, with a fresh lookup per
     // navigation: metadata is always refused; internal hosts are refused when
-    // the entry is public or OOBEE_SSRF_PROTECTION is on. A file:// entry is
-    // operator-local content and may reach loopback/intranet hosts.
-    const ssrfProtection = /^(1|true|yes)$/i.test(process.env.OOBEE_SSRF_PROTECTION ?? '');
-    const entryIsInternal =
-      !ssrfProtection && (/^(file:|[a-z]:[\\/])/i.test(url) || (await isInternalOrLoopbackUrl(url)));
+    // the entry is public or OOBEE_SSRF_PROTECTION is on.
     addUrlGuardScript(context, {
       fallbackUrl: url,
       allowChromeErrors: !!process.env.GOOGLE_SAFE_BROWSING,
