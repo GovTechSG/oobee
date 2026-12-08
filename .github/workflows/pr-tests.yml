@@ -12,9 +12,19 @@ name: PR Tests
 # crashes with `SyntaxError: The requested module 'minimatch' does not
 # provide an export named 'default'` before linting even starts. Re-add
 # this job once the eslint/minimatch version mismatch is fixed.
+#
+# `workflow_call` lets publish.yml run these same tests against the release
+# tag before `npm publish`, so a release cannot ship with red tests.
 on:
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Git ref to test (publish.yml passes the release tag). Empty = the triggering ref.'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -28,6 +38,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -52,6 +64,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v4

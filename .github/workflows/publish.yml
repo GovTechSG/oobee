@@ -27,7 +27,37 @@ permissions:
   contents: write
   id-token: write
 jobs:
+  # Release gate: the same unit + e2e tests that run on every pull request
+  # must pass on the release tag before `publish` can start. No secrets and
+  # read-only here; the publish job below still sits behind the protected
+  # `npm-publish` environment.
+  validate-tag:
+    if: ${{ inputs.action == 'publish' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # Same semver-only rule as the publish job. It runs first so the test
+      # job never checks out and executes a free-form ref.
+      - name: Validate release_tag input
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          if ! printf '%s' "${RELEASE_TAG}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::release_tag must be a semver tag (e.g. 0.11.16); got '${RELEASE_TAG}'"
+            exit 1
+          fi
+
+  release-tests:
+    needs: validate-tag
+    permissions:
+      contents: read
+    uses: ./.github/workflows/pr-tests.yml
+    with:
+      ref: refs/tags/${{ inputs.release_tag }}
+
   publish:
+    needs: release-tests
     if: ${{ inputs.action == 'publish' }}
     runs-on: ubuntu-latest
     # Gate npm publish behind a protected GitHub Environment. The
