@@ -23,9 +23,11 @@ on:
         required: false
         type: boolean
         default: false
-permissions:
-  contents: write
-  id-token: write
+# Default to no privileges; each job requests only what it needs. The build
+# job runs `npm ci` (third-party lifecycle scripts) and therefore holds no
+# write token and no OIDC token. The publish and tag jobs never run npm
+# install or any repository build code.
+permissions: {}
 jobs:
   # Release gate: the same unit + e2e tests that run on every pull request
   # must pass on the release tag before `publish` can start. No secrets and
@@ -56,27 +58,24 @@ jobs:
     with:
       ref: refs/tags/${{ inputs.release_tag }}
 
-  publish:
+  # Builds the tarball in a read-only job (01a25427-asgard-0001): `npm ci` runs
+  # third-party lifecycle scripts, so this job holds no write or OIDC token.
+  # It starts only after the release tests pass.
+  build:
     needs: release-tests
     if: ${{ inputs.action == 'publish' }}
     runs-on: ubuntu-latest
-    # Gate npm publish behind a protected GitHub Environment. The
-    # environment must be configured (Settings → Environments) with a
-    # required reviewer list so only designated maintainers can approve
-    # the release run — repo write access is not sufficient. This closes
-    # the "any actor with write access can ship arbitrary code as
-    # @govtechsg/oobee" path, since workflow_dispatch on its own does not
-    # gate on maintainer status.
-    environment: npm-publish
+    permissions:
+      contents: read
     steps:
       - name: Validate release_tag input
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
-        # The publish job checks out ``inputs.release_tag`` and runs
-        # arbitrary build scripts from that ref before ``npm publish``.
-        # If the ref were free-form (branch name / SHA / attacker-owned
-        # tag), a repo-writer could publish arbitrary code as the
-        # official npm package. Constrain it here to the semver tag
+        # The build job checks out ``inputs.release_tag`` and runs
+        # arbitrary build scripts from that ref before the package is
+        # published. If the ref were free-form (branch name / SHA /
+        # attacker-owned tag), a repo-writer could publish arbitrary code
+        # as the official npm package. Constrain it here to the semver tag
         # pattern the release automation produces, and reject anything
         # else before touching the workspace.
         run: |
@@ -91,15 +90,10 @@ jobs:
       - uses: actions/checkout@v5
         with:
           ref: refs/tags/${{ inputs.release_tag }}
+          persist-credentials: false
       - uses: actions/setup-node@v5
         with:
           node-version: '22.x'
-          registry-url: 'https://registry.npmjs.org'
-
-      - name: Upgrade npm (trusted publishing needs >= 11.5.1)
-        run: |
-          npm install -g npm@latest
-          npm --version
 
       - run: npm ci --allow-git=root
         continue-on-error: false
@@ -110,8 +104,61 @@ jobs:
       - name: Generate oobee-client-scanner.js
         run: node dist/generateOobeeClientScanner.js
 
+      - name: Pack tarball
+        run: |
+          mkdir -p "${RUNNER_TEMP}/pkg"
+          npm pack --pack-destination "${RUNNER_TEMP}/pkg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg
+          path: ${{ runner.temp }}/pkg/*.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    # Gate npm publish behind a protected GitHub Environment. The
+    # environment must be configured (Settings → Environments) with a
+    # required reviewer list so only designated maintainers can approve
+    # the release run — repo write access is not sufficient. This closes
+    # the "any actor with write access can ship arbitrary code as
+    # @govtechsg/oobee" path, since workflow_dispatch on its own does not
+    # gate on maintainer status.
+    environment: npm-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22.x'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Upgrade npm (trusted publishing needs >= 11.5.1)
+        run: |
+          npm install -g npm@11.5.1
+          npm --version
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: pkg
+          path: pkg
+
+      - name: Publish tarball
+        run: npm publish ./pkg/*.tgz --access public --provenance
+
+  tag:
+    if: ${{ !inputs.skip_git_tag }}
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: refs/tags/${{ inputs.release_tag }}
       - name: Create and push git tags
-        if: ${{ !inputs.skip_git_tag }}
         run: |
           VERSION=$(node -p "require('./package.json').version")
           git config user.name "github-actions[bot]"
@@ -120,8 +167,6 @@ jobs:
           git push origin "${VERSION}" --force
           git tag -af "latest" -m "Latest release ${VERSION}"
           git push origin "latest" --force
-
-      - run: npm publish --access public --provenance
 
   unpublish:
     if: ${{ inputs.action == 'unpublish' }}
@@ -133,6 +178,8 @@ jobs:
     # reviewer approval — repo write access via workflow_dispatch alone is
     # not sufficient.
     environment: npm-publish
+    permissions:
+      contents: read
     steps:
       - name: Validate inputs
         env:
@@ -148,7 +195,7 @@ jobs:
           node-version: '22.x'
           registry-url: 'https://registry.npmjs.org'
 
-      - run: npm install -g npm@latest
+      - run: npm install -g npm@11.5.1
 
       - name: Unpublish @govtechsg/oobee@${{ inputs.version }}
         env:

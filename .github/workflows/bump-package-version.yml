@@ -8,19 +8,26 @@ on:
         required: false
         default: ''
 
+# Default to read-only. `npm ci` runs third-party lifecycle scripts, so it
+# lives in a job without write credentials; the job holding the write token
+# never runs npm.
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
-  bump-version:
+  build-bump:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      current_version: ${{ steps.current.outputs.version }}
+      new_version: ${{ steps.bump.outputs.version }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0  # Required for creating new branches
+          persist-credentials: false
 
       - name: Set up Node.js 22
         uses: actions/setup-node@v4
@@ -59,6 +66,36 @@ jobs:
       - name: Generate oobee-client-scanner.js
         run: node dist/generateOobeeClientScanner.js
 
+      - name: Upload bumped files
+        uses: actions/upload-artifact@v4
+        with:
+          name: bumped-files
+          path: |
+            package.json
+            package-lock.json
+            oobee-client-scanner.js
+            oobee-client-scanner.js.sha384
+          if-no-files-found: error
+
+  bump-version:
+    needs: build-bump
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Required for creating new branches
+
+      - name: Download bumped files
+        uses: actions/download-artifact@v4
+        with:
+          name: bumped-files
+          path: .
+
       - name: Create branch and commit changes
         # asgard-0002: pass GitHub Actions expressions through the env block
         # rather than splicing them into the shell script text. `${{ }}` is
@@ -68,8 +105,8 @@ jobs:
         # Environment variables are safe because the shell reads them after
         # parsing. Mirrors the pattern used in docker-test.yml.
         env:
-          CURRENT_VERSION: ${{ steps.current.outputs.version }}
-          NEW_VERSION: ${{ steps.bump.outputs.version }}
+          CURRENT_VERSION: ${{ needs.build-bump.outputs.current_version }}
+          NEW_VERSION: ${{ needs.build-bump.outputs.new_version }}
         run: |
           BRANCH="bump/version-$NEW_VERSION"
           git config user.name "github-actions[bot]"
@@ -87,8 +124,8 @@ jobs:
 
       - name: Create pull request
         env:
-          CURRENT_VERSION: ${{ steps.current.outputs.version }}
-          NEW_VERSION: ${{ steps.bump.outputs.version }}
+          CURRENT_VERSION: ${{ needs.build-bump.outputs.current_version }}
+          NEW_VERSION: ${{ needs.build-bump.outputs.new_version }}
           BASE_REF: ${{ github.ref_name }}
         run: |
           if [ -n "$(gh pr list --head "$BRANCH" --base "$BASE_REF" --state open --json number --jq '.[0].number')" ]; then
