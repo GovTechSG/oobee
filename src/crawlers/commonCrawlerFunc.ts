@@ -1883,11 +1883,12 @@ export const makeHeaderScopeMatcher = (
   };
 };
 
-// Header names that carry a credential. Their presence keeps TLS validation
-// on, exactly like an Authorization header.
-const CREDENTIAL_HEADER_RE = /^(authorization|proxy-authorization|cookie|x-api-key|api-key|apikey|x-auth-token|x-access-token|x-csrf-token|x-xsrf-token)$/i;
+// -m headers are documented as authentication headers, so any name outside this
+// small set of content-negotiation headers counts as a credential: it keeps TLS
+// validation on and blocks adopting a cross-site redirect target.
+const NON_CREDENTIAL_HEADER_RE = /^(accept|accept-language|accept-encoding|user-agent)$/i;
 export const hasCredentialHeaders = (headers?: Record<string, string> | null): boolean =>
-  Object.keys(headers || {}).some(k => CREDENTIAL_HEADER_RE.test(k) || /token|secret|session/i.test(k));
+  Object.keys(headers || {}).some(k => !NON_CREDENTIAL_HEADER_RE.test(k.trim()));
 
 // Chromium re-sends route.fallback({ headers }) overrides on every redirect
 // hop, so credentialed requests are fetched with maxRedirects: 0 and fulfilled;

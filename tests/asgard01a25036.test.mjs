@@ -289,3 +289,63 @@ describe('01a25036-asgard-0005: a FIFO planted as the pre-populated zip cannot h
     assert.match(result, /returned/);
   });
 });
+
+describe('01a25036-asgard-0006/0007: every -m header except content negotiation is a credential', async () => {
+  const { hasCredentialHeaders } = await load('crawlers/commonCrawlerFunc.js');
+
+  test('vendor API-key headers count as credentials', () => {
+    for (const h of ['Ocp-Apim-Subscription-Key', 'X-Goog-Api-Key', 'X-Functions-Key', 'X-Algolia-API-Key', 'X-Gateway-Key']) {
+      assert.equal(hasCredentialHeaders({ [h]: 'k' }), true, h);
+    }
+  });
+
+  test('content-negotiation headers alone are not credentials', () => {
+    assert.equal(hasCredentialHeaders({ Accept: 'text/html', 'Accept-Language': 'en', 'User-Agent': 'x' }), false);
+    assert.equal(hasCredentialHeaders({}), false);
+    assert.equal(hasCredentialHeaders(undefined), false);
+  });
+
+  const skip = !(await hasChromium());
+  const { spawn } = await import('node:child_process');
+  const runCli = args =>
+    new Promise(resolve => {
+      const outRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'a25036-cli-'));
+      const child = spawn(
+        process.execPath,
+        [path.join(root, 'dist', 'cli.js'), ...args, '-h', 'yes', '-g', 'yes', '-k', 'Oobee Test:accessibility@tech.gov.sg', '-e', outRoot],
+        { cwd: root, env: { ...process.env, OOBEE_DISABLE_TELEMETRY: '1', OOBEE_VALIDATE_URL: '1' } },
+      );
+      let log = '';
+      child.stdout.on('data', d => { log += d; });
+      child.stderr.on('data', d => { log += d; });
+      const timer = setTimeout(() => child.kill('SIGKILL'), 120_000);
+      child.on('close', code => {
+        clearTimeout(timer);
+        fs.rmSync(outRoot, { recursive: true, force: true });
+        resolve({ code, log });
+      });
+    });
+
+  test('a cross-site entry redirect is refused for an Ocp-Apim-Subscription-Key header', { skip }, async () => {
+    const seen = [];
+    const target = await listen((req, res) => {
+      seen.push(req.headers['ocp-apim-subscription-key'] || null);
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<html lang="en"><title>t</title><main>target</main></html>');
+    });
+    // localhost -> 127.0.0.1 is a different site.
+    const entry = await listen((req, res) => {
+      res.writeHead(302, { Location: `http://127.0.0.1:${target.address().port}/` });
+      res.end();
+    });
+    try {
+      const { code, log } = await runCli(['-c', '2', '-u', `http://localhost:${entry.address().port}/`, '-m', 'Ocp-Apim-Subscription-Key SECRET']);
+      assert.match(log, /redirected to a different site or origin/);
+      assert.notEqual(code, 0);
+    } finally {
+      entry.close();
+      target.close();
+    }
+    assert.ok(!seen.includes('SECRET'), JSON.stringify(seen));
+  });
+});
