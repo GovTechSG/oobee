@@ -491,6 +491,9 @@ export const handlePdfDownload = (
   entryIsInternal = false,
   // Settles a page-budget slot the caller claimed before the download.
   budget?: { onScanned: () => void; onNotScanned: () => void },
+  // Mirrors the crawl's TLS policy (OOBEE_ALLOW_INSECURE_TLS, never with
+  // credentials). Defaults to enforcing certificate validation.
+  allowInsecureTls = false,
 ): { pdfFileName: string; url: string } => {
   const pdfFileName = randomUUID();
   const { url } = request;
@@ -561,6 +564,8 @@ export const handlePdfDownload = (
             // Keeps got-scraping's generated TLS/header fingerprint stable per
             // session, matching what the browser already presented to this origin.
             sessionToken: session,
+            // got-scraping defaults to rejectUnauthorized:false; follow the crawl's TLS policy.
+            https: { rejectUnauthorized: !allowInsecureTls },
             // asgard-0004: check every resolved address and every redirect hop.
             dnsLookup: egress.dnsLookup,
             followRedirect: egress.followRedirect,

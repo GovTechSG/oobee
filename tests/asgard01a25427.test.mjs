@@ -51,3 +51,86 @@ describe('01a25427-asgard-0001: npm install/build never runs with write or OIDC 
     assert.ok(pub.steps.every(s => !String(s.uses || '').startsWith('actions/checkout')));
   });
 });
+
+describe('01a25427-asgard-0002: PDF downloads validate TLS certificates', () => {
+  const https = require('node:https');
+  const { execFileSync } = require('node:child_process');
+  const { GotScrapingHttpClient } = require('crawlee');
+  let handlePdfDownload;
+  let srv;
+  let port;
+  let dir;
+  const seenCookies = [];
+
+  const hasOpenssl = (() => {
+    try {
+      execFileSync('openssl', ['version'], { stdio: 'ignore' });
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+
+  const download = async (allowInsecureTls, session) => {
+    const urlsCrawled = { scanned: [], userExcluded: [], error: [], invalid: [] };
+    const pdfDownloads = [];
+    const cwd = process.cwd();
+    process.chdir(dir);
+    try {
+      handlePdfDownload(
+        'tok',
+        pdfDownloads,
+        { url: `https://127.0.0.1:${port}/doc.pdf`, headers: {} },
+        new GotScrapingHttpClient(),
+        urlsCrawled,
+        session,
+        true,
+        undefined,
+        allowInsecureTls,
+      );
+      await Promise.all(pdfDownloads);
+    } finally {
+      process.chdir(cwd);
+    }
+    return urlsCrawled;
+  };
+
+  test('setup', { skip: !hasOpenssl && 'openssl not installed' }, async () => {
+    ({ handlePdfDownload } = await load('crawlers/pdfScanFunc.js'));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'a25427-tls-'));
+    execFileSync('openssl', [
+      'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=127.0.0.1',
+      '-keyout', path.join(dir, 'key.pem'), '-out', path.join(dir, 'cert.pem'),
+    ], { stdio: 'ignore' });
+    srv = https.createServer(
+      { key: fs.readFileSync(path.join(dir, 'key.pem')), cert: fs.readFileSync(path.join(dir, 'cert.pem')) },
+      (req, res) => {
+        seenCookies.push(req.headers.cookie);
+        res.writeHead(200, { 'content-type': 'application/pdf' });
+        res.end(Buffer.from('%PDF-1.4\n%%EOF\n'));
+      },
+    );
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+    port = srv.address().port;
+  });
+
+  test('a self-signed certificate is refused by default and no request is sent', { skip: !hasOpenssl }, async () => {
+    seenCookies.length = 0;
+    const session = { getCookieString: () => 'sid=secret' };
+    const res = await download(false, session);
+    assert.equal(res.scanned.length, 0);
+    assert.equal(res.error.length, 1);
+    assert.deepEqual(seenCookies, []);
+  });
+
+  test('OOBEE_ALLOW_INSECURE_TLS policy still downloads from a self-signed host', { skip: !hasOpenssl }, async () => {
+    const res = await download(true);
+    assert.equal(res.error.length, 0);
+    assert.equal(res.scanned.length, 1);
+  });
+
+  test('teardown', { skip: !hasOpenssl }, async () => {
+    await new Promise(r => srv.close(r));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});

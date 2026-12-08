@@ -889,6 +889,7 @@ const crawlDomain = async ({
                 },
                 onNotScanned: () => rateController.releaseSlot(),
               },
+              allowInsecureTls,
             );
 
             uuidToPdfMapping[pdfFileName] = downloadedPdfUrl;

@@ -612,6 +612,7 @@ const crawlSitemap = async ({
                   },
                   onNotScanned: () => rateController.releaseSlot(),
                 },
+                allowInsecureTls,
               );
 
               uuidToPdfMapping[pdfFileName] = url;
