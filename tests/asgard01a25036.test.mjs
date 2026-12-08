@@ -118,3 +118,64 @@ describe('01a25036-asgard-0002: Basic credentials are never handed out without a
     assert.ok(auth.every(a => a === null), JSON.stringify(auth));
   });
 });
+
+describe('01a25036-asgard-0003: the connectivity check browser applies the egress policy', async () => {
+  const skip = !(await hasChromium());
+  let common;
+  let constants;
+  before(async () => {
+    if (skip) return;
+    common = await load('constants/common.js');
+    constants = (await load('constants/constants.js')).default;
+  });
+
+  test('a local file entry cannot make the check reach loopback with sub-resources', { skip }, async () => {
+    const hits = [];
+    const server = await listen((req, res) => {
+      hits.push(req.url);
+      res.writeHead(200, { 'content-type': 'text/plain', 'access-control-allow-origin': '*' });
+      res.end('x');
+    });
+    const port = server.address().port;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'a25036-cc-'));
+    const file = path.join(dir, 'page.html');
+    fs.writeFileSync(
+      file,
+      `<html lang="en"><title>t</title><main>local</main><img src="http://127.0.0.1:${port}/img">` +
+        `<script>fetch("http://127.0.0.1:${port}/fetch").catch(() => {})</script></html>`,
+    );
+    try {
+      const res = await common.checkUrlConnectivityWithBrowser(pathToFileURL(file).href, 'chromium', '', {}, {});
+      assert.equal(res.status, constants.urlCheckStatuses.success.code);
+      assert.match(res.content, /local/);
+      await new Promise(r => setTimeout(r, 300));
+    } finally {
+      server.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    assert.deepEqual(hits, []);
+  });
+
+  test('an internal http entry still loads its own sub-resources', { skip }, async () => {
+    const hits = [];
+    const server = await listen((req, res) => {
+      hits.push(req.url);
+      if (req.url === '/') {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end('<html lang="en"><title>t</title><main>home</main><img src="/img"></html>');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'image/gif' });
+      res.end();
+    });
+    try {
+      const url = `http://127.0.0.1:${server.address().port}/`;
+      const res = await common.checkUrlConnectivityWithBrowser(url, 'chromium', '', {}, {});
+      assert.equal(res.status, constants.urlCheckStatuses.success.code);
+      assert.equal(res.url, url);
+    } finally {
+      server.close();
+    }
+    assert.ok(hits.includes('/img'), JSON.stringify(hits));
+  });
+});

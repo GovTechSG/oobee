@@ -412,7 +412,12 @@ export const checkUrlConnectivityWithBrowser = async (
     ...restDevice
   } = rawDevice;
 
-  const launchOptions = getPlaywrightLaunchOptions(browserToRun);
+  // Every connection the check makes (redirect hops, sub-resources, workers)
+  // goes through the DNS-checking egress proxy, as for the robots/sitemap
+  // fetches and the crawlers.
+  const entryIsInternal = /^https?:/i.test(url) && (await isInternalOrLoopbackUrl(url));
+  const { withEgressProxy } = await import('../crawlers/guards/egressProxy.js');
+  const launchOptions = await withEgressProxy(getPlaywrightLaunchOptions(browserToRun), entryIsInternal);
 
   const { authHeader, nonAuthHeaders, httpCredentials } = splitAuthHeaders(localHeaders, url);
 
@@ -499,6 +504,16 @@ export const checkUrlConnectivityWithBrowser = async (
       await addAuthRouteHandler(browserContext, url, authHeader);
     }
     await addScopedHeaderRoute(browserContext, url, scopedHeaders);
+
+    // Sub-resources and navigations in every frame are classified before they
+    // are sent. Registered after the credential routes so it runs before them,
+    // and before the hop route below so that route still records blockedHop.
+    // chrome-error: is allowed so a failed hop is classified below, not restored.
+    addUrlGuardScript(browserContext, {
+      fallbackUrl: url,
+      allowChromeErrors: true,
+      refuseNavigation: (target: string) => isRefusedRedirectTarget(url, target),
+    });
 
     // Abort refused client-side hops (meta refresh, location changes) before the
     // request leaves; the post-settle checks below only refuse after the fact.
