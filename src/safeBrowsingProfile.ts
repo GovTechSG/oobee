@@ -83,7 +83,9 @@ const SB_ZIP_MAX_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024;
 function readVerifiedPrePopulatedZip(zipPath: string): Buffer | null {
   let fd: number | undefined;
   try {
-    fd = fs.openSync(zipPath, 'r');
+    // O_NONBLOCK: opening a planted FIFO would otherwise block until a writer
+    // appears; fstat below then rejects it as not a regular file.
+    fd = fs.openSync(zipPath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
     const st = fs.fstatSync(fd);
     if (!st.isFile()) {
       sbDebug(`[SafeBrowsing] Rejecting ${zipPath}: not a regular file`);

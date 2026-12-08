@@ -262,3 +262,30 @@ describe('01a25036-asgard-0004: WebSockets are guarded and the custom flow uses 
     assert.match(src, /launchPersistentSafeContext\(userDataDirectory, \{\s*\.\.\.egressLaunchOptions/);
   });
 });
+
+describe('01a25036-asgard-0005: a FIFO planted as the pre-populated zip cannot hang startup', () => {
+  const skip = process.platform === 'win32';
+  test('findPrePopulatedSource returns instead of blocking on the FIFO', { skip }, async () => {
+    const { execFileSync, spawn } = await import('node:child_process');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'a25036-fifo-'));
+    const fifo = path.join(dir, 'safe-browsing-db.zip');
+    execFileSync('mkfifo', [fifo]);
+    const mod = pathToFileURL(path.join(root, 'dist', 'safeBrowsingProfile.js')).href;
+    const result = await new Promise(resolve => {
+      const child = spawn(
+        process.execPath,
+        ['--input-type=module', '-e', `const m = await import(${JSON.stringify(mod)}); await m.findPrePopulatedSource(); console.log('returned');`],
+        { env: { ...process.env, SB_PREPOPULATED_ZIP: fifo, OOBEE_DISABLE_TELEMETRY: '1' } },
+      );
+      let out = '';
+      child.stdout.on('data', d => { out += d; });
+      const timer = setTimeout(() => child.kill('SIGKILL'), 15_000);
+      child.on('close', () => {
+        clearTimeout(timer);
+        resolve(out);
+      });
+    });
+    fs.rmSync(dir, { recursive: true, force: true });
+    assert.match(result, /returned/);
+  });
+});
