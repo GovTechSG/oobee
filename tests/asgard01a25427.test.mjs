@@ -333,6 +333,76 @@ describe('01a25427-asgard-0007: the CF worker example refuses header syntax in t
   });
 });
 
+describe('01a25427-asgard-0009: a remote sitemap cannot list file: or other non-http(s) entries', () => {
+  // Loopback sitemaps are refused up front, so `pub.test` (unresolvable, hence
+  // "public" to the pre-checks) is pointed at a loopback server in a child process.
+  const worker = `
+    import net from 'node:net';
+    import path from 'node:path';
+    import { pathToFileURL } from 'node:url';
+    const { port, dir } = JSON.parse(process.env.OOBEE_A25427_CASE);
+    const load = p => import(pathToFileURL(path.resolve('dist', p)).href);
+    const connect = net.Socket.prototype.connect;
+    net.Socket.prototype.connect = function (...args) {
+      const o = Array.isArray(args[0]) ? args[0][0] : args[0];
+      if (o && typeof o === 'object' && o.host === 'pub.test') { o.host = '127.0.0.1'; delete o.lookup; }
+      return connect.apply(this, args);
+    };
+    const { default: constants } = await load('constants/constants.js');
+    const common = await load('constants/common.js');
+    const rules = '--host-resolver-rules=MAP pub.test 127.0.0.1';
+    const launcher = constants.launcher;
+    constants.launcher = {
+      launch: o => launcher.launch({ ...o, args: [...(o.args || []), rules] }),
+      launchPersistentContext: (d, o) => launcher.launchPersistentContext(d, { ...o, args: [...(o.args || []), rules] }),
+    };
+    const base = 'http://pub.test:' + port;
+    const links = await common.getLinksFromSitemap(base + '/sitemap.xml', 10, 'chromium', dir, base + '/', false, {});
+    console.log('RESULT' + JSON.stringify(links.map(l => l.url ?? l)));
+    process.exit(0);
+  `;
+
+  test('isFilePath recognises every file: spelling', async () => {
+    const { isFilePath } = await load('constants/common.js');
+    for (const u of ['file:///etc/hosts', 'file:/etc/hosts', 'file:etc/hosts', 'FILE:///etc/hosts', ' file:/etc/hosts']) {
+      assert.equal(isFilePath(u), true, u);
+    }
+    assert.equal(isFilePath('https://example.com/file:/x'), false);
+  });
+
+  test('only the http(s) entry of a remote urlset is kept', async t => {
+    if (!(await hasChromium())) return t.skip('no Playwright Chromium available');
+    const { spawn } = await import('node:child_process');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'a25427-s9-'));
+    const site = await listen((req, res) => {
+      const b = `http://pub.test:${site.address().port}`;
+      res.setHeader('content-type', 'application/xml');
+      res.end(
+        '<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' +
+          [`${b}/ok`, 'file:/etc/hosts', 'file:etc/hosts', 'FILE:///etc/hosts', 'javascript:alert(1)', 'data:text/html,x']
+            .map(u => `<url><loc>${u}</loc></url>`)
+            .join('') +
+          '</urlset>',
+      );
+    });
+    try {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', worker], {
+        cwd: root,
+        env: { ...process.env, CRAWLEE_HEADLESS: '1', OOBEE_A25427_CASE: JSON.stringify({ port: site.address().port, dir }) },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let output = '';
+      child.stdout.on('data', d => { output += d; });
+      child.stderr.on('data', d => { output += d; });
+      assert.equal(await new Promise(r => child.on('exit', r)), 0, output.slice(-2000));
+      assert.deepEqual(JSON.parse(output.match(/RESULT(.*)/)[1]), [`http://pub.test:${site.address().port}/ok`]);
+    } finally {
+      site.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('01a25427-asgard-0008: crawlLocalFile launches behind the egress proxy', () => {
   test('the local-file browser uses the public-entry egress proxy', async t => {
     if (!(await hasChromium())) return t.skip('no Playwright Chromium available');

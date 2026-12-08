@@ -1719,8 +1719,8 @@ export const getLinksFromSitemap = async (
     if (!isInSitemapScope(url)) return;
     // Page entries, like child sitemaps, must not point a remote sitemap
     // at the local filesystem.
-    if (fromRemote && isFilePath(url.trim())) {
-      consoleLogger.warn(`Refusing local path listed in remote sitemap: ${url}`);
+    if (fromRemote && (isFilePath(url.trim()) || !/^https?:\/\//i.test(url.trim()))) {
+      consoleLogger.warn(`Refusing non-http(s) entry listed in remote sitemap: ${url}`);
       return;
     }
 
@@ -3471,7 +3471,7 @@ export const isFilePath = (url: string): boolean => {
   const driveLetterPattern = /^[A-Z]:/i;
   const backslashPattern = /\\/;
   return (
-    url.toLowerCase().startsWith('file://') ||
+    /^\s*file:/i.test(url) ||
     url.startsWith('/') ||
     driveLetterPattern.test(url) ||
     backslashPattern.test(url) ||
