@@ -219,6 +219,50 @@ describe('01a25427-asgard-0003: sub-resource redirect hops get the egress check'
   });
 });
 
+describe('01a25427-asgard-0005: one violation cannot fan out to a screenshot per page', () => {
+  const pages = 40;
+  const minimalPdf = n => {
+    const objs = ['<< /Type /Catalog /Pages 2 0 R >>'];
+    const kids = Array.from({ length: n }, (_, i) => `${3 + i} 0 R`).join(' ');
+    objs.push(`<< /Type /Pages /Kids [${kids}] /Count ${n} >>`);
+    for (let i = 0; i < n; i++) objs.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] >>');
+    let out = '%PDF-1.4\n';
+    const offsets = objs.map((body, i) => {
+      const at = Buffer.byteLength(out);
+      out += `${i + 1} 0 obj\n${body}\nendobj\n`;
+      return at;
+    });
+    const xref = Buffer.byteLength(out);
+    out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+    out += offsets.map(o => `${String(o).padStart(10, '0')} 00000 n \n`).join('');
+    out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    return out;
+  };
+
+  test('a violation spanning every page writes one PNG, for its last page', async () => {
+    const { getPdfScreenshots } = await load('screenshotFunc/pdfScreenshotFunc.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'a25427-pdfshot-'));
+    try {
+      const pdfPath = path.join(dir, 'doc.pdf');
+      fs.writeFileSync(pdfPath, minimalPdf(pages));
+      const context = JSON.stringify({
+        bbox: Array.from({ length: pages }, (_, p) => ({ p, rect: [10, 20, 110, 220] })),
+      });
+      const items = [
+        { message: 'm', page: 1, context },
+        { message: 'm', page: 1, context },
+      ];
+      const out = await getPdfScreenshots(pdfPath, items, path.join(dir, 'shot'));
+      const pngs = fs.readdirSync(dir).filter(f => f.endsWith('.png')).sort();
+      assert.deepEqual(pngs, ['shot-0.png', 'shot-1.png']);
+      assert.deepEqual(out.map(it => path.basename(it.screenshotPath)), ['shot-0.png', 'shot-1.png']);
+      assert.deepEqual(out.map(it => it.page), [pages, pages]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('01a25427-asgard-0008: crawlLocalFile launches behind the egress proxy', () => {
   test('the local-file browser uses the public-entry egress proxy', async t => {
     if (!(await hasChromium())) return t.skip('no Playwright Chromium available');
