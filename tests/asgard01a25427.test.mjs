@@ -1,6 +1,6 @@
 // Tests for the asgard 01a25427 scan fixes. Runs against dist/:
 // `npm run build && npm test`. Browser tests are skipped when no Playwright Chromium is installed.
-import { test, describe } from 'node:test';
+import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -132,5 +132,89 @@ describe('01a25427-asgard-0002: PDF downloads validate TLS certificates', () => 
   test('teardown', { skip: !hasOpenssl }, async () => {
     await new Promise(r => srv.close(r));
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+const http = require('node:http');
+const { chromium } = require('playwright');
+const hasChromium = async () => {
+  try {
+    await (await chromium.launch()).close();
+    return true;
+  } catch {
+    return false;
+  }
+};
+const listen = async handler => {
+  const server = http.createServer(handler);
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  return server;
+};
+
+describe('01a25427-asgard-0003: sub-resource redirect hops get the egress check', () => {
+  let skip = false;
+  let target;
+  let entry;
+  const hits = [];
+  before(async () => {
+    if (!(await hasChromium())) {
+      skip = 'no Playwright Chromium available';
+      return;
+    }
+    target = await listen((req, res) => {
+      hits.push(req.url);
+      res.end('SECRET');
+    });
+    const t = `http://0.0.0.0:${target.address().port}`;
+    entry = await listen((req, res) => {
+      if (req.url.startsWith('/r')) {
+        res.statusCode = 302;
+        res.setHeader('location', `${t}/hop${req.url}`);
+        return res.end();
+      }
+      if (req.url !== '/') {
+        res.statusCode = 404;
+        return res.end();
+      }
+      res.setHeader('content-type', 'text/html');
+      res.end(`<!doctype html><html lang="en"><title>t</title><main><h1>Page</h1>
+<img src="/r-img" alt="x"><script>fetch('/r-fetch', { mode: 'no-cors' }).catch(() => {});</script></main></html>`);
+    });
+  });
+  after(() => {
+    entry?.close();
+    target?.close();
+  });
+
+  test('npm API screenshot reopen does not follow redirects to 0.0.0.0', async t => {
+    if (skip) return t.skip(skip);
+    const entryUrl = `http://127.0.0.1:${entry.address().port}/`;
+    const { init } = await load('npmIndex.js');
+    const cwd = process.cwd();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'a25427-npm-'));
+    process.chdir(dir);
+    try {
+      const oobee = await init({
+        entryUrl,
+        testLabel: 't',
+        name: 'n',
+        email: 'e@example.com',
+        includeScreenshots: true,
+      });
+      hits.length = 0;
+      await oobee.pushScanResults(
+        {
+          pageUrl: entryUrl,
+          pageTitle: 't',
+          axeScanResults: { violations: [], incomplete: [], passes: [], inapplicable: [], url: entryUrl },
+        },
+        'meta',
+        [],
+      );
+      assert.deepEqual(hits, []);
+    } finally {
+      process.chdir(cwd);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

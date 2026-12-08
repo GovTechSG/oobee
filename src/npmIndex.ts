@@ -12,11 +12,13 @@ import {
   deleteClonedProfiles,
   getBrowserToRun,
   getPlaywrightLaunchOptions,
+  isInternalOrLoopbackUrl,
   isRefusedNavigation,
   isRefusedRedirectTarget,
   launchPersistentSafeContext,
 } from './constants/common.js';
 import { addUrlGuardScript } from './crawlers/guards/urlGuard.js';
+import { withEgressProxy } from './crawlers/guards/egressProxy.js';
 import {
   createCrawleeSubFolders,
   enrichViolationMessages,
@@ -432,9 +434,14 @@ export const init = async ({
         browserToRun = browserData.browserToRun;
         clonedBrowserDataDir = browserData.clonedBrowserDataDir;
 
+        // The route guard only sees the first URL of a redirect chain; the
+        // egress proxy checks every hop the page's sub-resources take.
         browserContext = await launchPersistentSafeContext(clonedBrowserDataDir, {
           viewport: viewportSettings,
-          ...getPlaywrightLaunchOptions(browserToRun),
+          ...(await withEgressProxy(
+            getPlaywrightLaunchOptions(browserToRun),
+            await isInternalOrLoopbackUrl(entryUrl),
+          )),
         });
         // The pre-check above only saw the URL string: guard page-initiated
         // navigations, then re-check the redirect chain and the loaded URL.
