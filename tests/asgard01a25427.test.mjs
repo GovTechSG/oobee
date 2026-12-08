@@ -263,6 +263,23 @@ describe('01a25427-asgard-0005: one violation cannot fan out to a screenshot per
   });
 });
 
+describe('01a25427-asgard-0006: the shipped client scanner never reuses the host Sentry', () => {
+  const bundlePath = path.join(root, 'oobee-client-scanner.js');
+
+  test('the committed bundle loads its SDK in an isolated frame and matches its SRI file', async () => {
+    const { createHash } = await import('node:crypto');
+    const bundle = fs.readFileSync(bundlePath, 'utf8');
+    const start = bundle.indexOf('function _oobeeLoadSentry()');
+    assert.ok(start > 0, '_oobeeLoadSentry missing from the bundle');
+    const loader = bundle.slice(start, bundle.indexOf('function _oobeeBuildWcagData', start));
+    assert.doesNotMatch(loader, /resolve\(window\.Sentry\)/);
+    assert.match(loader, /data-oobee-telemetry/);
+    assert.match(loader, /resolve\(frameWindow\.Sentry\)/);
+    const sri = `sha384-${createHash('sha384').update(fs.readFileSync(bundlePath)).digest('base64')}`;
+    assert.equal(fs.readFileSync(`${bundlePath}.sha384`, 'utf8').trim(), sri);
+  });
+});
+
 describe('01a25427-asgard-0008: crawlLocalFile launches behind the egress proxy', () => {
   test('the local-file browser uses the public-entry egress proxy', async t => {
     if (!(await hasChromium())) return t.skip('no Playwright Chromium available');
