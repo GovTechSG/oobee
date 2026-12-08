@@ -5,13 +5,18 @@ on:
   release:
     types: [published]
 
-# Release uploads need contents: write; nothing else needs the token.
+# Default to read-only; only the release/sign jobs, which never run npm or
+# node, are granted contents: write.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  # Build and release are separate jobs: npm install runs third-party
+  # lifecycle scripts, which must not share a runner with the write token.
   windows-install-oobee:
     runs-on: windows-latest
+    permissions:
+      contents: read
 
     steps:
       - name: Check out repository code
@@ -51,6 +56,19 @@ jobs:
             ./oobee-portable-windows.zip
             ./oobee-portable-windows.zip.sha256
 
+  windows-release-oobee:
+    needs: windows-install-oobee
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: oobee-portable-windows
+
       - name: Release Windows artifact
         # Pin third-party actions to a commit SHA — a mutable tag can be
         # repointed by the action owner (or anyone who compromises the
@@ -59,7 +77,6 @@ jobs:
         # the tag the SHA corresponds to so Dependabot can keep the pin
         # current without dropping back to a floating tag.
         uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
-        if: startsWith(github.ref, 'refs/tags/')
         with:
           files: |
             oobee-portable-windows.zip
@@ -72,6 +89,8 @@ jobs:
   # signing job runs on a fresh runner and never executes npm or node.
   mac-build-oobee:
     runs-on: macos-latest
+    permissions:
+      contents: read
 
     steps:
       - name: Clean Workspace Folder
@@ -132,6 +151,8 @@ jobs:
     needs: mac-build-oobee
     runs-on: macos-latest
     environment: macos
+    permissions:
+      contents: write
 
     steps:
       - name: Clean Workspace Folder
