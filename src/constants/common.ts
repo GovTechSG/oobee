@@ -416,7 +416,7 @@ export const checkUrlConnectivityWithBrowser = async (
   // goes through the DNS-checking egress proxy, as for the robots/sitemap
   // fetches and the crawlers.
   const entryIsInternal = /^https?:/i.test(url) && (await isInternalOrLoopbackUrl(url));
-  const { withEgressProxy } = await import('../crawlers/guards/egressProxy.js');
+  const { withEgressProxy, egressProxyNetError } = await import('../crawlers/guards/egressProxy.js');
   const launchOptions = await withEgressProxy(getPlaywrightLaunchOptions(browserToRun), entryIsInternal);
 
   const { authHeader, nonAuthHeaders, httpCredentials } = splitAuthHeaders(localHeaders, url);
@@ -579,6 +579,8 @@ export const checkUrlConnectivityWithBrowser = async (
     }
 
     if (!response) throw new Error('No response from navigation');
+    const proxyNetError = egressProxyNetError(response);
+    if (proxyNetError) throw new Error(`page.goto: net::${proxyNetError} at ${url}`);
 
     const finalUrl = settledPage.url();
     // A client redirect whose target failed leaves the page on chrome-error://;

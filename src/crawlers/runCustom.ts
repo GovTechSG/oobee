@@ -18,7 +18,7 @@ import { DEBUG, initNewPage, log } from './custom/utils.js';
 import { consoleLogger, guiInfoLog } from '../logs.js';
 import { ViewportSettingsClass } from '../combine.js';
 import { addUrlGuardScript } from './guards/urlGuard.js';
-import { withEgressProxy } from './guards/egressProxy.js';
+import { egressProxyNetError, withEgressProxy } from './guards/egressProxy.js';
 import {
   classifyUrlHost,
   getBrowserToRun,
@@ -268,7 +268,9 @@ const runCustom = async (
       }
     });
 
-    await page.goto(url, { timeout: 0 });
+    const entryResponse = await page.goto(url, { timeout: 0 });
+    const proxyNetError = egressProxyNetError(entryResponse);
+    if (proxyNetError) throw new Error(`page.goto: net::${proxyNetError} at ${url}`);
     if (hooks?.onReady) {
       const focusBrowser = async () => {
         const pages = context.pages().filter(existingPage => !existingPage.isClosed());

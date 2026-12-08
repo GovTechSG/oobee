@@ -178,6 +178,23 @@ describe('01a25036-asgard-0003: the connectivity check browser applies the egres
     }
     assert.ok(hits.includes('/img'), JSON.stringify(hits));
   });
+
+  // Through the egress proxy a dead http:// host is an HTTP error page from
+  // proxy-chain; it must still be reported like the direct net:: error.
+  test('a dead port is still "connection refused", not a 594 response', { skip }, async () => {
+    const net = await import('node:net');
+    const probe = net.createServer();
+    await new Promise(r => probe.listen(0, '127.0.0.1', r));
+    const port = probe.address().port;
+    await new Promise(r => probe.close(r));
+    const res = await common.checkUrlConnectivityWithBrowser(`http://127.0.0.1:${port}/`, 'chromium', '', {}, {});
+    assert.equal(res.status, constants.urlCheckStatuses.connectionRefused.code, JSON.stringify(res));
+  });
+
+  test('an unresolvable host is still "cannot be resolved", not a 404 response', { skip }, async () => {
+    const res = await common.checkUrlConnectivityWithBrowser('http://oobee-no-such-host.invalid/', 'chromium', '', {}, {});
+    assert.equal(res.status, constants.urlCheckStatuses.cannotBeResolved.code, JSON.stringify(res));
+  });
 });
 
 describe('01a25036-asgard-0004: WebSockets are guarded and the custom flow uses the egress proxy', async () => {
