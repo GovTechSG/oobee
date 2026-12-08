@@ -1,6 +1,6 @@
 // cfProxyWorker.ts
-// Local SOCKS5 proxy that tunnels each connection to a Cloudflare Worker over a
-// WebSocket. The worker opens the outbound TCP socket via cloudflare:sockets;
+// Local authenticated proxy (HTTP front, SOCKS5 behind) that tunnels each
+// connection to a Cloudflare Worker over a WebSocket. The worker opens the outbound TCP socket via cloudflare:sockets;
 // the browser performs its own TLS end-to-end with the real target, so no MITM
 // and no local cert are needed.
 //
@@ -12,10 +12,13 @@
 
 import fs from 'fs';
 import net from 'net';
+import { randomBytes, timingSafeEqual } from 'crypto';
 import dns from 'dns/promises';
 import { spawnSync } from 'child_process';
 import { URL } from 'url';
 import WebSocket from 'ws';
+import { Server as ProxyChainServer } from 'proxy-chain';
+import { tagProxyErrorResponses } from './crawlers/guards/proxyErrorResponses.js';
 import { consoleLogger } from './logs.js';
 import { parseBooleanValue } from './envUtils.js';
 
@@ -809,8 +812,13 @@ async function resolveHostname(
 }
 
 export interface CfProxyWorker {
-  readonly server: string; // e.g. socks5://127.0.0.1:8877
+  readonly server: string; // e.g. http://127.0.0.1:8877
   readonly port: number;
+  // Per-process Basic credentials the front HTTP proxy demands.
+  readonly username: string;
+  readonly password: string;
+  // Internal SOCKS5 listener behind the front; demands RFC 1929 credentials.
+  readonly socks: { port: number; username: string; password: string };
   // Resolves once the listener is bound; `server`/`port` then reflect the bound port.
   ready: Promise<void>;
   stop: () => Promise<void>;
@@ -854,11 +862,10 @@ export function findLoopbackClientUid(
   return null;
 }
 
-// Chromium cannot do SOCKS5 username/password auth, so the local tunnels
-// cannot demand credentials. On Linux (shared hosts, CI runners) we refuse
-// any client we cannot prove belongs to this user: non-IPv4 peers, peers with
-// no /proc/net/tcp row, and read failures all count as foreign. Other
-// platforms have no cheap equivalent and are not checked.
+// Defence in depth on top of the tunnel credentials. On Linux (shared hosts,
+// CI runners) we refuse any client we cannot prove belongs to this user:
+// non-IPv4 peers, peers with no /proc/net/tcp row, and read failures all count
+// as foreign. Other platforms have no cheap equivalent and are not checked.
 export function isForeignUserLoopbackClient(socket: net.Socket): boolean {
   if (process.platform !== 'linux' || typeof process.getuid !== 'function') return false;
   const { remoteAddress, remotePort, localAddress, localPort } = socket;
@@ -882,13 +889,12 @@ export function isForeignUserLoopbackClient(socket: net.Socket): boolean {
 // reports the bound port; if the pre-bind address was already handed to a
 // browser and the bind then moved, exit rather than leave Chromium pointed at
 // a port owned by another process.
-function listenLocalSocks(
+function listenLocalProxy(
   server: net.Server,
   port: number,
   tag: string,
   describeListening: (p: number) => string,
-  onStop: () => void,
-): CfProxyWorker {
+): { readonly server: string; readonly port: number; ready: Promise<void> } {
   let currentPort = port;
   let handedOutPort: number | null = null;
   let bound = false;
@@ -909,19 +915,19 @@ function listenLocalSocks(
           attemptListen(p + 1);
           return;
         }
-        failClosed(`SOCKS5 server could not bind: ${err.message}`);
+        failClosed(`local proxy could not bind: ${err.message}`);
       };
       server.once('error', onBindError);
       server.listen(p, '127.0.0.1', () => {
         server.off('error', onBindError);
         server.on('error', (err: Error) => {
-          consoleLogger.error(`[${tag}] SOCKS5 server error: ${err.message}`);
+          consoleLogger.error(`[${tag}] local proxy error: ${err.message}`);
         });
         currentPort = (server.address() as net.AddressInfo).port;
         bound = true;
         if (handedOutPort !== null && handedOutPort !== currentPort) {
           failClosed(
-            `SOCKS5 proxy moved from port ${handedOutPort} to ${currentPort} after the browser was configured`,
+            `local proxy moved from port ${handedOutPort} to ${currentPort} after the browser was configured`,
           );
           return;
         }
@@ -935,17 +941,111 @@ function listenLocalSocks(
   return {
     get server() {
       if (!bound) handedOutPort = currentPort;
-      return `socks5://127.0.0.1:${currentPort}`;
+      return `http://127.0.0.1:${currentPort}`;
     },
     get port() {
       return currentPort;
     },
     ready,
-    stop: () =>
-      new Promise<void>(resolve => {
-        server.close(() => resolve());
-        onStop();
-      }),
+  };
+}
+
+const sameSecret = (given: string | undefined, expected: string): boolean => {
+  const a = Buffer.from(given ?? '');
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+};
+
+type TunnelCredentials = { username: string; password: string };
+const newCredentials = (): TunnelCredentials => ({
+  username: randomBytes(12).toString('base64url'),
+  password: randomBytes(24).toString('base64url'),
+});
+
+// Chromium cannot authenticate to a SOCKS5 proxy, so the browser-facing side
+// is a proxy-chain HTTP proxy demanding per-process Basic credentials, which
+// Playwright supplies. It chains every request to the SOCKS5 handler on a
+// random loopback port, which demands its own RFC 1929 credentials. Without
+// them another local user or process cannot borrow the tunnel.
+function startLocalTunnel(
+  tag: string,
+  port: number,
+  describeListening: (p: number) => string,
+  handleSocks: (socket: net.Socket, creds: TunnelCredentials) => Promise<void>,
+  onStop: () => void,
+): CfProxyWorker {
+  const front = newCredentials();
+  const socksCreds = newCredentials();
+
+  const socksServer = net.createServer(socket => {
+    if (isForeignUserLoopbackClient(socket)) {
+      consoleLogger.warn(`[${tag}] Refused SOCKS5 client owned by another local user`);
+      socket.destroy();
+      return;
+    }
+    handleSocks(socket, socksCreds).catch(() => {
+      try {
+        socket.destroy();
+      } catch {
+        /* ignore */
+      }
+    });
+  });
+  const socksReady = new Promise<number>((resolve, reject) => {
+    socksServer.once('error', reject);
+    socksServer.listen(0, '127.0.0.1', () => {
+      socksServer.off('error', reject);
+      resolve((socksServer.address() as net.AddressInfo).port);
+    });
+  });
+  socksReady.catch((err: Error) => {
+    consoleLogger.error(`[${tag}] SOCKS5 listener could not bind: ${err.message}; exiting`);
+    process.exit(1);
+  });
+
+  const proxy = new ProxyChainServer({
+    host: '127.0.0.1',
+    port,
+    prepareRequestFunction: async ({ username, password }) => {
+      if (!sameSecret(username, front.username) || !sameSecret(password, front.password)) {
+        return { requestAuthentication: true, failMsg: 'Proxy credentials required' };
+      }
+      const socksPort = await socksReady;
+      return {
+        upstreamProxyUrl: `socks5h://${socksCreds.username}:${socksCreds.password}@127.0.0.1:${socksPort}`,
+      };
+    },
+  });
+  proxy.server.prependListener('connection', (socket: net.Socket) => {
+    if (isForeignUserLoopbackClient(socket)) {
+      consoleLogger.warn(`[${tag}] Refused proxy client owned by another local user`);
+      socket.destroy();
+    }
+  });
+  tagProxyErrorResponses(proxy.server);
+
+  const listening = listenLocalProxy(proxy.server, port, tag, describeListening);
+  return {
+    get server() {
+      return listening.server;
+    },
+    get port() {
+      return listening.port;
+    },
+    username: front.username,
+    password: front.password,
+    get socks() {
+      const address = socksServer.address() as net.AddressInfo | null;
+      return { port: address?.port ?? 0, ...socksCreds };
+    },
+    ready: Promise.all([listening.ready, socksReady]).then(() => undefined),
+    stop: async () => {
+      onStop();
+      await Promise.all([
+        proxy.close(true).catch(() => undefined),
+        new Promise<void>(resolve => socksServer.close(() => resolve())),
+      ]);
+    },
   };
 }
 
@@ -999,12 +1099,14 @@ function readExact(socket: net.Socket, n: number): Promise<Buffer> {
   });
 }
 
-// Read the SOCKS5 greeting + CONNECT request from `clientSocket`. On success
-// returns { hostname, port }; on any protocol error or unsupported command it
-// writes the appropriate SOCKS reply, ends/destroys the socket, and returns
-// null. Only CONNECT (0x01) is supported; ATYPs 0x01/0x03/0x04 are accepted.
+// Read the SOCKS5 greeting, RFC 1929 username/password and CONNECT request
+// from `clientSocket`. On success returns { hostname, port }; on any protocol
+// error, bad credentials or unsupported command it writes the appropriate
+// reply, ends/destroys the socket, and returns null. Only CONNECT (0x01) is
+// supported; ATYPs 0x01/0x03/0x04 are accepted.
 async function readSocks5Request(
   clientSocket: net.Socket,
+  creds: TunnelCredentials,
 ): Promise<{ hostname: string; port: number } | null> {
   try {
     const greet = await readExact(clientSocket, 2);
@@ -1012,8 +1114,20 @@ async function readSocks5Request(
       clientSocket.destroy();
       return null;
     }
-    await readExact(clientSocket, greet[1]); // discard methods
-    clientSocket.write(Buffer.from([0x05, 0x00])); // NO AUTH
+    const methods = await readExact(clientSocket, greet[1]);
+    if (!methods.includes(0x02)) {
+      clientSocket.end(Buffer.from([0x05, 0xff])); // no acceptable methods
+      return null;
+    }
+    clientSocket.write(Buffer.from([0x05, 0x02])); // USERNAME/PASSWORD
+    const authVer = (await readExact(clientSocket, 1))[0];
+    const uname = (await readExact(clientSocket, (await readExact(clientSocket, 1))[0])).toString('utf8');
+    const passwd = (await readExact(clientSocket, (await readExact(clientSocket, 1))[0])).toString('utf8');
+    if (authVer !== 0x01 || !sameSecret(uname, creds.username) || !sameSecret(passwd, creds.password)) {
+      clientSocket.end(Buffer.from([0x01, 0x01]));
+      return null;
+    }
+    clientSocket.write(Buffer.from([0x01, 0x00]));
 
     const head = await readExact(clientSocket, 4);
     if (head[0] !== 0x05) {
@@ -1098,6 +1212,7 @@ async function handleSocks5(
   wsUrl: string,
   workerUrl: string,
   authToken: string | undefined,
+  creds: TunnelCredentials,
 ): Promise<void> {
   clientSocket.on('error', () => {
     try {
@@ -1107,7 +1222,7 @@ async function handleSocks5(
     }
   });
 
-  const req = await readSocks5Request(clientSocket);
+  const req = await readSocks5Request(clientSocket, creds);
   if (!req) return;
   const { hostname, port } = req;
 
@@ -1347,26 +1462,11 @@ export function startCfProxyWorker(): CfProxyWorker | null {
   // Warm the worker-config cache so the first connection doesn't pay the fetch latency.
   void getWorkerConfig(workerUrl, authToken);
 
-  const server = net.createServer(socket => {
-    if (isForeignUserLoopbackClient(socket)) {
-      consoleLogger.warn('[cfProxyWorker] Refused SOCKS5 client owned by another local user');
-      socket.destroy();
-      return;
-    }
-    handleSocks5(socket, wsUrl, workerUrl, authToken).catch(() => {
-      try {
-        socket.destroy();
-      } catch {
-        /* ignore */
-      }
-    });
-  });
-
-  cached = listenLocalSocks(
-    server,
-    port,
+  cached = startLocalTunnel(
     'cfProxyWorker',
-    p => `SOCKS5 tunnel listening on 127.0.0.1:${p} -> ${wsUrl}`,
+    port,
+    p => `Authenticated tunnel listening on 127.0.0.1:${p} -> ${wsUrl}`,
+    (socket, creds) => handleSocks5(socket, wsUrl, workerUrl, authToken, creds),
     () => {
       cached = null;
     },
@@ -1385,12 +1485,15 @@ export function isCfProxyWorkerConfigured(): boolean {
 // return SOCKS reply 0x02 (ruleset denial) just like the worker path.
 // -----------------------------------------------------------------------------
 
-async function handleSocks5FamilyLocal(clientSocket: net.Socket): Promise<void> {
+async function handleSocks5FamilyLocal(
+  clientSocket: net.Socket,
+  creds: TunnelCredentials,
+): Promise<void> {
   clientSocket.on('error', () => {
     try { clientSocket.destroy(); } catch { /* ignore */ }
   });
 
-  const req = await readSocks5Request(clientSocket);
+  const req = await readSocks5Request(clientSocket, creds);
   if (!req) return;
   const { hostname, port } = req;
 
@@ -1460,22 +1563,11 @@ export function startFamilyDnsLocalProxy(): CfProxyWorker | null {
     );
   }
 
-  const server = net.createServer((socket) => {
-    if (isForeignUserLoopbackClient(socket)) {
-      consoleLogger.warn('[familyDnsProxy] Refused SOCKS5 client owned by another local user');
-      socket.destroy();
-      return;
-    }
-    handleSocks5FamilyLocal(socket).catch(() => {
-      try { socket.destroy(); } catch { /* ignore */ }
-    });
-  });
-
-  cachedFamilyLocal = listenLocalSocks(
-    server,
-    port,
+  cachedFamilyLocal = startLocalTunnel(
     'familyDnsProxy',
-    p => `SOCKS5 (Family DoH, direct egress) listening on 127.0.0.1:${p}`,
+    port,
+    p => `Authenticated proxy (Family DoH, direct egress) listening on 127.0.0.1:${p}`,
+    handleSocks5FamilyLocal,
     () => {
       cachedFamilyLocal = null;
     },

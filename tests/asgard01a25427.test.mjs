@@ -244,6 +244,8 @@ describe('01a25427-asgard-0008: crawlLocalFile launches behind the egress proxy'
     const file = path.join(dir, 'page.html');
     fs.writeFileSync(file, '<html lang="en"><head><title>p</title></head><body><main><h1>p</h1></main></body></html>');
     const token = `a25427_lf_${Date.now()}`;
+    // crawlLocalFile shallow-copies the process-wide urlsCrawledObj, so earlier tests share its arrays.
+    const scannedBefore = constants.urlsCrawledObj.scanned.length;
     try {
       const r = await crawlLocalFile({
         url: file,
@@ -259,13 +261,117 @@ describe('01a25427-asgard-0008: crawlLocalFile launches behind the egress proxy'
         includeScreenshots: false,
         extraHTTPHeaders: {},
       });
-      assert.equal((r.urlsCrawled || r).scanned.length, 1);
+      assert.equal((r.urlsCrawled || r).scanned.length, scannedBefore + 1);
       assert.equal(launched.length, 1);
       assert.equal(launched[0].proxy?.server, await getEgressProxyUrl(false));
     } finally {
       constants.launcher = original;
       fs.rmSync(dir, { recursive: true, force: true });
       fs.rmSync(path.join(root, 'results', token), { recursive: true, force: true });
+    }
+  });
+});
+
+describe('01a25427-asgard-0004: the local tunnel demands credentials', () => {
+  const net = require('node:net');
+  const saved = {};
+  let proxy;
+  let target;
+  let targetHits = 0;
+
+  const firstReply = (port, bytes) =>
+    new Promise(resolve => {
+      const c = net.connect(port, '127.0.0.1');
+      const done = v => {
+        clearTimeout(t);
+        c.destroy();
+        resolve(v);
+      };
+      const t = setTimeout(() => done('timeout'), 2000);
+      c.on('data', d => done([...d]));
+      c.on('error', () => done('error'));
+      c.on('close', () => done('closed'));
+      c.write(Buffer.from(bytes));
+    });
+  const connectVia = (auth, dest) =>
+    new Promise(resolve => {
+      const headers = auth ? { 'proxy-authorization': `Basic ${Buffer.from(auth).toString('base64')}` } : {};
+      const req = http.request({ host: '127.0.0.1', port: proxy.port, method: 'CONNECT', path: dest, headers });
+      req.on('connect', (res, sock) => {
+        sock.destroy();
+        resolve(res.statusCode);
+      });
+      req.on('response', res => resolve(res.statusCode));
+      req.on('error', () => resolve('error'));
+      req.end();
+    });
+
+  before(async () => {
+    for (const k of ['FAMILY_DNS', 'CF_FAMILY_DNS', 'CF_WORKER_PROXY', 'CF_WORKER_PROXY_PORT', 'INCLUDE_PROXY']) {
+      saved[k] = process.env[k];
+      delete process.env[k];
+    }
+    const probe = await listen(() => {});
+    process.env.CF_WORKER_PROXY_PORT = String(probe.address().port);
+    await new Promise(r => probe.close(r));
+    process.env.FAMILY_DNS = '1';
+    target = await listen((req, res) => {
+      targetHits++;
+      res.end('SECRET');
+    });
+    const { startFamilyDnsLocalProxy } = await load('cfProxyWorker.js');
+    proxy = startFamilyDnsLocalProxy();
+    await proxy.ready;
+  });
+  after(async () => {
+    await proxy?.stop();
+    target?.close();
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  test('a NO-AUTH SOCKS5 client gets no tunnel on the advertised port', async () => {
+    assert.notDeepEqual(await firstReply(proxy.port, [5, 1, 0]), [5, 0]);
+  });
+
+  test('a CONNECT without the tunnel credentials is answered 407', async () => {
+    assert.equal(await connectVia(null, `127.0.0.1:${target.address().port}`), 407);
+    assert.equal(await connectVia('user:wrong', `127.0.0.1:${target.address().port}`), 407);
+  });
+
+  test('the internal SOCKS5 listener refuses NO-AUTH and wrong credentials', async () => {
+    const { port, username } = proxy.socks;
+    assert.deepEqual(await firstReply(port, [5, 1, 0]), [5, 0xff]);
+    const c = net.connect(port, '127.0.0.1');
+    c.write(Buffer.from([5, 1, 2]));
+    assert.deepEqual([...(await new Promise(r => c.once('data', r)))], [5, 2]);
+    c.write(Buffer.concat([Buffer.from([1, username.length]), Buffer.from(username), Buffer.from([1, 0x78])]));
+    assert.deepEqual([...(await new Promise(r => c.once('data', r)))], [1, 1]);
+    c.destroy();
+  });
+
+  test('with credentials the tunnel still applies its egress policy', async () => {
+    const status = await connectVia(`${proxy.username}:${proxy.password}`, `127.0.0.1:${target.address().port}`);
+    assert.notEqual(status, 407);
+    assert.notEqual(status, 200);
+    assert.equal(targetHits, 0);
+  });
+
+  test('the browser is pointed at the tunnel with credentials, even with INCLUDE_PROXY', async () => {
+    process.env.INCLUDE_PROXY = 'only.example';
+    try {
+      const { getProxyInfo, proxyInfoToResolution } = await load('proxyService.js');
+      const res = proxyInfoToResolution(getProxyInfo());
+      assert.equal(res.kind, 'manual');
+      assert.match(res.settings.server, /^http:\/\/127\.0\.0\.1:\d+$/);
+      assert.ok(res.settings.username && res.settings.password);
+      assert.equal(res.settings.server, proxy.server);
+      assert.equal(res.settings.username, proxy.username);
+      assert.equal(res.settings.password, proxy.password);
+    } finally {
+      delete process.env.INCLUDE_PROXY;
     }
   });
 });

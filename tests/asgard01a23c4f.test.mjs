@@ -371,9 +371,15 @@ describe('01a23c4f-asgard-0005 SOCKS tunnel backpressure', () => {
   });
 
   const openTunnel = async () => {
-    const c = net.connect(proxyPort, '127.0.0.1');
+    const { port, username, password } = proxy.socks;
+    const c = net.connect(port, '127.0.0.1');
     await new Promise(r => c.once('connect', r));
-    c.write(Buffer.from([5, 1, 0]));
+    c.write(Buffer.from([5, 1, 2]));
+    await new Promise(r => c.once('data', r));
+    c.write(Buffer.concat([
+      Buffer.from([1, username.length]), Buffer.from(username),
+      Buffer.from([password.length]), Buffer.from(password),
+    ]));
     await new Promise(r => c.once('data', r));
     c.write(Buffer.from([5, 1, 0, 1, 93, 184, 216, 34, 1, 187]));
     const reply = await new Promise(r => c.once('data', r));

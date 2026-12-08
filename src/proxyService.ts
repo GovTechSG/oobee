@@ -41,6 +41,8 @@ export interface ProxyInfo {
   password?: string;
   // optional include-only list of domain patterns (from INCLUDE_PROXY env)
   includeList?: string[];
+  // oobee's own CF_WORKER_PROXY / FAMILY_DNS tunnel (see cfProxyWorker.ts)
+  localTunnel?: boolean;
 }
 
 export interface ProxySettings {
@@ -477,29 +479,32 @@ function parseWindowsRegistry(): ProxyInfo | null {
 
 /* ============================ Public API ============================ */
 
-// Read the local SOCKS address lazily: the listener may still be binding when
+// Read the local tunnel address lazily: the listener may still be binding when
 // getProxyInfo runs at module load, and can land on a fallback port.
-const localSocksInfo = (proxy: CfProxyWorker): ProxyInfo => ({
-  get socks() {
-    return proxy.server;
+const localTunnelInfo = (proxy: CfProxyWorker): ProxyInfo => ({
+  get http() {
+    return proxy.server.replace(/^http:\/\//, '');
   },
+  username: proxy.username,
+  password: proxy.password,
+  localTunnel: true,
 });
 
 export function getProxyInfo(): ProxyInfo | null {
   // Cloudflare Worker proxy takes precedence over all other proxy detection.
-  // Starts a local SOCKS5 tunnel and points Chromium at it; the tunnel itself
-  // handles bypass IPs by connecting directly (see cfProxyWorker.ts).
+  // Starts a local authenticated tunnel and points Chromium at it; the tunnel
+  // itself handles bypass IPs by connecting directly (see cfProxyWorker.ts).
   //
-  // If FAMILY_DNS is set without CF_WORKER_PROXY, start a local SOCKS5
+  // If FAMILY_DNS is set without CF_WORKER_PROXY, start a local
   // proxy that enforces Family DoH filtering and forwards directly. When both
   // are set, the worker path already applies Family DoH pre-resolution.
   let info: ProxyInfo | null;
   if (isCfProxyWorkerConfigured()) {
     const cf = startCfProxyWorker();
-    info = cf ? localSocksInfo(cf) : null;
+    info = cf ? localTunnelInfo(cf) : null;
   } else if (isFamilyDnsLocalProxyConfigured()) {
     const fam = startFamilyDnsLocalProxy();
-    info = fam ? localSocksInfo(fam) : null;
+    info = fam ? localTunnelInfo(fam) : null;
   } else {
     const plat = os.platform();
     if (plat === 'win32') info = parseEnvProxyCommon() || parseWindowsRegistry();
@@ -587,6 +592,16 @@ function toSocksServer(socks: string): string {
 
 export function proxyInfoToResolution(info: ProxyInfo | null): ProxyResolution {
   if (!info) return { kind: 'none' };
+
+  // oobee's own tunnel applies INCLUDE_PROXY and Family DoH itself and needs
+  // credentials, which a PAC script cannot carry, so it always goes manual.
+  if (info.localTunnel && info.http) {
+    return { kind: 'manual', settings: {
+      server: `http://${info.http}`,
+      username: info.username,
+      password: info.password,
+    }};
+  }
 
   // If INCLUDE_PROXY is set, generate a PAC that only proxies the listed domains.
   //

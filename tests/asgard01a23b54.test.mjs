@@ -117,7 +117,7 @@ describe('01a23b54-asgard-0012 local SOCKS proxy reports the bound port', () => 
     const line = res.stdout.trim().split('\n').pop();
     const out = JSON.parse(line);
     assert.notEqual(out.port, out.blocked);
-    assert.equal(out.server, `socks5://127.0.0.1:${out.port}`);
+    assert.equal(out.server, `http://127.0.0.1:${out.port}`);
   });
   test('exits when a pre-bind address was handed out and the bind moved', { skip: process.platform === 'win32' }, () => {
     const res = run('early');
