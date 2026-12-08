@@ -391,6 +391,9 @@ export const createPdfEgressGuards = (entryIsInternal: boolean) => {
   const followRedirect = (response: { url?: string; headers?: Record<string, unknown> }): boolean => {
     const location = response?.headers?.location;
     if (typeof location !== 'string' || !location) return true;
+    // got follows a UTF-8 re-decoding of the latin1 header string, e.g. raw
+    // bytes "²130706433" become 127.0.0.1 there but a punycode host here.
+    assertUrlAllowed(new URL(Buffer.from(location, 'binary').toString(), response.url).href);
     assertUrlAllowed(new URL(location, response.url).href);
     return true;
   };
