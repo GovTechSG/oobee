@@ -185,3 +185,64 @@ describe('01a253d6-asgard-0002: page-capture caps are not measured by the page',
     if (browser) await browser.close();
   });
 });
+
+describe('01a253d6-asgard-0003: IPv6 forms that embed an IPv4 address are classified by that address', async () => {
+  const { classifyServerAddress, classifyUrlHost, isLinkLocalOrMetadataUrl, isInternalOrLoopbackUrl } =
+    await load('constants/common.js');
+  const withEnv = (v, fn) => {
+    const prev = process.env.OOBEE_ALLOW_INTERNAL_TARGETS;
+    if (v === undefined) delete process.env.OOBEE_ALLOW_INTERNAL_TARGETS;
+    else process.env.OOBEE_ALLOW_INTERNAL_TARGETS = v;
+    try {
+      return fn();
+    } finally {
+      if (prev === undefined) delete process.env.OOBEE_ALLOW_INTERNAL_TARGETS;
+      else process.env.OOBEE_ALLOW_INTERNAL_TARGETS = prev;
+    }
+  };
+
+  test('NAT64, 6to4, v4-compatible and SIIT forms of metadata/loopback/private addresses are refused', () =>
+    withEnv(undefined, () => {
+      const cases = {
+        '64:ff9b::a9fe:a9fe': 'metadata',
+        '64:ff9b::169.254.169.254': 'metadata',
+        '2002:a9fe:a9fe::1': 'metadata',
+        '::a9fe:a9fe': 'metadata',
+        '::ffff:0:a9fe:a9fe': 'metadata',
+        '64:ff9b:1::a9fe:a9fe': 'metadata',
+        '64:ff9b::7f00:1': 'internal',
+        '2002:7f00:1::': 'internal',
+        '::7f00:1': 'internal',
+        '64:ff9b::a00:1': 'internal',
+        '2002:c0a8:101::1': 'internal',
+        '64:ff9b:1:fffe::808:808': 'internal',
+        '::ffff:a9fe:a9fe': 'metadata',
+        '::1': 'internal',
+      };
+      for (const [addr, kind] of Object.entries(cases)) assert.equal(classifyServerAddress(addr), kind, addr);
+    }));
+
+  test('URL-host checks see the same verdicts', async () =>
+    withEnv(undefined, async () => {
+      assert.equal(await classifyUrlHost('http://[64:ff9b::a9fe:a9fe]/latest'), 'metadata');
+      assert.equal(await classifyUrlHost('http://[2002:a00:1::1]/'), 'internal');
+      assert.equal(await isLinkLocalOrMetadataUrl('http://[64:ff9b::a9fe:a9fe]/'), true);
+      assert.equal(await isInternalOrLoopbackUrl('http://[::7f00:1]:8080/'), true);
+    }));
+
+  test('embedded public addresses and ordinary IPv6 stay public', () =>
+    withEnv(undefined, () => {
+      for (const addr of ['64:ff9b::808:808', '2002:808:808::1', '::808:808', '2001:4860:4860::8888', '2606:4700::1111']) {
+        assert.equal(classifyServerAddress(addr), 'public', addr);
+      }
+    }));
+
+  test('OOBEE_ALLOW_INTERNAL_TARGETS opens private space but never metadata or loopback', () =>
+    withEnv('1', () => {
+      assert.equal(classifyServerAddress('64:ff9b::a00:1'), 'public');
+      assert.equal(classifyServerAddress('2002:c0a8:101::1'), 'public');
+      assert.equal(classifyServerAddress('64:ff9b:1:fffe::808:808'), 'public');
+      assert.equal(classifyServerAddress('64:ff9b::a9fe:a9fe'), 'metadata');
+      assert.equal(classifyServerAddress('64:ff9b::7f00:1'), 'internal');
+    }));
+});

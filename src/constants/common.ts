@@ -1362,22 +1362,42 @@ const ipv6ToGroups = (addr: string): number[] | null => {
   return [...head, ...new Array(fill).fill(0), ...tail];
 };
 
+const groupsToIpv4 = (hi: number, lo: number): string =>
+  `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
+
+// IPv6 forms that reach (or are translated to) an embedded IPv4 address, so
+// the v4 ranges and the escape hatch decide them: v4-mapped ::ffff:0:0/96,
+// SIIT ::ffff:0:0:0/96, v4-compatible ::/96 (:: and ::1 excluded), NAT64
+// 64:ff9b::/96 and 6to4 2002::/16.
+const embeddedIpv4 = (g: number[]): string | null => {
+  const zeroUpTo = (n: number) => g.slice(0, n).every(x => x === 0);
+  if (zeroUpTo(5) && g[5] === 0xffff) return groupsToIpv4(g[6], g[7]);
+  if (zeroUpTo(4) && g[4] === 0xffff && g[5] === 0) return groupsToIpv4(g[6], g[7]);
+  if (zeroUpTo(6) && (g[6] !== 0 || g[7] > 1)) return groupsToIpv4(g[6], g[7]);
+  if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every(x => x === 0)) {
+    return groupsToIpv4(g[6], g[7]);
+  }
+  if (g[0] === 0x2002) return groupsToIpv4(g[1], g[2]);
+  return null;
+};
+
+// 64:ff9b:1::/48 (RFC 8215) is a local-use NAT64 prefix, and where the IPv4
+// address sits depends on the prefix length the operator chose.
+const isLocalNat64 = (g: number[]): boolean => g[0] === 0x64 && g[1] === 0xff9b && g[2] === 1;
+
 const isInternalIpv6 = (addr: string): boolean => {
   // Metadata (fd00:ec2::254 sits inside the ULA block below) stays refused
   // whatever OOBEE_ALLOW_INTERNAL_TARGETS says, as ALWAYS_BLOCKED does for v4.
   if (isMetadataIpv6(addr)) return true;
   const g = ipv6ToGroups(addr.toLowerCase());
   if (!g) return false;
-  // ::ffff:0:0/96 — the same destination as the embedded IPv4 address, so
-  // defer to keep the v4 ranges and the escape hatch in one place.
-  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff) {
-    return isInternalIpv4(`${g[6] >> 8}.${g[6] & 0xff}.${g[7] >> 8}.${g[7] & 0xff}`);
-  }
+  const v4 = embeddedIpv4(g);
+  if (v4) return isInternalIpv4(v4);
   if (g.slice(0, 7).every(x => x === 0) && g[7] <= 1) return true; // :: and ::1
   if ((g[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
   // fc00::/7 ULA, which is where Tailscale's fd7a:115c:a1e0::/48 tailnet
   // addresses live — so it follows the same opt-in as private IPv4 space.
-  if ((g[0] & 0xfe00) === 0xfc00) return !allowsInternalTargets();
+  if ((g[0] & 0xfe00) === 0xfc00 || isLocalNat64(g)) return !allowsInternalTargets();
   return false;
 };
 
@@ -1396,9 +1416,10 @@ const isMetadataIpv4 = (ip: string): boolean => METADATA_ADDR_RANGES.some(r => i
 const isMetadataIpv6 = (addr: string): boolean => {
   const g = ipv6ToGroups(addr.toLowerCase());
   if (!g) return false;
-  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff) {
-    return isMetadataIpv4(`${g[6] >> 8}.${g[6] & 0xff}.${g[7] >> 8}.${g[7] & 0xff}`);
-  }
+  const v4 = embeddedIpv4(g);
+  if (v4) return isMetadataIpv4(v4);
+  // A /96 local-use prefix carries the address in the low 32 bits.
+  if (isLocalNat64(g) && isMetadataIpv4(groupsToIpv4(g[6], g[7]))) return true;
   if ((g[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
   // AWS IMDS IPv6 endpoint fd00:ec2::254
   return g[0] === 0xfd00 && g[1] === 0x0ec2 && g.slice(2, 7).every(x => x === 0) && g[7] === 0x254;
