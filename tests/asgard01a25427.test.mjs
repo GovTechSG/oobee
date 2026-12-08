@@ -280,6 +280,59 @@ describe('01a25427-asgard-0006: the shipped client scanner never reuses the host
   });
 });
 
+describe('01a25427-asgard-0007: the CF worker example refuses header syntax in the hostname', () => {
+  // The worker imports cloudflare:sockets, so its pure helpers are evaluated in isolation.
+  const src = fs.readFileSync(path.join(root, 'examples', 'cf-worker-proxy.example.js'), 'utf8');
+  const fnSource = name => {
+    const start = src.indexOf(`function ${name}(`);
+    assert.ok(start >= 0, `${name} missing from the worker example`);
+    let depth = 0;
+    for (let i = src.indexOf('{', start); i < src.length; i++) {
+      if (src[i] === '{') depth++;
+      if (src[i] === '}' && --depth === 0) return src.slice(start, i + 1);
+    }
+    throw new Error(`unterminated ${name}`);
+  };
+  const helpers = () =>
+    new Function(
+      `${fnSource('ipToBytes')}\n${fnSource('isValidTargetHostname')}\n${fnSource('connectAuthority')}\n` +
+        'return { isValidTargetHostname, connectAuthority };',
+    )();
+
+  test('CRLF, spaces and non-strings are refused; names and IP literals pass', () => {
+    const { isValidTargetHostname } = helpers();
+    for (const bad of [
+      'a.example:443 HTTP/1.1\r\nX-Injected: 1\r\n\r\nGET http://internal.example/ HTTP/1.1',
+      'a.example\r\n',
+      'a.example\n',
+      'a example',
+      'a.example:443',
+      '1\r\n::',
+      '',
+      ['a.example'],
+      { toString: () => 'a.example' },
+      'a'.repeat(254),
+    ]) {
+      assert.equal(isValidTargetHostname(bad), false, JSON.stringify(String(bad)));
+    }
+    for (const good of ['example.com', 'www.tech.gov.sg', '_dmarc.example.com', 'xn--bcher-kva.example', '8.8.8.8', '2001:db8:0:0:0:0:0:1', '::1']) {
+      assert.equal(isValidTargetHostname(good), true, good);
+    }
+  });
+
+  test('the message handler checks the hostname and IPv6 targets are bracketed in CONNECT', () => {
+    const handler = src.slice(src.indexOf("addEventListener(\n      'message'"));
+    assert.ok(
+      handler.indexOf('isValidTargetHostname(hostname)') > 0 &&
+        handler.indexOf('isValidTargetHostname(hostname)') < handler.indexOf('connectViaUpstreamProxy(hostname'),
+    );
+    const { connectAuthority } = helpers();
+    assert.equal(connectAuthority('2001:db8:0:0:0:0:0:1', 443), '[2001:db8:0:0:0:0:0:1]:443');
+    assert.equal(connectAuthority('example.com', 443), 'example.com:443');
+    assert.match(fnSource('connectViaUpstreamProxy'), /CONNECT \$\{authority\} HTTP\/1\.1/);
+  });
+});
+
 describe('01a25427-asgard-0008: crawlLocalFile launches behind the egress proxy', () => {
   test('the local-file browser uses the public-entry egress proxy', async t => {
     if (!(await hasChromium())) return t.skip('no Playwright Chromium available');
