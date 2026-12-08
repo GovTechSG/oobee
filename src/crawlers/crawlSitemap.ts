@@ -169,10 +169,21 @@ const crawlSitemap = async ({
   const { maxConcurrency } = constants;
   // Bind Basic-auth credentials to the entry URL's origin so Playwright
   // won't auto-attach them after a cross-origin redirect (credential leak).
+  // A local sitemap file has no origin, so the operator's credentials are
+  // bound to the first http(s) page it lists; none are sent if it lists none.
+  const credentialEntryUrl = [userUrl, sitemapUrl, ...linksFromSitemap.map(r => r.url)].find(
+    u => u && /^https?:\/\//i.test(u),
+  );
   const { authHeader, nonAuthHeaders, httpCredentials } = splitAuthHeaders(
     extraHTTPHeaders,
-    userUrl || sitemapUrl,
+    credentialEntryUrl,
   );
+  const attachOperatorHeaders = Boolean(credentialEntryUrl);
+  if (!attachOperatorHeaders && Object.keys(extraHTTPHeaders || {}).length > 0) {
+    consoleLogger.warn('[crawlSitemap] Authorization and scoped operator headers not sent: the sitemap lists no http(s) page to bind them to');
+  } else if (credentialEntryUrl !== (userUrl || sitemapUrl) && Object.keys(extraHTTPHeaders || {}).length > 0) {
+    consoleLogger.info(`[crawlSitemap] Operator headers bound to ${new URL(credentialEntryUrl).origin}`);
+  }
 
   // asgard-0004: operator headers (Cookie, X-Api-Key, WAF bypass tokens, ...)
   // are scoped to the entry URL's registrable domain by default, so a sitemap
@@ -394,13 +405,13 @@ const crawlSitemap = async ({
         // only when the request is within headerScope.
         // Authorization: exact entry origin only (01a23ead-asgard-0001).
         async ({ page }) => {
-          if (!authHeader && !(scopeHeaders && nonAuthHeaders)) return;
+          if (!attachOperatorHeaders || (!authHeader && !(scopeHeaders && nonAuthHeaders))) return;
           const ctx = page.context();
           if (headerScopedContexts.has(ctx)) return;
           headerScopedContexts.add(ctx);
-          await addAuthRouteHandler(ctx, userUrl || sitemapUrl, authHeader);
+          await addAuthRouteHandler(ctx, credentialEntryUrl, authHeader);
           if (!scopeHeaders || !nonAuthHeaders) return;
-          await addScopedHeaderRoute(ctx, userUrl || sitemapUrl, nonAuthHeaders, headerScope);
+          await addScopedHeaderRoute(ctx, credentialEntryUrl, nonAuthHeaders, headerScope);
         },
         // Page-initiated navigations (location =, forms, iframes) never pass
         // the pre-nav check below, so apply the egress policy where the

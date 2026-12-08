@@ -44,3 +44,77 @@ describe('01a25036-asgard-0001: release jobs never run npm', () => {
     }
   });
 });
+
+const hasChromium = async () => {
+  try {
+    const { chromium } = require('playwright');
+    await (await chromium.launch()).close();
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const listen = async handler => {
+  const http = await import('node:http');
+  const server = http.createServer(handler);
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  return server;
+};
+
+describe('01a25036-asgard-0002: Basic credentials are never handed out without an origin', async () => {
+  const fns = await load('crawlers/commonCrawlerFunc.js');
+  const basic = { Authorization: `Basic ${Buffer.from('user:pass').toString('base64')}` };
+
+  test('a local path, file: URL or missing entry yields no httpCredentials', () => {
+    for (const entry of ['/home/u/sitemap.xml', 'C:\\u\\sitemap.xml', 'file:///home/u/sitemap.xml', undefined]) {
+      assert.equal(fns.splitAuthHeaders(basic, entry).httpCredentials, null, String(entry));
+      assert.equal(fns.splitAuthHeaders(basic, entry).authHeader, basic.Authorization);
+    }
+  });
+
+  test('an http(s) entry binds the credentials to its origin', () => {
+    assert.deepEqual(fns.splitAuthHeaders(basic, 'https://staging.example/a/sitemap.xml').httpCredentials, {
+      username: 'user',
+      password: 'pass',
+      origin: 'https://staging.example',
+    });
+  });
+
+  const skip = !(await hasChromium());
+  test('a 401 challenge from a third-party host gets no credentials; a local-file entry still loads', { skip }, async () => {
+    const { chromium } = require('playwright');
+    const auth = [];
+    const server = await listen((req, res) => {
+      auth.push(req.headers.authorization || null);
+      if (!req.headers.authorization) {
+        res.writeHead(401, { 'WWW-Authenticate': 'Basic realm=x' });
+        res.end();
+        return;
+      }
+      res.writeHead(200);
+      res.end('in');
+    });
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'a25036-lf-'));
+    const local = path.join(dir, 'page.html');
+    fs.writeFileSync(local, '<p>local</p>');
+    const browser = await chromium.launch();
+    try {
+      const { authHeader, httpCredentials } = fns.splitAuthHeaders(basic, local);
+      const ctx = await browser.newContext({ ...(httpCredentials && { httpCredentials }) });
+      await fns.addAuthRouteHandler(ctx, local, authHeader);
+      await fns.addAuthRouteHandler(ctx, pathToFileURL(local).href, authHeader);
+      const page = await ctx.newPage();
+      await page.goto(pathToFileURL(local).href);
+      assert.equal(await page.textContent('p'), 'local');
+      await page.goto(`http://localhost:${server.address().port}/`).catch(() => {});
+      await ctx.close();
+    } finally {
+      await browser.close();
+      server.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    assert.ok(auth.length >= 1);
+    assert.ok(auth.every(a => a === null), JSON.stringify(auth));
+  });
+});

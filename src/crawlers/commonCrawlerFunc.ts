@@ -1795,9 +1795,9 @@ export const preNavigationHooks = (extraHTTPHeaders: Record<string, string>) => 
  * Auth headers (Authorization) must only be sent to same-origin requests to avoid CORS preflight failures.
  * Non-auth headers are safe to set globally on the browser context.
  *
- * If `entryUrl` is provided, Basic credentials are bound to that entry URL's
- * origin via Playwright's httpCredentials.origin option so the browser will
- * refuse to auto-attach them on redirects to a different origin.
+ * Basic credentials are bound to the http(s) `entryUrl`'s origin via
+ * Playwright's httpCredentials.origin option so the browser will refuse to
+ * auto-attach them on redirects to a different origin; without one they are null.
  */
 export const splitAuthHeaders = (
   extraHTTPHeaders?: Record<string, string>,
@@ -1814,14 +1814,9 @@ export const splitAuthHeaders = (
       nonAuthHeaders[k] = v;
     }
   }
-  const credentialOrigin = (() => {
-    if (!entryUrl) return undefined;
-    try {
-      return new URL(entryUrl).origin;
-    } catch {
-      return undefined;
-    }
-  })();
+  // Basic credentials without an http(s) origin (no entry URL, a local file
+  // path, file:) would be answered to any host's 401 challenge, so drop them.
+  const credentialOrigin = entryUrl ? isHttpOrigin(entryUrl) : null;
   return {
     authHeader: Authorization || null,
     nonAuthHeaders: Object.keys(nonAuthHeaders).length > 0 ? nonAuthHeaders : null,
@@ -1829,13 +1824,12 @@ export const splitAuthHeaders = (
       if (!Authorization?.startsWith('Basic ')) return null;
       const decoded = Buffer.from(Authorization.slice(6), 'base64').toString();
       const colonIdx = decoded.indexOf(':');
-      if (colonIdx <= 0) return null;
-      const creds: { username: string; password: string; origin?: string } = {
+      if (colonIdx <= 0 || !credentialOrigin) return null;
+      return {
         username: decoded.slice(0, colonIdx),
         password: decoded.slice(colonIdx + 1),
+        origin: credentialOrigin,
       };
-      if (credentialOrigin) creds.origin = credentialOrigin;
-      return creds;
     })(),
   };
 };
@@ -1996,7 +1990,9 @@ export const addAuthRouteHandler = async (
 ) => {
   if (!authHeader && !extraHeaders) return;
 
-  const entryOrigin = new URL(entryUrl).origin;
+  // A local file entry has no origin to bind Authorization to.
+  const entryOrigin = isHttpOrigin(entryUrl);
+  if (!entryOrigin) return;
   await addCredentialHeaderContributor(context, url => {
     if (new URL(url).origin !== entryOrigin) return null;
     return {
