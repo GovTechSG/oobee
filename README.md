@@ -795,8 +795,6 @@ npm run lint        # ESLint, must have zero warnings
 Pull requests run the unit and e2e tests (`PR Tests` workflow).
 
 ### What to do when a test fails or is flaky
-This is the rule for all Oobee repositories (Desktop, the VS Code extension and genome link here).
-
 1. A red check is never ignored, and never merged over.
 2. The pull request author looks first. For failures on `main`/`master`, in a scheduled run or in a release run, the QE looks first and tells the team.
 3. If the log shows an infrastructure problem (runner lost, download timeout, job hung), re-run the failed jobs once. If it fails again, treat it as a real failure.
