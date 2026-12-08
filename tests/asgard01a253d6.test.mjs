@@ -75,3 +75,113 @@ describe('01a253d6-asgard-0001: PDF redirects are checked as got decodes them', 
     assert.deepEqual(hits, []);
   });
 });
+
+describe('01a253d6-asgard-0002: page-capture caps are not measured by the page', async () => {
+  const { captureComputedStyles, readBoundedDom, takeBoundedFullPageScreenshot } = await load('crawlers/pageCapture.js');
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const { chromium } = require('playwright');
+  let browser = null;
+  let skip = false;
+  try {
+    browser = await chromium.launch();
+  } catch {
+    skip = 'no Playwright Chromium available';
+  }
+  const ENV_KEYS = ['OOBEE_CAPTURE_MAX_SCREENSHOT_PIXELS', 'OOBEE_CAPTURE_MAX_DOM_BYTES', 'OOBEE_CAPTURE_MAX_STYLES_BYTES'];
+  const withPage = async (t, html, fn) => {
+    if (skip) return t.skip(skip);
+    const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+    try {
+      await page.setContent(html);
+      await fn(page);
+    } finally {
+      await page.close();
+      for (const k of ENV_KEYS) delete process.env[k];
+    }
+  };
+  const pngSize = file => {
+    const b = fs.readFileSync(file);
+    return { width: b.readUInt32BE(16), height: b.readUInt32BE(20) };
+  };
+  const tmp = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'oobee-cap-')), 'shot.png');
+
+  test('a page faking scrollWidth/scrollHeight cannot get a full-page screenshot past the pixel cap', async t => {
+    await withPage(
+      t,
+      `<body style="margin:0"><div style="width:10px;height:20000px"></div><script>
+        for (const p of ['scrollHeight','scrollWidth','offsetHeight','offsetWidth','clientHeight','clientWidth'])
+          Object.defineProperty(Element.prototype, p, { get: () => 1 });
+        for (const p of ['offsetHeight','offsetWidth'])
+          Object.defineProperty(HTMLElement.prototype, p, { get: () => 1 });
+      </script></body>`,
+      async page => {
+        process.env.OOBEE_CAPTURE_MAX_SCREENSHOT_PIXELS = String(800 * 5000);
+        const file = tmp();
+        await assert.rejects(takeBoundedFullPageScreenshot(page, file), /Full-page screenshot too large/);
+        assert.ok(!fs.existsSync(file));
+      },
+    );
+  });
+
+  test('a page that grows after the check is captured at the checked size', async t => {
+    await withPage(t, '<body style="margin:0"><div id="d" style="height:1000px"></div></body>', async page => {
+      // Stands in for page script that grows the document between the check and the capture.
+      const racing = new Proxy(page, {
+        get: (target, prop) =>
+          prop === 'screenshot'
+            ? async opts => {
+                await target.evaluate(() => { document.getElementById('d').style.height = '30000px'; });
+                return target.screenshot(opts);
+              }
+            : Reflect.get(target, prop, target),
+      });
+      const file = tmp();
+      await takeBoundedFullPageScreenshot(racing, file);
+      assert.deepEqual(pngSize(file), { width: 800, height: 1000 });
+    });
+  });
+
+  test('a normal page screenshot is unchanged', async t => {
+    await withPage(t, '<body style="margin:0"><div style="height:2500px"></div></body>', async page => {
+      const file = tmp();
+      await takeBoundedFullPageScreenshot(page, file);
+      assert.deepEqual(pngSize(file), { width: 800, height: 2500 });
+    });
+  });
+
+  test('a page faking outerHTML.length is refused before its DOM is copied into Node', async t => {
+    await withPage(
+      t,
+      `<body>${'<p>hello</p>'.repeat(500)}<script>
+        Object.defineProperty(Element.prototype, 'outerHTML', { get: () => '' });
+      </script></body>`,
+      async page => {
+        process.env.OOBEE_CAPTURE_MAX_DOM_BYTES = '1000';
+        // "chars" comes from the in-page pre-check; "bytes" would mean page.content() already ran.
+        await assert.rejects(readBoundedDom(page), /DOM too large \(\d+ chars/);
+      },
+    );
+  });
+
+  test('a page overriding getPropertyValue cannot push oversized styles past the size cap', async t => {
+    await withPage(
+      t,
+      `<body>${'<p>x</p>'.repeat(300)}<script>
+        const big = 'x'.repeat(100000);
+        CSSStyleDeclaration.prototype.getPropertyValue = () => ({ length: 0, big });
+      </script></body>`,
+      async page => {
+        process.env.OOBEE_CAPTURE_MAX_STYLES_BYTES = '200000';
+        const capture = await captureComputedStyles(page);
+        const bytes = Buffer.byteLength(JSON.stringify(capture));
+        assert.ok(bytes < 400000, `styles capture was ${bytes} bytes`);
+        assert.equal(typeof capture.elements[0].styles.color, 'string');
+      },
+    );
+  });
+
+  test('after', async () => {
+    if (browser) await browser.close();
+  });
+});

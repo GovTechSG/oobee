@@ -324,6 +324,35 @@ interface ComputedStylesCapture {
   truncated: string | null;
 }
 
+// The size caps below are computed in page JS, and page.evaluate runs in the
+// page's main world, where the scanned site can redefine DOM getters and
+// prototype methods. An isolated world shares the DOM but not those overrides.
+// `fn` is stringified, so it must be self-contained; `arg` must be JSON.
+async function evaluateInIsolatedWorld<A, R>(page: Page, fn: (arg: A) => R, arg: A): Promise<R> {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const { frameTree } = await cdp.send('Page.getFrameTree');
+    const { executionContextId } = await cdp.send('Page.createIsolatedWorld', {
+      frameId: frameTree.frame.id,
+      worldName: 'oobee-page-capture',
+    });
+    const res = await cdp.send('Runtime.evaluate', {
+      expression: `(${fn.toString()})(${JSON.stringify(arg)})`,
+      contextId: executionContextId,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (res.exceptionDetails) {
+      throw new Error(
+        `Page capture script failed: ${res.exceptionDetails.exception?.description || res.exceptionDetails.text}`,
+      );
+    }
+    return res.result.value as R;
+  } finally {
+    await cdp.detach().catch(() => {});
+  }
+}
+
 /**
  * Runs inside the page context to enumerate every visible element, compute a
  * stable CSS selector for it (id-anchored where possible, otherwise the
@@ -334,7 +363,8 @@ interface ComputedStylesCapture {
  * serialises the arg — no imports or outer bindings survive.
  */
 export async function captureComputedStyles(page: Page): Promise<ComputedStylesCapture> {
-  return page.evaluate(
+  return evaluateInIsolatedWorld(
+    page,
     ({
       props,
       skipped,
@@ -655,8 +685,10 @@ async function buildComputedStylesJson(
 // never skips a DOM that would have fitted.
 export async function readBoundedDom(page: Page): Promise<string> {
   const maxBytes = getCaptureMaxDomBytes();
-  const approxLength = await page.evaluate(() =>
-    document.documentElement ? document.documentElement.outerHTML.length : 0,
+  const approxLength = await evaluateInIsolatedWorld(
+    page,
+    () => (document.documentElement ? document.documentElement.outerHTML.length : 0),
+    null,
   );
   if (approxLength > maxBytes) {
     throw new Error(`DOM too large (${approxLength} chars > ${maxBytes} byte limit); skipped`);
@@ -674,23 +706,32 @@ export async function readBoundedDom(page: Page): Promise<string> {
 // full-page screenshot if it exceeds the configured pixel budget.
 export async function takeBoundedFullPageScreenshot(page: Page, path: string): Promise<void> {
   const maxPixels = getCaptureMaxScreenshotPixels();
-  const { width, height } = await page.evaluate(() => ({
-    width: Math.max(
-      document.documentElement?.scrollWidth || 0,
-      document.body?.scrollWidth || 0,
-    ),
-    height: Math.max(
-      document.documentElement?.scrollHeight || 0,
-      document.body?.scrollHeight || 0,
-    ),
-  }));
+  // Same extent Playwright's fullPage measures.
+  const { width, height } = await evaluateInIsolatedWorld(
+    page,
+    () => {
+      const d = document.documentElement;
+      const b = document.body;
+      return {
+        width: Math.max(d?.scrollWidth || 0, b?.scrollWidth || 0, d?.offsetWidth || 0, b?.offsetWidth || 0, d?.clientWidth || 0, b?.clientWidth || 0),
+        height: Math.max(d?.scrollHeight || 0, b?.scrollHeight || 0, d?.offsetHeight || 0, b?.offsetHeight || 0, d?.clientHeight || 0, b?.clientHeight || 0),
+      };
+    },
+    null,
+  );
   const pixels = width * height;
   if (pixels > maxPixels) {
     throw new Error(
       `Full-page screenshot too large (${width}x${height}=${pixels}px > ${maxPixels}px limit); skipped`,
     );
   }
-  await page.screenshot({ path, fullPage: true });
+  // The page can still grow between the check and the capture; the clip keeps
+  // the image within what was checked.
+  await page.screenshot({
+    path,
+    fullPage: true,
+    clip: { x: 0, y: 0, width: Math.max(width, 1), height: Math.max(height, 1) },
+  });
 }
 
 export async function capturePageData(
