@@ -14,7 +14,7 @@ import safe from 'safe-regex';
 import * as https from 'https';
 import os from 'os';
 import mime from 'mime';
-import { minimatch } from 'minimatch';
+import { Minimatch } from 'minimatch';
 import { globSync, GlobOptionsWithFileTypesFalse } from 'glob';
 import { LaunchOptions, Locator, Page, chromium, devices, webkit } from 'playwright';
 import printMessage from '../printMessage.js';
@@ -980,6 +980,26 @@ export const prepareData = async (argv: Answers): Promise<Data> => {
   };
 };
 
+// robots.txt comes from the scanned site, so its rules are compiled once with
+// brace and extglob expansion off (brace groups expand exponentially) and
+// bounded in number and length.
+const ROBOTS_MATCH_OPTIONS = { nobrace: true, noext: true, nocomment: true, nonegate: true };
+const MAX_ROBOTS_RULES = 2000;
+const MAX_ROBOTS_RULE_LENGTH = 2048;
+
+const addRobotsRules = (
+  target: Minimatch[],
+  toPatterns: (rule: string) => string[],
+  rule: string,
+): boolean => {
+  if (rule.length > MAX_ROBOTS_RULE_LENGTH) return false;
+  for (const pattern of toPatterns(rule)) {
+    if (target.length >= MAX_ROBOTS_RULES) return false;
+    target.push(new Minimatch(pattern, ROBOTS_MATCH_OPTIONS));
+  }
+  return true;
+};
+
 export const getUrlsFromRobotsTxt = async (
   url: string,
   browserToRun: string,
@@ -1023,8 +1043,9 @@ export const getUrlsFromRobotsTxt = async (
 
   const lines = robotsTxt.split(/\r?\n/);
   let shouldCapture = false;
-  const disallowedUrls = [];
-  const allowedUrls = [];
+  const disallowedUrls: Minimatch[] = [];
+  const allowedUrls: Minimatch[] = [];
+  let truncated = false;
 
   // Returns 1–2 minimatch glob patterns for a single robots.txt path pattern.
   // Two patterns are returned for bare paths (no trailing wildcard) so that
@@ -1072,15 +1093,16 @@ export const getUrlsFromRobotsTxt = async (
     } else if (shouldCapture && line.toLowerCase().startsWith('disallow:')) {
       let disallowed = line.substring('disallow: '.length).trim();
       if (disallowed) {
-        disallowedUrls.push(...sanitisePattern(disallowed));
+        truncated = !addRobotsRules(disallowedUrls, sanitisePattern, disallowed) || truncated;
       }
     } else if (shouldCapture && line.toLowerCase().startsWith('allow:')) {
       let allowed = line.substring('allow: '.length).trim();
       if (allowed) {
-        allowedUrls.push(...sanitisePattern(allowed));
+        truncated = !addRobotsRules(allowedUrls, sanitisePattern, allowed) || truncated;
       }
     }
   }
+  if (truncated) consoleLogger.warn(`Ignored oversized or excess rules in ${robotsUrl}`);
   constants.robotsTxtUrls[domain] = { disallowedUrls, allowedUrls };
 };
 
@@ -1260,20 +1282,9 @@ export const isDisallowedInRobotsTxt = (url: string): boolean => {
 
   const domain = new URL(url).origin;
   if (constants.robotsTxtUrls[domain]) {
-    const { disallowedUrls, allowedUrls } = constants.robotsTxtUrls[domain];
-
-    const isDisallowed =
-      disallowedUrls.filter((disallowedUrl: string) => {
-        const disallowed = minimatch(url, disallowedUrl);
-        return disallowed;
-      }).length > 0;
-
-    const isAllowed =
-      allowedUrls.filter((allowedUrl: string) => {
-        const allowed = minimatch(url, allowedUrl);
-        return allowed;
-      }).length > 0;
-
+    const { disallowedUrls = [], allowedUrls = [] } = constants.robotsTxtUrls[domain];
+    const isDisallowed = disallowedUrls.some((rule: Minimatch) => rule.match(url));
+    const isAllowed = allowedUrls.some((rule: Minimatch) => rule.match(url));
     return isDisallowed && !isAllowed;
   }
   return false;
