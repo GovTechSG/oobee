@@ -785,3 +785,12 @@ npm run build && node scripts/updateReadmeCliHelp.mjs
 ```
 
 `node scripts/updateReadmeCliHelp.mjs --check` exits with an error if either block is out of date.
+
+### Run the tests
+```
+npm run test:unit   # fast unit tests (Node's built-in test runner)
+npm run test:e2e    # end-to-end tests (starts real scans, takes several minutes)
+npm run lint        # ESLint, must have zero warnings
+```
+Run `npm run build` before `npm run test:e2e`. Pull requests run the unit and e2e tests (`PR Tests` workflow); lint is not run in CI at the moment.
+
