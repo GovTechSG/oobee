@@ -27,7 +27,7 @@ import { findElementByCssSelector } from './custom/findElementByCssSelector.js';
 import { getAxeConfiguration } from './custom/getAxeConfiguration.js';
 import { flagUnlabelledClickableElements } from './custom/flagUnlabelledClickableElements.js';
 import xPathToCss from './custom/xPathToCss.js';
-import type { Response as PlaywrightResponse } from 'playwright';
+import type { Response as PlaywrightResponse, Request as PlaywrightRequest } from 'playwright';
 import fs from 'fs';
 import { ensureAndInjectSafeBrowsing } from '../safeBrowsingProfile.js';
 import path from 'path';
@@ -1910,6 +1910,35 @@ const mergeHeaders = (base: Record<string, string>, extra: Record<string, string
   return merged;
 };
 
+const documentUrl = (start: Frame | null): string => {
+  // about:blank / srcdoc frames run with the origin of the frame that made them.
+  let frame = start;
+  while (frame && !/^https?:/i.test(frame.url())) frame = frame.parentFrame();
+  return frame?.url() ?? '';
+};
+
+// Documents that could have started the request; credentials are added only
+// when every one is in the contributor's scope. null for top-level
+// navigations, which the crawler itself makes. '' (never in scope) when the
+// initiator is unknown or opaque: a worker's request, or Origin: null.
+const requestInitiators = (request: PlaywrightRequest): string[] | null => {
+  let frame: Frame;
+  try {
+    frame = request.frame();
+  } catch {
+    return [''];
+  }
+  const parent = frame.parentFrame();
+  const navigation = request.isNavigationRequest();
+  if (navigation && !parent) return null;
+  const initiators = [documentUrl(frame)];
+  // A sub-frame navigation is started by the frame itself or by its embedder.
+  if (navigation) initiators.push(documentUrl(parent));
+  const { origin } = request.headers();
+  if (origin !== undefined) initiators.push(origin === 'null' ? '' : origin);
+  return initiators;
+};
+
 const addCredentialHeaderContributor = async (
   context: BrowserContext,
   contributor: HeaderContributor,
@@ -1926,7 +1955,9 @@ const addCredentialHeaderContributor = async (
     let headers: Record<string, string> = request.headers();
     let attached = false;
     try {
+      const initiators = requestInitiators(request);
       for (const contribute of contributors) {
+        if (initiators && !initiators.every(u => u && contribute(u))) continue;
         const extra = contribute(request.url());
         if (extra && Object.keys(extra).length > 0) {
           headers = mergeHeaders(headers, extra);

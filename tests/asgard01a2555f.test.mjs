@@ -264,3 +264,69 @@ describe('01a2555f-asgard-0002: the scan duration bounds PDF downloads and veraP
     }
   });
 });
+
+describe('01a2555f-asgard-0003: operator credentials only ride on requests in-scope pages start', () => {
+  const seen = [];
+  let entry;
+  let evil;
+  let browser;
+  let skip = false;
+  before(async () => {
+    if (!(await hasChromium())) {
+      skip = 'no Playwright Chromium available';
+      return;
+    }
+    const html = (res, body) => {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(`<!doctype html><title>t</title>${body}`);
+    };
+    // A different site (localhost vs 127.0.0.1), embedded by the entry page.
+    evil = await listen((req, res) => {
+      const e = `http://127.0.0.1:${entry.address().port}`;
+      html(res, `<img src="${e}/x-img"><script>fetch("${e}/x-fetch", { method: "POST", mode: "no-cors", body: "a=1" }).catch(() => {});</script>
+<form method="post" action="${e}/x-form"><input name="confirm" value="1"></form><script>setTimeout(() => document.forms[0].submit(), 300)</script>`);
+    });
+    entry = await listen((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        seen.push({ url: req.url, auth: req.headers.authorization ?? null, op: req.headers['x-op-token'] ?? null });
+        if (req.url === '/page') {
+          return html(res, `<img src="/own-img"><iframe src="/child"></iframe><iframe srcdoc="<img src='/srcdoc-img'>"></iframe>
+<iframe src="http://localhost:${evil.address().port}/frame"></iframe><script>fetch("/own-fetch", { method: "POST", body: "a=1" })</script>`);
+        }
+        if (req.url === '/child') return html(res, '<img src="/child-img">');
+        res.end('ok');
+      });
+    });
+    browser = await chromium.launch();
+  });
+  after(async () => {
+    await browser?.close();
+    entry?.close();
+    evil?.close();
+  });
+
+  test('a cross-site frame on an in-scope page gets no credentials; the page, its own frames and srcdoc frames do', async t => {
+    if (skip) return t.skip(skip);
+    const fns = await load('crawlers/commonCrawlerFunc.js');
+    const entryOrigin = `http://127.0.0.1:${entry.address().port}`;
+    const ctx = await browser.newContext();
+    await fns.addAuthRouteHandler(ctx, `${entryOrigin}/`, 'Bearer SECRET');
+    await fns.addScopedHeaderRoute(ctx, `${entryOrigin}/`, { 'X-Op-Token': 'op' }, 'site');
+    seen.length = 0;
+    const page = await ctx.newPage();
+    await page.goto(`${entryOrigin}/page`);
+    const expected = ['/page', '/own-img', '/own-fetch', '/child', '/child-img', '/srcdoc-img', '/x-img', '/x-fetch', '/x-form'];
+    for (let i = 0; i < 50 && !expected.every(u => seen.some(s => s.url === u)); i += 1) {
+      await page.waitForTimeout(100);
+    }
+    await ctx.close();
+    const byUrl = Object.fromEntries(seen.map(s => [s.url, s]));
+    assert.deepEqual(expected.filter(u => !byUrl[u]), [], JSON.stringify(seen));
+    for (const u of expected) {
+      const cross = u.startsWith('/x-');
+      assert.equal(byUrl[u].auth, cross ? null : 'Bearer SECRET', `Authorization on ${u}`);
+      assert.equal(byUrl[u].op, cross ? null : 'op', `operator header on ${u}`);
+    }
+  });
+});
