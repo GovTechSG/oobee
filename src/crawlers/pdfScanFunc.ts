@@ -426,12 +426,15 @@ export const createPdfEgressGuards = (entryIsInternal: boolean) => {
   };
 
   // got rejects unknown top-level options, so set it where got-scraping reads it.
+  // got rebuilds Options on each redirect without re-running init hooks, so set
+  // it again in beforeRedirect, which runs before the hop's beforeRequest hooks
+  // (including got-scraping's ALPN probe) (01a25a5c-asgard-0002).
+  const installResolveProtocol = (options: object) => {
+    (options as { resolveProtocol?: typeof resolveProtocol }).resolveProtocol = resolveProtocol;
+  };
   const hooks = {
-    init: [
-      (_raw: unknown, options: object) => {
-        (options as { resolveProtocol?: typeof resolveProtocol }).resolveProtocol = resolveProtocol;
-      },
-    ],
+    init: [(_raw: unknown, options: object) => installResolveProtocol(options)],
+    beforeRedirect: [(options: object) => installResolveProtocol(options)],
   };
 
   return { assertUrlAllowed, dnsLookup, followRedirect, hooks };
