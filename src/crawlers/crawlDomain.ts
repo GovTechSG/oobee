@@ -1270,6 +1270,11 @@ const crawlDomain = async ({
           (error instanceof Error ? error.message : typeof error === 'string' ? error : '') ||
           request.errorMessages?.join('; ') ||
           response?.statusText() || '';
+        if (scanDuration > 0 && Date.now() - crawlStartTime > scanDuration * 1000) {
+          durationExceeded = true;
+          isAbortingScanNow = true;
+          crawler.autoscaledPool?.abort();
+        }
         if (isAbortingScanNow) {
           return;
         }
@@ -1430,9 +1435,25 @@ const crawlDomain = async ({
   // the container's SIGKILL lands mid-write and produces a corrupted results.zip.
   registerCrawler(crawler);
   const stopEnforcer = startConcurrencyEnforcer('domain', () => crawler.autoscaledPool, rateController);
+  // Real timer: the per-request check only runs after a successful navigation,
+  // so failing or hanging requests could keep the crawl past the cap
+  // (01a25a5c-asgard-0004).
+  const deadlineTimer =
+    scanDuration > 0
+      ? setTimeout(
+          () => {
+            console.log(`Crawl duration of ${scanDuration}s exceeded. Aborting website crawl.`);
+            durationExceeded = true;
+            isAbortingScanNow = true;
+            crawler.autoscaledPool?.abort();
+          },
+          Math.max(0, crawlStartTime + scanDuration * 1000 - Date.now()),
+        )
+      : null;
   try {
     await crawler.run();
   } finally {
+    if (deadlineTimer) clearTimeout(deadlineTimer);
     stopEnforcer();
     // Always unregister and clear the idle watchdog, even if crawler.run()
     // threw — otherwise the click-pass loop below could inherit a stale
