@@ -82,6 +82,7 @@ const crawlSitemap = async ({
   crawledFromLocalFile = false,
   ruleset = [],
   requestQueueName,
+  scannedSitemapsFromIntelligent,
 }: {
   sitemapUrl: string;
   randomToken: string;
@@ -106,6 +107,7 @@ const crawlSitemap = async ({
   crawledFromLocalFile?: boolean;
   ruleset?: RuleFlags[];
   requestQueueName?: string;
+  scannedSitemapsFromIntelligent?: Set<string>;
 }) => {
   const crawlStartTime = Date.now();
   let dataset: crawlee.Dataset;
@@ -150,6 +152,7 @@ const crawlSitemap = async ({
     strategy,
     userUrl || sitemapUrl,
     robotsUrl => recordUserExcluded(urlsCrawled, robotsUrl, 4),
+    scannedSitemapsFromIntelligent,
   );
 
   sitemapUrl = encodeURI(sitemapUrl);

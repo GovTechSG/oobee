@@ -1264,13 +1264,19 @@ export const getSitemapsFromRobotsTxt = async (
 
   if (!robotsTxt) return [];
 
+  // robots.txt is attacker-controlled: keep unique http(s) entries up to a cap
+  // (01a25a5c-asgard-0003).
+  const MAX_ROBOTS_SITEMAPS = 50;
   const sitemaps: string[] = [];
+  const seen = new Set<string>();
   const lines = robotsTxt.split(/\r?\n/);
   for (const line of lines) {
     if (line.toLowerCase().startsWith('sitemap:')) {
       const sitemapUrl = line.substring('sitemap:'.length).trim();
-      if (sitemapUrl) {
+      if (sitemapUrl && /^https?:\/\//i.test(sitemapUrl) && !seen.has(sitemapUrl)) {
+        seen.add(sitemapUrl);
         sitemaps.push(sitemapUrl);
+        if (sitemaps.length >= MAX_ROBOTS_SITEMAPS) break;
       }
     }
   }
@@ -1675,8 +1681,11 @@ export const getLinksFromSitemap = async (
   strategy: EnqueueStrategy = EnqueueStrategy.SameDomain,
   userUrl: string = userUrlInput || sitemapUrl,
   onRobotsDisallowed?: (url: string) => void,
+  // Shared across calls in one intelligent scan so MAX_SITEMAP_FETCHES bounds
+  // the whole scan, not each robots.txt entry (01a25a5c-asgard-0003).
+  sharedScannedSitemaps?: Set<string>,
 ) => {
-  const scannedSitemaps = new Set<string>();
+  const scannedSitemaps = sharedScannedSitemaps ?? new Set<string>();
   const sitemapLinkCounts: Record<string, number> = {};
   const allUrls = new Set<string>(); // all discovered URLs (lightweight strings)
   // asgard-0006 (2026-10-12 re-scan): _maxLinksCount (the crawl's

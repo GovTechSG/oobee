@@ -212,6 +212,7 @@ const crawlIntelligentSitemap = async (
   // and a single request queue. The shared queue gives us Crawlee's built-in
   // uniqueKey dedup across phases for free — a URL enqueued in phase 1 won't be
   // re-enqueued in phase 2.
+  const sharedScannedSitemaps = new Set<string>();
   for (let i = 0; i < sitemapUrls.length; i += 1) {
     const currentSitemapUrl = sitemapUrls[i];
     if (urlsCrawled.scanned.length >= maxRequestsPerCrawl) break;
@@ -246,6 +247,7 @@ const crawlIntelligentSitemap = async (
       crawledFromLocalFile: false,
       scanDuration: scanDuration > 0 ? remainingDuration : 0,
       ruleset,
+      scannedSitemapsFromIntelligent: sharedScannedSitemaps,
     });
   }
 
