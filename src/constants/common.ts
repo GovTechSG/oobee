@@ -3072,6 +3072,13 @@ export const getPlaywrightLaunchOptions = (browser?: string): LaunchOptions => {
   // during long crawls with multiple pool rotations
   finalArgs.push('--disk-cache-size=10485760');
 
+  // A proxy only carries TCP. Without this, WebRTC (STUN/TURN over UDP) from a
+  // scanned page goes straight to any address, bypassing the egress proxy
+  // (01a25ace-asgard-0001).
+  if (!finalArgs.some(arg => arg.startsWith('--force-webrtc-ip-handling-policy='))) {
+    finalArgs.push('--force-webrtc-ip-handling-policy=disable_non_proxied_udp');
+  }
+
   // Prevent Windows from throttling background Chromium processes
   if (os.platform() === 'win32') {
     finalArgs.push('--disable-features=UseEcoQoSForBackgroundProcess');
