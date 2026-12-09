@@ -173,3 +173,94 @@ describe('01a2555f-asgard-0001: manual operator proxies are chained behind the e
     }
   });
 });
+
+describe('01a2555f-asgard-0002: the scan duration bounds PDF downloads and veraPDF', () => {
+  const { GotScrapingHttpClient } = require('crawlee');
+  const requests = [];
+  let server;
+  let dir;
+  before(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'a2555f-pdf-'));
+    // Every PDF starts streaming and never finishes.
+    server = await listen((req, res) => {
+      requests.push(req.url);
+      res.setHeader('content-type', 'application/pdf');
+      res.write('%PDF-1.4\n');
+    });
+  });
+  after(() => {
+    server?.closeAllConnections();
+    server?.close();
+  });
+
+  test('downloads still running at the deadline are cancelled, queued ones never start, and nothing is left on disk', async () => {
+    const { handlePdfDownload, waitForPdfDownloads } = await load('crawlers/pdfScanFunc.js');
+    const urlsCrawled = { scanned: [], userExcluded: [], error: [], invalid: [] };
+    const pdfDownloads = [];
+    const settled = [];
+    const cwd = process.cwd();
+    process.chdir(dir);
+    try {
+      requests.length = 0;
+      for (let i = 0; i < 6; i += 1) {
+        handlePdfDownload(
+          'tok',
+          pdfDownloads,
+          { url: `http://127.0.0.1:${server.address().port}/doc-${i}.pdf`, headers: {} },
+          new GotScrapingHttpClient(),
+          urlsCrawled,
+          undefined,
+          true,
+          { onScanned: () => settled.push('scanned'), onNotScanned: () => settled.push('not') },
+        );
+      }
+      const started = Date.now();
+      await waitForPdfDownloads(pdfDownloads, Date.now() + 1000);
+      assert.ok(Date.now() - started < 5000, `waited ${Date.now() - started}ms`);
+      await new Promise(r => setTimeout(r, 300));
+      assert.equal(requests.length, 4);
+      assert.deepEqual(settled, Array(6).fill('not'));
+      assert.deepEqual(urlsCrawled.error, []);
+      assert.deepEqual(urlsCrawled.scanned, []);
+      const pdfs = fs.readdirSync(path.join(dir, 'results', 'tok', 'pdfs'), { recursive: true }).filter(f => f.endsWith('.pdf'));
+      assert.deepEqual(pdfs, []);
+    } finally {
+      process.chdir(cwd);
+    }
+  });
+
+  test('veraPDF is killed at the deadline and skipped once it has passed', { skip: process.platform === 'win32' && 'POSIX launcher' }, async () => {
+    const { runPdfScan, mapPdfScanResults } = await load('crawlers/pdfScanFunc.js');
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'a2555f-bin-'));
+    const marker = path.join(bin, 'ran');
+    fs.writeFileSync(path.join(bin, 'verapdf'), `#!/bin/sh\ntouch "${marker}"\nexec sleep 30\n`, { mode: 0o755 });
+    const { PATH } = process.env;
+    process.env.PATH = `${bin}${path.delimiter}${PATH}`;
+    const cwd = process.cwd();
+    process.chdir(dir);
+    try {
+      const started = Date.now();
+      // Leaves time for the veraPDF lookup, which globs the install root.
+      await runPdfScan('tok', Date.now() + 3000);
+      assert.ok(fs.existsSync(marker), 'the test verapdf was not the one run');
+      assert.ok(Date.now() - started < 10000, `veraPDF ran for ${Date.now() - started}ms`);
+      assert.deepEqual(await mapPdfScanResults('tok', {}), []);
+      fs.rmSync(marker);
+      await runPdfScan('tok', Date.now() - 1);
+      assert.equal(fs.existsSync(marker), false);
+      assert.deepEqual(await mapPdfScanResults('tok', {}), []);
+    } finally {
+      process.env.PATH = PATH;
+      process.chdir(cwd);
+    }
+  });
+
+  test('crawlDomain and crawlSitemap pass the scan deadline to the PDF stage', () => {
+    for (const f of ['crawlDomain.ts', 'crawlSitemap.ts']) {
+      const src = fs.readFileSync(path.join(root, 'src', 'crawlers', f), 'utf8');
+      assert.match(src, /const pdfDeadlineMs = scanDuration > 0 \? crawlStartTime \+ scanDuration \* 1000 : 0;/, f);
+      assert.match(src, /await waitForPdfDownloads\(pdfDownloads, pdfDeadlineMs\);/, f);
+      assert.match(src, /await runPdfScan\(randomToken, pdfDeadlineMs\);/, f);
+    }
+  });
+});

@@ -478,6 +478,18 @@ const releasePdfDownloadSlot = () => {
   inFlightPdfDownloads -= 1;
 };
 
+// One controller per crawl's download list, so the PDF stage can cancel the
+// downloads still running when the scan duration runs out.
+const pdfDownloadAborts = new WeakMap<Promise<void>[], AbortController>();
+const pdfDownloadController = (pdfDownloads: Promise<void>[]) => {
+  let controller = pdfDownloadAborts.get(pdfDownloads);
+  if (!controller) {
+    controller = new AbortController();
+    pdfDownloadAborts.set(pdfDownloads, controller);
+  }
+  return controller;
+};
+
 export const handlePdfDownload = (
   randomToken: string,
   pdfDownloads: Promise<void>[],
@@ -519,6 +531,8 @@ export const handlePdfDownload = (
   };
 
   let scanned = false;
+  const { signal } = pdfDownloadController(pdfDownloads);
+  const cancelled = () => consoleLogger.info(`Scan duration exceeded. Skipping PDF download: ${url}`);
   pdfDownloads.push(
     (async () => {
       // Only http(s) is fetched here. A file:// PDF is already on disk — crawlLocalFile
@@ -547,6 +561,10 @@ export const handlePdfDownload = (
 
       await acquirePdfDownloadSlot();
       try {
+        if (signal.aborted) {
+          cancelled();
+          return;
+        }
         let response: StreamingHttpResponse;
         try {
           // This fetch bypasses the browser, so it inherits none of the cookies the
@@ -570,8 +588,13 @@ export const handlePdfDownload = (
             dnsLookup: egress.dnsLookup,
             followRedirect: egress.followRedirect,
             hooks: egress.hooks,
+            signal,
           });
         } catch (e) {
+          if (signal.aborted) {
+            cancelled();
+            return;
+          }
           if (isRefusedAddrError(e)) {
             consoleLogger.warn(`Refusing PDF download from internal/metadata address: ${url}`);
             recordNotScanned(urlsCrawled.userExcluded, STATUS_CODE_METADATA[0], 0);
@@ -629,8 +652,12 @@ export const handlePdfDownload = (
           });
           await pipeline(response.stream, enforceSizeCap, fs.createWriteStream(pdfFilePath, { flags: 'w' }));
         } catch (e) {
-          consoleLogger.error(`Unable to save PDF at ${url}: ${e}`);
           await fs.promises.rm(pdfFilePath, { force: true });
+          if (signal.aborted) {
+            cancelled();
+            return;
+          }
+          consoleLogger.error(`Unable to save PDF at ${url}: ${e}`);
           recordNotScanned(urlsCrawled.error, STATUS_CODE_METADATA[2], 0, e instanceof Error ? e.message : String(e));
           return;
         }
@@ -678,7 +705,38 @@ export const handlePdfDownload = (
   return { pdfFileName, url };
 };
 
-export const runPdfScan = async (randomToken: string) => {
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+// Waits for the crawl's PDF downloads, cancelling those still running at the
+// scan deadline (epoch ms, 0 = no limit) and waiting for them to clean up.
+export const waitForPdfDownloads = async (pdfDownloads: Promise<void>[], deadlineMs = 0) => {
+  if (deadlineMs > 0) {
+    let timer: NodeJS.Timeout | undefined;
+    const expired = await Promise.race([
+      Promise.allSettled(pdfDownloads).then(() => false),
+      new Promise<boolean>(resolve => {
+        timer = setTimeout(() => resolve(true), Math.min(Math.max(deadlineMs - Date.now(), 0), MAX_TIMER_MS));
+      }),
+    ]);
+    clearTimeout(timer);
+    if (expired) pdfDownloadController(pdfDownloads).abort();
+  }
+  await Promise.all(pdfDownloads);
+};
+
+export const runPdfScan = async (randomToken: string, deadlineMs = 0) => {
+  const intermediateFolder = getPdfStoragePath(randomToken);
+
+  // store in a intermediate folder as we transfer final results later
+  const intermediateResultPath = `${intermediateFolder}/${constants.pdfScanResultFileName}`;
+
+  const remainingMs = deadlineMs > 0 ? deadlineMs - Date.now() : 0;
+  if (deadlineMs > 0 && remainingMs <= 0) {
+    consoleLogger.info('Scan duration exceeded. Skipping the PDF accessibility scan.');
+    fs.writeFileSync(intermediateResultPath, '', { encoding: 'utf-8' });
+    return;
+  }
+
   const execFile = getVeraExecutable();
   const veraPdfProfile = path.join(
     path.dirname(execFile),
@@ -687,11 +745,6 @@ export const runPdfScan = async (randomToken: string) => {
   if (!execFile || !veraPdfProfile) {
     cleanUpAndExit(1);
   }
-
-  const intermediateFolder = getPdfStoragePath(randomToken);
-
-  // store in a intermediate folder as we transfer final results later
-  const intermediateResultPath = `${intermediateFolder}/${constants.pdfScanResultFileName}`;
 
   // Invoke veraPDF as an argv array with shell:false so ``intermediateFolder``
   // (derived from randomToken and the scanned URL's hostname) is passed
@@ -708,11 +761,19 @@ export const runPdfScan = async (randomToken: string) => {
     intermediateFolder,
   ];
 
-  const ls = spawnSync(execFile, veraPdfCmdArgs, { shell: false });
+  // The launcher script execs Java, so the kill reaches the JVM on macOS/Linux.
+  const ls = spawnSync(execFile, veraPdfCmdArgs, {
+    shell: false,
+    ...(deadlineMs > 0 && {
+      timeout: Math.min(Math.max(deadlineMs - Date.now(), 1), MAX_TIMER_MS),
+      killSignal: 'SIGKILL' as const,
+    }),
+  });
+  if (ls.error) consoleLogger.error(`veraPDF did not complete: ${ls.error.message}`);
   if (ls.stderr && ls.stderr.length > 0)
     consoleLogger.error(ls.stderr.toString());
 
-  fs.writeFileSync(intermediateResultPath, ls.stdout, { encoding: 'utf-8' });
+  fs.writeFileSync(intermediateResultPath, ls.error ? '' : (ls.stdout ?? ''), { encoding: 'utf-8' });
 };
 
 // transform results from veraPDF to desired format for report
@@ -727,7 +788,7 @@ export const mapPdfScanResults = async (
 
   let parsedJsonData: VeraPdfScanResults;
   try {
-    parsedJsonData = JSON.parse(rawdata);
+    if (rawdata.trim()) parsedJsonData = JSON.parse(rawdata);
   } catch (err) {
     consoleLogger.error(err);
   }

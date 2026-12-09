@@ -50,6 +50,7 @@ import { areLinksEqual, isFollowStrategy, isSameHostname, normUrl, register } fr
 import {
   handlePdfDownload,
   runPdfScan,
+  waitForPdfDownloads,
   mapPdfScanResults,
   doPdfScreenshots,
 } from './pdfScanFunc.js';
@@ -1536,10 +1537,11 @@ const crawlDomain = async ({
 
   if (pdfDownloads.length > 0) {
     // wait for pdf downloads to complete
-    await Promise.all(pdfDownloads);
+    const pdfDeadlineMs = scanDuration > 0 ? crawlStartTime + scanDuration * 1000 : 0;
+    await waitForPdfDownloads(pdfDownloads, pdfDeadlineMs);
 
     // scan and process pdf documents
-    await runPdfScan(randomToken);
+    await runPdfScan(randomToken, pdfDeadlineMs);
 
     // transform result format
     const pdfResults = await mapPdfScanResults(randomToken, uuidToPdfMapping);
