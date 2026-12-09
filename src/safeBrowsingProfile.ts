@@ -361,8 +361,11 @@ export async function findPrePopulatedSource(): Promise<PrePopulatedSource | nul
 
   const zipCandidates = [
     process.env.SB_PREPOPULATED_ZIP,
-    '/data/safe-browsing-db.zip',
-    '/opt/oobee-safe-browsing/safe-browsing-db.zip',
+    // On Windows these resolve to C:\data and C:\opt, which any local user can
+    // create and whose owner/mode cannot be verified (01a25a5c-asgard-0006).
+    ...(process.platform === 'win32'
+      ? []
+      : ['/data/safe-browsing-db.zip', '/opt/oobee-safe-browsing/safe-browsing-db.zip']),
     path.join(os.homedir(), '.oobee', 'safe-browsing-db.zip'),
   ].filter(Boolean) as string[];
 
