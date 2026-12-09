@@ -393,6 +393,25 @@
   const CSS_IMAGE_SET_CANDIDATE_RE = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)|"([^"]*)"|'([^']*)'/gi;
 
 
+  // True if the (CSS-escape-decoded) value holds an image-set()/cross-fade()
+  // or any url(...) token other than a same-document #fragment reference
+  // (01a25ace-asgard-0005).
+  function hasNonLocalCssRef(value) {
+    const decoded = decodeCssEscapes(value);
+    if (/(?:image-set|cross-fade)\s*\(/i.test(decoded)) return true;
+    let nonLocal = false;
+    let tokens = 0;
+    decoded.replace(CSS_URL_TOKEN_RE, (match, dq, sq, bare) => {
+      tokens += 1;
+      const raw = String(dq !== undefined ? dq : sq !== undefined ? sq : bare).trim();
+      if (!raw.startsWith('#')) nonLocal = true;
+      return match;
+    });
+    // A url( the token regex could not parse counts as non-local.
+    const opened = (decoded.match(/url\s*\(/gi) || []).length;
+    return nonLocal || opened !== tokens;
+  }
+
   function sanitizeElementForContext(rootElement) {
     const DANGEROUS_TAGS = ['script', 'iframe', 'object', 'embed', 'link', 'meta', 'base', 'form', 'style'];
 
@@ -491,6 +510,12 @@
           } else if (cleaned !== value) {
             el.setAttribute('style', cleaned);
           }
+        } else if (hasNonLocalCssRef(value)) {
+          // 01a25ace-asgard-0005: SVG presentation attributes (mask, filter,
+          // clip-path, fill, stroke, marker-*, cursor) take CSS url() values
+          // that the browser maps into computed style, so they can fetch
+          // external resources like the style attribute. Fail closed.
+          el.removeAttribute(attr.name);
         }
       });
     });
