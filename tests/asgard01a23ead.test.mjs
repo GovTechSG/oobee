@@ -244,11 +244,12 @@ describe('01a23ead-asgard-0004 redirect hops cannot reach refused hosts', () => 
 
   test('the egress proxy refuses loopback for public entries, including names that resolve there', async t => {
     if (skip) return t.skip(skip);
-    const { getEgressProxyUrl, withEgressProxy } = await load('crawlers/guards/egressProxy.js');
+    const { getEgressProxy, withEgressProxy } = await load('crawlers/guards/egressProxy.js');
     const viaProxy = (proxy, target, method = 'GET') => new Promise(resolve => {
-      const { hostname, port } = new URL(proxy);
+      const { hostname, port } = new URL(proxy.server);
       const t = new URL(target);
-      const req = http.request({ host: hostname, port, method, path: method === 'CONNECT' ? t.host : target, headers: { host: t.host } });
+      const auth = proxy.username ? { 'proxy-authorization': `Basic ${Buffer.from(`${proxy.username}:${proxy.password}`).toString('base64')}` } : {};
+      const req = http.request({ host: hostname, port, method, path: method === 'CONNECT' ? t.host : target, headers: { host: t.host, ...auth } });
       req.on('connect', res => { res.socket?.destroy?.(); resolve(res.statusCode); });
       req.on('response', res => { res.resume(); resolve(res.statusCode); });
       req.on('error', () => resolve('error'));
@@ -256,13 +257,13 @@ describe('01a23ead-asgard-0004 redirect hops cannot reach refused hosts', () => 
     });
     const targets = ['127.0.0.1', 'localhost', '[::ffff:127.0.0.1]', '0.0.0.0'].map(h => `http://${h}:${targetPort}/via`);
     hits.length = 0;
-    const pub = await getEgressProxyUrl(false);
+    const pub = await getEgressProxy(false);
     for (const u of targets) {
       assert.notEqual(await viaProxy(pub, u), 200, u);
       assert.notEqual(await viaProxy(pub, u, 'CONNECT'), 200, u);
     }
     assert.deepEqual(hits, []);
-    const internal = await getEgressProxyUrl(true);
+    const internal = await getEgressProxy(true);
     assert.equal(await viaProxy(internal, targets[0]), 200);
     assert.notEqual(await viaProxy(internal, targets[3]), 200);
     assert.deepEqual(hits, ['127.0.0.1:' + targetPort + '/via']);

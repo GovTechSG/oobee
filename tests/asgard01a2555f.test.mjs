@@ -51,8 +51,9 @@ const listen = async handler => {
 };
 const viaProxy = (proxy, target) =>
   new Promise(resolve => {
-    const { hostname, port } = new URL(proxy);
-    const req = http.request({ host: hostname, port, path: target, headers: { host: new URL(target).host } });
+    const { hostname, port } = new URL(proxy.server);
+    const auth = proxy.username ? { 'proxy-authorization': `Basic ${Buffer.from(`${proxy.username}:${proxy.password}`).toString('base64')}` } : {};
+    const req = http.request({ host: hostname, port, path: target, headers: { host: new URL(target).host, ...auth } });
     req.on('response', res => {
       res.resume();
       resolve(res.statusCode);
@@ -111,16 +112,16 @@ describe('01a2555f-asgard-0001: manual operator proxies are chained behind the e
     const { withEgressProxy } = await load('crawlers/guards/egressProxy.js');
     const opts = await withEgressProxy({ proxy: { server: upstreamUrl, username: 'op', password: 'p@ss:w/rd' } }, false);
     assert.notEqual(opts.proxy.server, upstreamUrl);
-    assert.equal(opts.proxy.username, undefined);
+    assert.notEqual(opts.proxy.username, 'op');
     const port = target.address().port;
     hits.length = 0;
     seen.length = 0;
     for (const h of ['127.0.0.1', 'localhost', '[::ffff:127.0.0.1]', '0.0.0.0']) {
-      assert.notEqual(await viaProxy(opts.proxy.server, `http://${h}:${port}/internal`), 200, h);
+      assert.notEqual(await viaProxy(opts.proxy, `http://${h}:${port}/internal`), 200, h);
     }
     assert.deepEqual(hits, []);
     assert.deepEqual(seen, []);
-    assert.equal(await viaProxy(opts.proxy.server, `http://pub.test:${port}/public`), 200);
+    assert.equal(await viaProxy(opts.proxy, `http://pub.test:${port}/public`), 200);
     assert.deepEqual(hits, ['GET /public']);
     assert.deepEqual(seen, [`${PUB_IP} op:p@ss:w/rd`]);
   });
@@ -131,9 +132,9 @@ describe('01a2555f-asgard-0001: manual operator proxies are chained behind the e
     const port = target.address().port;
     hits.length = 0;
     seen.length = 0;
-    assert.equal(await viaProxy(opts.proxy.server, `http://pub.test:${port}/direct`), 200);
-    assert.notEqual(await viaProxy(opts.proxy.server, `http://127.0.0.1:${port}/internal`), 200);
-    assert.notEqual(await viaProxy(opts.proxy.server, `http://localhost:${port}/internal`), 200);
+    assert.equal(await viaProxy(opts.proxy, `http://pub.test:${port}/direct`), 200);
+    assert.notEqual(await viaProxy(opts.proxy, `http://127.0.0.1:${port}/internal`), 200);
+    assert.notEqual(await viaProxy(opts.proxy, `http://localhost:${port}/internal`), 200);
     assert.deepEqual(hits, ['GET /direct']);
     assert.deepEqual(seen, []);
   });

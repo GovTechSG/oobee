@@ -1,3 +1,4 @@
+import { randomBytes, timingSafeEqual } from 'crypto';
 import dns from 'dns';
 import net from 'net';
 import type { LaunchOptions } from 'playwright';
@@ -109,7 +110,22 @@ const pinTarget = (request: { url?: string }, address: string, port: number, isH
   }
 };
 
-const startServer = (entryIsInternal: boolean, upstream?: ProxySettings): Promise<string> => {
+type EgressProxyEndpoint = { server: string; username?: string; password?: string };
+
+const sameSecret = (given: string | undefined, expected: string): boolean => {
+  const a = Buffer.from(given ?? '');
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+};
+
+// When the operator proxy has credentials, the listener demands per-process
+// ones (Playwright supplies them) so another local process cannot borrow them.
+// Only then: Chromium never answers a 407 for an image, so images loaded
+// before any other request would fail, as they did against such a proxy directly.
+const startServer = (entryIsInternal: boolean, upstream?: ProxySettings): Promise<EgressProxyEndpoint> => {
+  const local = upstream?.username
+    ? { username: randomBytes(12).toString('base64url'), password: randomBytes(24).toString('base64url') }
+    : undefined;
   const { dnsLookup } = createPdfEgressGuards(entryIsInternal);
   const direct = { dnsLookup: dnsLookup as unknown as typeof dns.lookup };
   const bypassed = createBypassMatcher(upstream?.bypass);
@@ -118,7 +134,10 @@ const startServer = (entryIsInternal: boolean, upstream?: ProxySettings): Promis
   const server = new Server({
     host: '127.0.0.1',
     port: 0,
-    prepareRequestFunction: async ({ request, hostname, port, isHttp }) => {
+    prepareRequestFunction: async ({ request, hostname, port, isHttp, username, password }) => {
+      if (local && (!sameSecret(username, local.username) || !sameSecret(password, local.password))) {
+        return { requestAuthentication: true, failMsg: 'Proxy credentials required' };
+      }
       const bare = hostname.replace(/^\[|\]$/g, '');
       if (net.isIP(bare) && isRefusedPdfEgressAddress(bare, entryIsInternal)) throw refuse(hostname);
       if (!upstreamProxyUrl || bypassed(bare, port)) return direct;
@@ -136,19 +155,19 @@ const startServer = (entryIsInternal: boolean, upstream?: ProxySettings): Promis
   tagProxyErrorResponses(server.server);
   return server.listen().then(() => {
     server.server.unref();
-    return `http://127.0.0.1:${server.port}`;
+    return { server: `http://127.0.0.1:${server.port}`, ...local };
   });
 };
 
-const servers = new Map<string, Promise<string>>();
+const servers = new Map<string, Promise<EgressProxyEndpoint>>();
 
 // Every browser connection (redirect hops, workers and out-of-process frames
 // included) goes through a local proxy-chain server that applies the egress
 // policy to IP-literal targets and to every DNS answer.
-export const getEgressProxyUrl = (
+export const getEgressProxy = (
   entryIsInternal: boolean,
   upstream?: ProxySettings,
-): Promise<string> => {
+): Promise<EgressProxyEndpoint> => {
   const key = JSON.stringify([
     entryIsInternal,
     upstream?.server,
@@ -156,12 +175,12 @@ export const getEgressProxyUrl = (
     upstream?.password,
     upstream?.bypass,
   ]);
-  let url = servers.get(key);
-  if (!url) {
-    url = startServer(entryIsInternal, upstream);
-    servers.set(key, url);
+  let endpoint = servers.get(key);
+  if (!endpoint) {
+    endpoint = startServer(entryIsInternal, upstream);
+    servers.set(key, endpoint);
   }
-  return url;
+  return endpoint;
 };
 
 // A manual operator proxy is chained behind the egress proxy, which applies its
@@ -174,5 +193,5 @@ export const withEgressProxy = async (
   if (launchOptions.args?.some(a => a.startsWith('--proxy-pac-url='))) return launchOptions;
   const upstream = launchOptions.proxy;
   if (upstream && isLocalTunnelProxy(upstream)) return launchOptions;
-  return { ...launchOptions, proxy: { server: await getEgressProxyUrl(entryIsInternal, upstream) } };
+  return { ...launchOptions, proxy: await getEgressProxy(entryIsInternal, upstream) };
 };

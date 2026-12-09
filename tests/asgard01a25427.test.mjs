@@ -467,7 +467,7 @@ describe('01a25427-asgard-0008: crawlLocalFile launches behind the egress proxy'
     if (!(await hasChromium())) return t.skip('no Playwright Chromium available');
     process.env.CRAWLEE_HEADLESS = '1';
     const { default: constants } = await load('constants/constants.js');
-    const { getEgressProxyUrl } = await load('crawlers/guards/egressProxy.js');
+    const { getEgressProxy } = await load('crawlers/guards/egressProxy.js');
     const { crawlLocalFile } = await load('crawlers/crawlLocalFile.js');
     const launched = [];
     const original = constants.launcher;
@@ -506,7 +506,7 @@ describe('01a25427-asgard-0008: crawlLocalFile launches behind the egress proxy'
       });
       assert.equal((r.urlsCrawled || r).scanned.length, scannedBefore + 1);
       assert.equal(launched.length, 1);
-      assert.equal(launched[0].proxy?.server, await getEgressProxyUrl(false));
+      assert.deepEqual(launched[0].proxy, await getEgressProxy(false));
     } finally {
       constants.launcher = original;
       fs.rmSync(dir, { recursive: true, force: true });

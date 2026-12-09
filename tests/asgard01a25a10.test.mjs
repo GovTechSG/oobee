@@ -256,3 +256,113 @@ describe('01a25a10-asgard-0002: operator-proxy targets are pinned to the address
     }
   });
 });
+
+describe('01a25a10-asgard-0003: operator proxy credentials cannot be borrowed through the local egress proxy', () => {
+  const { Server } = require('proxy-chain');
+  const hits = [];
+  const seen = [];
+  let target;
+  let upstream;
+  let upstreamUrl;
+  before(async () => {
+    target = await listen((req, res) => {
+      hits.push(req.url);
+      if (req.url === '/doc') {
+        res.setHeader('content-type', 'text/html');
+        return res.end('<p>doc</p>');
+      }
+      res.setHeader('content-type', 'image/gif');
+      res.end(Buffer.from('R0lGODlhAQABAAAAACw=', 'base64'));
+    });
+    upstream = new Server({
+      host: '127.0.0.1',
+      port: 0,
+      prepareRequestFunction: ({ hostname, username }) => {
+        seen.push(`${hostname} ${username}`);
+        return {};
+      },
+    });
+    await upstream.listen();
+    upstreamUrl = `http://127.0.0.1:${upstream.port}`;
+  });
+  after(async () => {
+    target?.close();
+    await upstream?.close(true);
+  });
+  const request = (server, method, path, auth) =>
+    new Promise(resolve => {
+      const { hostname, port } = new URL(server);
+      const headers = { host: method === 'CONNECT' ? path : new URL(path).host };
+      if (auth) headers['proxy-authorization'] = `Basic ${Buffer.from(auth).toString('base64')}`;
+      const req = http.request({ host: hostname, port, method, path, headers });
+      req.on('connect', (res, socket) => {
+        socket.destroy();
+        resolve(res.statusCode);
+      });
+      req.on('response', res => {
+        res.resume();
+        resolve(res.statusCode);
+      });
+      req.on('error', () => resolve('error'));
+      req.end();
+    });
+  const url = () => `http://127.0.0.1:${target.address().port}/x`;
+  const authority = () => `127.0.0.1:${target.address().port}`;
+
+  test('with a credentialed operator proxy, requests without the per-process credentials get 407 and go nowhere', async () => {
+    const { withEgressProxy } = await load('crawlers/guards/egressProxy.js');
+    const { proxy } = await withEgressProxy({ proxy: { server: upstreamUrl, username: 'op', password: 'secret' } }, true);
+    assert.match(proxy.server, /^http:\/\/127\.0\.0\.1:\d+$/);
+    assert.ok(proxy.username && proxy.password);
+    assert.notEqual(proxy.username, 'op');
+    const { proxy: other } = await withEgressProxy({ proxy: { server: upstreamUrl, username: 'op2', password: 'secret' } }, true);
+    assert.notEqual(other.password, proxy.password);
+    hits.length = 0;
+    seen.length = 0;
+    for (const auth of [undefined, 'op:secret', `${proxy.username}:wrong`, `${proxy.username}:${proxy.password}x`, `${other.username}:${other.password}`]) {
+      assert.equal(await request(proxy.server, 'GET', url(), auth), 407, `${auth}`);
+      assert.equal(await request(proxy.server, 'CONNECT', authority(), auth), 407, `${auth}`);
+    }
+    assert.deepEqual(hits, []);
+    assert.deepEqual(seen, []);
+    const good = `${proxy.username}:${proxy.password}`;
+    assert.equal(await request(proxy.server, 'GET', url(), good), 200);
+    assert.equal(await request(proxy.server, 'CONNECT', authority(), good), 200);
+    assert.deepEqual(hits, ['/x']);
+    assert.deepEqual(seen, ['127.0.0.1 op', '127.0.0.1 op']);
+  });
+
+  test('without operator credentials there is nothing to borrow, and no challenge', async () => {
+    const { withEgressProxy } = await load('crawlers/guards/egressProxy.js');
+    for (const launch of [{}, { proxy: { server: upstreamUrl } }]) {
+      const { proxy } = await withEgressProxy(launch, true);
+      assert.deepEqual(Object.keys(proxy), ['server']);
+      assert.equal(await request(proxy.server, 'GET', url()), 200);
+    }
+  });
+
+  test('Playwright answers the challenge, and images-first pages still load without operator credentials', async t => {
+    if (!(await hasChromium())) return t.skip('no Playwright Chromium available');
+    const { withEgressProxy } = await load('crawlers/guards/egressProxy.js');
+    const doc = `http://127.0.0.1:${target.address().port}/doc`;
+    const authed = await chromium.launch(await withEgressProxy({ proxy: { server: upstreamUrl, username: 'op', password: 'secret' } }, true));
+    try {
+      seen.length = 0;
+      assert.equal((await (await authed.newPage()).goto(doc)).status(), 200);
+      assert.ok(seen.includes('127.0.0.1 op'), JSON.stringify(seen));
+    } finally {
+      await authed.close();
+    }
+    // Chromium does not answer a proxy 407 for an image, so this needs an
+    // unchallenged listener.
+    const plain = await chromium.launch(await withEgressProxy({}, true));
+    try {
+      hits.length = 0;
+      const page = await plain.newPage();
+      await page.setContent(`<img src="http://localhost:${target.address().port}/first.gif">`, { waitUntil: 'networkidle' });
+      assert.deepEqual(hits, ['/first.gif']);
+    } finally {
+      await plain.close();
+    }
+  });
+});
