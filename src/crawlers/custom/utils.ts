@@ -66,16 +66,47 @@ const getExtensionSessionOrigin = (extensionSessionOrigin?: string): string =>
   extensionSessionOrigin || process.env.OOBEE_EXTENSION_SESSION_ORIGIN || 'VS Code - Oobee Dev Suite extension';
 const EXTENSION_WIDGET_FONT_FAMILY =
   '"Atkinson Hyperlegible Next", "Atkinson Hyperlegible", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif';
-const EXTENSION_VSCODE_ICON_SVG = String.raw`<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
-<rect width="24" height="24" fill="url(#pattern0_3048_542)"/>
+const EXTENSION_VSCODE_ICON_SVG = String.raw`<svg width="24" height="24" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" focusable="false">
+<mask id="oobee-vscode-mask" mask-type="alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">
+<path fill-rule="evenodd" clip-rule="evenodd" d="M70.9119 99.3171C72.4869 99.9307 74.2828 99.8914 75.8725 99.1264L96.4608 89.2197C98.6242 88.1787 100 85.9892 100 83.5872V16.4133C100 14.0113 98.6243 11.8218 96.4609 10.7808L75.8725 0.873756C73.7862 -0.130129 71.3446 0.11576 69.5135 1.44695C69.252 1.63711 69.0028 1.84943 68.769 2.08341L29.3551 38.0415L12.1872 25.0096C10.589 23.7965 8.35363 23.8959 6.86933 25.2461L1.36303 30.2549C-0.452552 31.9064 -0.454633 34.7627 1.35853 36.417L16.2471 50.0001L1.35853 63.5832C-0.454633 65.2374 -0.452552 68.0938 1.36303 69.7453L6.86933 74.7541C8.35363 76.1043 10.589 76.2037 12.1872 74.9905L29.3551 61.9587L68.769 97.9167C69.3925 98.5406 70.1246 99.0104 70.9119 99.3171ZM75.0152 27.2989L45.1091 50.0001L75.0152 72.7012V27.2989Z" fill="white"/>
+</mask>
+<g mask="url(#oobee-vscode-mask)">
+<path d="M96.4614 10.7962L75.8569 0.875542C73.4719 -0.272773 70.6217 0.211611 68.75 2.08333L1.29858 63.5832C-0.515693 65.2373 -0.513607 68.0937 1.30308 69.7452L6.81272 74.754C8.29793 76.1042 10.5347 76.2036 12.1338 74.9905L93.3609 13.3699C96.086 11.3026 100 13.2462 100 16.6667V16.4275C100 14.0265 98.6246 11.8378 96.4614 10.7962Z" fill="#0065A9"/>
+<g filter="url(#oobee-vscode-filter0)">
+<path d="M96.4614 89.2038L75.8569 99.1245C73.4719 100.273 70.6217 99.7884 68.75 97.9167L1.29858 36.4169C-0.515693 34.7627 -0.513607 31.9063 1.30308 30.2548L6.81272 25.246C8.29793 23.8958 10.5347 23.7964 12.1338 25.0095L93.3609 86.6301C96.086 88.6974 100 86.7538 100 83.3334V83.5726C100 85.9735 98.6246 88.1622 96.4614 89.2038Z" fill="#007ACC"/>
+</g>
+<g filter="url(#oobee-vscode-filter1)">
+<path d="M75.8578 99.1263C73.4721 100.274 70.6219 99.7885 68.75 97.9166C71.0564 100.223 75 98.5895 75 95.3278V4.67213C75 1.41039 71.0564 -0.223106 68.75 2.08329C70.6219 0.211402 73.4721 -0.273666 75.8578 0.873633L96.4587 10.7807C98.6234 11.8217 100 14.0112 100 16.4132V83.5871C100 85.9891 98.6234 88.1786 96.4586 89.2196L75.8578 99.1263Z" fill="#1F9CF0"/>
+</g>
+<g style="mix-blend-mode:overlay" opacity="0.25">
+<path fill-rule="evenodd" clip-rule="evenodd" d="M70.8511 99.3171C72.4261 99.9306 74.2221 99.8913 75.8117 99.1264L96.4 89.2197C98.5634 88.1787 99.9392 85.9892 99.9392 83.5871V16.4133C99.9392 14.0112 98.5635 11.8217 96.4001 10.7807L75.8117 0.873695C73.7255 -0.13019 71.2838 0.115699 69.4527 1.44688C69.1912 1.63705 68.942 1.84937 68.7082 2.08335L29.2943 38.0414L12.1264 25.0096C10.5283 23.7964 8.29285 23.8959 6.80855 25.246L1.30225 30.2548C-0.513334 31.9064 -0.515415 34.7627 1.29775 36.4169L16.1863 50L1.29775 63.5832C-0.515415 65.2374 -0.513334 68.0937 1.30225 69.7452L6.80855 74.754C8.29285 76.1042 10.5283 76.2036 12.1264 74.9905L29.2943 61.9586L68.7082 97.9167C69.3317 98.5405 70.0638 99.0104 70.8511 99.3171ZM74.9544 27.2989L45.0483 50L74.9544 72.7012V27.2989Z" fill="url(#oobee-vscode-gradient)"/>
+</g>
+</g>
 <defs>
-<pattern id="pattern0_3048_542" patternContentUnits="objectBoundingBox" width="1" height="1">
-<use xlink:href="#image0_3048_542" transform="translate(-0.1 -0.1) scale(0.00638298)"/>
-</pattern>
-<image id="image0_3048_542" width="188" height="188" preserveAspectRatio="none" xlink:href="data:image/png;base64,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"/>
+<filter id="oobee-vscode-filter0" x="-8.39411" y="15.8291" width="116.727" height="92.2456" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+<feFlood flood-opacity="0" result="BackgroundImageFix"/>
+<feColorMatrix in="SourceAlpha" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0"/>
+<feOffset/>
+<feGaussianBlur stdDeviation="4.16667"/>
+<feColorMatrix type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.25 0"/>
+<feBlend mode="overlay" in2="BackgroundImageFix" result="effect1_dropShadow"/>
+<feBlend mode="normal" in="SourceGraphic" in2="effect1_dropShadow" result="shape"/>
+</filter>
+<filter id="oobee-vscode-filter1" x="60.4167" y="-8.07558" width="47.9167" height="116.151" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+<feFlood flood-opacity="0" result="BackgroundImageFix"/>
+<feColorMatrix in="SourceAlpha" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0"/>
+<feOffset/>
+<feGaussianBlur stdDeviation="4.16667"/>
+<feColorMatrix type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.25 0"/>
+<feBlend mode="overlay" in2="BackgroundImageFix" result="effect1_dropShadow"/>
+<feBlend mode="normal" in="SourceGraphic" in2="effect1_dropShadow" result="shape"/>
+</filter>
+<linearGradient id="oobee-vscode-gradient" x1="49.9392" y1="0.257812" x2="49.9392" y2="99.7423" gradientUnits="userSpaceOnUse">
+<stop stop-color="white"/>
+<stop offset="1" stop-color="white" stop-opacity="0"/>
+</linearGradient>
 </defs>
-</svg>
-`;
+</svg>`;
 const OVERLAY_OPERATION_TIMEOUT_MS = 5000;
 const EXTENSION_FINALISING_DISPLAY_MS = 1500;
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -450,15 +481,8 @@ export const addOverlayMenu = async (
           minBtn.innerHTML = `
             <svg class="oobee-minbtn__icon" xmlns="http://www.w3.org/2000/svg"
                 width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
-              <g clip-path="url(#clip0_59_3691)">
-                <path d="M6.41 6L5 7.41L9.58 12L5 16.59L6.41 18L12.41 12L6.41 6Z" fill="#9021A6"/>
-                <path d="M14.41 6L13 7.41L17.58 12L13 16.59L14.41 18L20.41 12L14.41 6Z" fill="#9021A6"/>
-              </g>
-              <defs>
-                <clipPath id="clip0_59_3691">
-                  <rect width="24" height="24" fill="white"/>
-                </clipPath>
-              </defs>
+              <path d="M6.41 6L5 7.41L9.58 12L5 16.59L6.41 18L12.41 12L6.41 6Z" fill="#613A97"/>
+              <path d="M14.41 6L13 7.41L17.58 12L13 16.59L14.41 18L20.41 12L14.41 6Z" fill="#613A97"/>
             </svg>
           `;
         }
@@ -531,34 +555,40 @@ export const addOverlayMenu = async (
         const h2 = document.createElement('h2');
         h2.id = 'oobeeHPagesScanned';
         h2.className = 'oobee-section-title';
-        h2.textContent = hasScanLimit
+        if (!useExtensionUi) {
+          const pagesIcon = document.createElement('span');
+          pagesIcon.className = 'oobee-pages-icon';
+          pagesIcon.setAttribute('aria-hidden', 'true');
+          pagesIcon.innerHTML = `<svg width="16" height="16" viewBox="0 0 11 14" fill="none" xmlns="http://www.w3.org/2000/svg" focusable="false">
+            <path d="M1.33333 0C0.6 0 0.00666682 0.6 0.00666682 1.33333L0 12C0 12.7333 0.593333 13.3333 1.32667 13.3333H9.33333C10.0667 13.3333 10.6667 12.7333 10.6667 12V4.55333C10.6667 4.2 10.5267 3.86 10.2733 3.61333L7.05333 0.393333C6.80667 0.14 6.46667 0 6.11333 0H1.33333ZM6 4V1L9.66667 4.66667H6.66667C6.3 4.66667 6 4.36667 6 4Z" fill="#282828"/>
+          </svg>`;
+          h2.appendChild(pagesIcon);
+        }
+        const pagesText = document.createElement('span');
+        pagesText.className = 'oobee-pages-label';
+        pagesText.textContent = hasScanLimit
           ? `Pages Scanned (${Math.min(scannedCount, maxPagesToScan)}/${maxPagesToScan})`
           : `Pages Scanned (${scannedCount})`;
+        h2.setAttribute('aria-label', pagesText.textContent);
+        h2.appendChild(pagesText);
+        if (!useExtensionUi) {
+          const collapsedCount = document.createElement('span');
+          collapsedCount.className = 'oobee-pages-collapsed-count';
+          collapsedCount.setAttribute('aria-hidden', 'true');
+          collapsedCount.textContent = `(${hasScanLimit ? Math.min(scannedCount, maxPagesToScan) : scannedCount})`;
+          h2.appendChild(collapsedCount);
+        }
 
         const scanIcon = document.createElement('span');
         scanIcon.className = 'oobee-btn-icon';
 
+        scanIcon.setAttribute('aria-hidden', 'true');
         const SCAN_SVG = `
-          <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20" fill="none">
-            <g clip-path="url(#clip0_1421_431)">
-              <path d="M12.5763 11.5472L12.2958 11.2857L12.1037 11.1005C12.776 10.3183 12.9194 9.56432 12.9194 8.45969C12.9194 5.99657 10.9228 4 8.45969 4C5.99657 4 4 5.99657 4 8.45969C4 10.9228 5.99657 12.9194 8.45969 12.9194C9.56432 12.9194 10.3183 12.776 11.1005 12.1037L11.2857 12.2958L11.5472 12.5763L14.9777 16L16 14.9777L12.5763 11.5472ZM8.45969 11.5472C6.75129 11.5472 5.37221 10.1681 5.37221 8.45969C5.37221 6.75129 6.75129 5.37221 8.45969 5.37221C10.1681 5.37221 11.5472 6.75129 11.5472 8.45969C11.5472 10.1681 10.1681 11.5472 8.45969 11.5472Z" fill="white"/>
-              <path d="M18.5 0H19.5C19.7761 0 20 0.223858 20 0.5V5H18.5V0Z" fill="white"/>
-              <path d="M19.5 2.18552e-08L19.5 1.5L15 1.5L15 -2.18556e-07L19.5 2.18552e-08Z" fill="white"/>
-              <path d="M1.5 0H0.5C0.223858 0 0 0.223858 0 0.5V5H1.5V0Z" fill="white"/>
-              <path d="M0.5 2.18552e-08L0.5 1.5L5 1.5L5 -2.18556e-07L0.5 2.18552e-08Z" fill="white"/>
-              <path d="M1.5 20H0.5C0.223858 20 0 19.7761 0 19.5V15H1.5V20Z" fill="white"/>
-              <path d="M0.5 20L0.5 18.5L5 18.5L5 20L0.5 20Z" fill="white"/>
-              <path d="M18.5 20H19.5C19.7761 20 20 19.7761 20 19.5V15H18.5V20Z" fill="white"/>
-              <path d="M19.5 20L19.5 18.5L15 18.5L15 20L19.5 20Z" fill="white"/>
-            </g>
-            <defs>
-              <clipPath id="clip0_1421_431">
-                <rect width="20" height="20" fill="white"/>
-              </clipPath>
-            </defs>
+          <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="2.6665 1.33333 10.6667 13.33337" fill="none" focusable="false">
+            <path d="M13.3332 13.06V5.88666C13.3332 5.53333 13.1932 5.19333 12.9398 4.94666L9.71984 1.72666C9.47317 1.47333 9.13317 1.33333 8.77984 1.33333H3.99984C3.2665 1.33333 2.67317 1.93333 2.67317 2.66666L2.6665 13.3333C2.6665 14.0667 3.25984 14.6667 3.99317 14.6667H11.9998C12.2998 14.6667 12.5665 14.5667 12.7932 14.4L9.83984 11.4467C9.2665 11.82 8.57984 12.0333 7.83984 11.9933C6.25984 11.92 4.9065 10.6867 4.69317 9.11999C4.39984 6.88666 6.3265 4.99999 8.57984 5.37999C9.87984 5.59999 10.9598 6.61333 11.2465 7.89999C11.4665 8.87333 11.2532 9.77999 10.7798 10.5L13.3332 13.06ZM5.99984 8.66666C5.99984 9.77333 6.89317 10.6667 7.99984 10.6667C9.1065 10.6667 9.99984 9.77333 9.99984 8.66666C9.99984 7.55999 9.1065 6.66666 7.99984 6.66666C6.89317 6.66666 5.99984 7.55999 5.99984 8.66666Z" fill="#F9F7FC"/>
           </svg>
         `;
-        
+
         scanIcon.innerHTML = SCAN_SVG; 
         const scanBtn = isScanLimitReached
           ? document.createElement('div') // Note: Using div instead of button to prevent user open inspector and remove disabled attributes
@@ -585,9 +615,10 @@ export const addOverlayMenu = async (
         const endScanIcon = document.createElement('span');
         endScanIcon.className = 'oobee-btn-icon';
 
-        const ENDSCAN_SVG = 
-          `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20" fill="none">
-            <path d="M10 0C4.47 0 0 4.47 0 10C0 15.53 4.47 20 10 20C15.53 20 20 15.53 20 10C20 4.47 15.53 0 10 0ZM10 18C5.59 18 2 14.41 2 10C2 5.59 5.59 2 10 2C14.41 2 18 5.59 18 10C18 14.41 14.41 18 10 18ZM13.59 5L10 8.59L6.41 5L5 6.41L8.59 10L5 13.59L6.41 15L10 11.41L13.59 15L15 13.59L11.41 10L15 6.41L13.59 5Z" fill="#9021A6"/>
+        endScanIcon.setAttribute('aria-hidden', 'true');
+        const ENDSCAN_SVG = `
+          <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 13.3333 13.3333" fill="none" focusable="false">
+            <path d="M4.66667 9.33333H8.66667C9.03333 9.33333 9.33333 9.03333 9.33333 8.66667V4.66667C9.33333 4.3 9.03333 4 8.66667 4H4.66667C4.3 4 4 4.3 4 4.66667V8.66667C4 9.03333 4.3 9.33333 4.66667 9.33333ZM6.66667 0C2.98667 0 0 2.98667 0 6.66667C0 10.3467 2.98667 13.3333 6.66667 13.3333C10.3467 13.3333 13.3333 10.3467 13.3333 6.66667C13.3333 2.98667 10.3467 0 6.66667 0Z" fill-rule="evenodd" clip-rule="evenodd" fill="#613A97"/>
           </svg>
         `;
 
@@ -908,8 +939,8 @@ export const addOverlayMenu = async (
             height: 100vh;
             width: 320px;
             box-sizing: border-box;
-            background: #fff;
-            color: #111;
+            background: #F9F7FC;
+            color: #282828;
             font-family: ${widgetFontFamily};
             z-index: 2147483647;
             display: flex;
@@ -927,7 +958,7 @@ export const addOverlayMenu = async (
             border-right: 1px solid rgba(0,0,0,.08)
           }
           .oobee-panel.collapsed {
-            width: 58px;
+            width: 64px;
             overflow: hidden
           }
 
@@ -957,7 +988,7 @@ export const addOverlayMenu = async (
             width: 32px;
             height: 32px;
             border: none;
-            background: #fff;
+            background: #F9F7FC;
             cursor: pointer;
           }
 
@@ -1002,7 +1033,7 @@ export const addOverlayMenu = async (
 
           .oobee-grip{
             border: 0;
-            background: #FFFFFF;
+            background: transparent;
             cursor: grab;
             margin-top: 0.4rem;
           }
@@ -1031,8 +1062,9 @@ export const addOverlayMenu = async (
 
           .oobee-panel.collapsed .oobee-actions {
             display: flex;
+            align-items: center;
             justify-content: center;
-            padding: 1rem 0.7rem;
+            padding: 1rem 0;
           }
 
           /* Base button */
@@ -1067,6 +1099,7 @@ export const addOverlayMenu = async (
           }
 
           .oobee-panel.collapsed .oobee-btn {
+            box-sizing: border-box;
             width: 44px !important;
             height: 44px !important;
             min-width: 44px !important;
@@ -1081,8 +1114,8 @@ export const addOverlayMenu = async (
 
           /* Primary (filled) */
           .oobee-btn-primary {
-            background: #9021a6;
-            color: #fff;
+            background: #613A97;
+            color: #F9F7FC;
             border: 1px solid transparent;
           }
           .oobee-btn-primary:hover:not(:disabled):not(.oobee-btn-static) {
@@ -1098,9 +1131,21 @@ export const addOverlayMenu = async (
 
           /* Stop button */
           .oobee-btn-secondary{
-            background: #fff;
-            color: #9021A6;
-            border: 1px solid #9021A6;
+            background: #F9F7FC;
+            color: #613A97;
+            border: 1px solid #613A97;
+          }
+          .oobee-btn:hover:not(:disabled):not(.oobee-btn-static) {
+            background: #7958A7;
+            color: #ffffff;
+            border-color: #7958A7;
+          }
+          .oobee-btn:hover:not(:disabled):not(.oobee-btn-static) svg path {
+            fill: #ffffff;
+          }
+          .oobee-btn-secondary:hover:not(:disabled):not(.oobee-btn-static) {
+            background: #613A97;
+            border-color: #613A97;
           }
           .oobee-btn-secondary:active:not(:disabled) {
             transform:translateY(1px);
@@ -1177,6 +1222,12 @@ export const addOverlayMenu = async (
             height: 20px;
             vertical-align: middle;
           }
+          .oobee-panel .oobee-btn-icon,
+          .oobee-panel .oobee-btn-icon svg {
+            width: 24px;
+            height: 24px;
+            flex-shrink: 0;
+          }
 
           .oobee-btn-text {
             display: inline;
@@ -1196,12 +1247,31 @@ export const addOverlayMenu = async (
           }
 
           .oobee-section-title {
+            display: flex;
+            align-items: center;
+            gap: 8px;
             font-size: 16px;
             font-weight: 700;
-            color: #161616;
+            color: #282828;
             border-top: 1px solid rgba(0, 0, 0, 0.08);
             padding: 1rem;
             margin: 0;
+          }
+
+          .oobee-pages-icon {
+            display: inline-flex;
+            flex: 0 0 auto;
+          }
+          .oobee-pages-icon svg {
+            width: 24px;
+            height: 24px;
+          }
+          .oobee-pages-collapsed-count,
+          .oobee-panel.collapsed .oobee-pages-label {
+            display: none;
+          }
+          .oobee-panel.collapsed .oobee-pages-collapsed-count {
+            display: block;
           }
 
           .oobee-panel-extension .oobee-section-title {
@@ -1209,10 +1279,11 @@ export const addOverlayMenu = async (
           }
 
           .oobee-panel.collapsed .oobee-section-title {
-            font-size: 14px;
             display: flex;
+            flex-direction: column;
             justify-content: center;
             text-align: center;
+            padding: 1rem 4px;
           }
 
           .oobee-ol {
@@ -1289,7 +1360,7 @@ export const addOverlayMenu = async (
             justify-content: space-between;
             gap: 0;
             padding: 0 24px;
-            background: #9021A6;
+            background: #7D52B5;
             color: #ffffff;
             font: 600 16px/1.2 ${widgetFontFamily};
           }
@@ -1350,6 +1421,8 @@ export const addOverlayMenu = async (
           }
           .oobee-topbar-logo svg {
             display: block;
+            width: 18px;
+            height: 18px;
           }
           .oobee-topbar-title {
             display: inline-flex;
@@ -1385,7 +1458,7 @@ export const addOverlayMenu = async (
           .oobee-topbar-action:focus-visible:not(.oobee-topbar-action-static) {
             outline: 2px solid rgba(255, 255, 255, .9);
             outline-offset: -2px;
-            box-shadow: 0 0 0 1px rgba(144, 33, 166, .35);
+            box-shadow: 0 0 0 1px rgba(125, 82, 181, .35);
           }
           .oobee-topbar-action:disabled {
             opacity: .58;
@@ -1537,7 +1610,7 @@ export const addOverlayMenu = async (
 
         function positionMinimizeBtn() {
           const OPEN_OFFSET = 318;
-          const COLLAPSED_OFFSET = 55;
+          const COLLAPSED_OFFSET = 61;
           const offset = isCollapsed() ? COLLAPSED_OFFSET : OPEN_OFFSET;
 
           minBtn.style.left = '';
@@ -1593,7 +1666,7 @@ export const addOverlayMenu = async (
           overflow: 'hidden',
           boxShadow: useExtensionUi ? 'none' : '0 10px 40px rgba(0,0,0,.35)',
           fontFamily: widgetFontFamily,
-          background: useExtensionUi ? '#333333' : '#ffffff',
+          background: useExtensionUi ? '#333333' : '#F9F7FC',
           color: useExtensionUi ? '#ffffff' : '#111111',
         });
         const dialogSheet = new CSSStyleSheet();
@@ -1612,7 +1685,7 @@ export const addOverlayMenu = async (
 
           /* cancel link hover */
           .oobee-stop-cancel {
-            color: ${useExtensionUi ? '#c681ef' : '#9021A6'};
+            color: ${useExtensionUi ? '#c681ef' : '#613A97'};
             text-decoration: underline;
           }
           .oobee-stop-cancel:hover {
@@ -1730,8 +1803,8 @@ export const addOverlayMenu = async (
           padding: useExtensionUi ? '10px 16px' : '12px 16px',
           fontSize: '15px',
           fontWeight: '600',
-          color: useExtensionUi ? '#111111' : '#fff',
-          background: useExtensionUi ? '#c681ef' : '#9021A6',
+          color: useExtensionUi ? '#111111' : '#F9F7FC',
+          background: useExtensionUi ? '#c681ef' : '#613A97',
           cursor: 'pointer',
         });
 
