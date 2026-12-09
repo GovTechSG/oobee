@@ -871,7 +871,15 @@ export const filterAxeResults = (
     }
 
     const addTo = (category: ResultCategory, node: NodeResultWithScreenshot) => {
-      const { html, failureSummary, screenshotPath, target, impact: axeImpact, parentHtml } = node;
+      const { html, failureSummary, target, impact: axeImpact, parentHtml } = node;
+      // The axe result comes from the scanned page's realm, so screenshotPath may
+      // be page-controlled. Accept only the generated element-screenshot name
+      // (01a25ace-asgard-0004).
+      const screenshotPath =
+        typeof node.screenshotPath === 'string' &&
+        /^elemScreenshots\/html\/[a-f0-9]{64}\.jpeg$/.test(node.screenshotPath)
+          ? node.screenshotPath
+          : undefined;
       if (!Object.prototype.hasOwnProperty.call(category.rules, rule)) {
         category.rules[rule] = {
           description,
