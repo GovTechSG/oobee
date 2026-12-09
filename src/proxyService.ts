@@ -479,6 +479,12 @@ function parseWindowsRegistry(): ProxyInfo | null {
 
 /* ============================ Public API ============================ */
 
+const localTunnelSettings = new WeakSet<ProxySettings>();
+
+// oobee's own tunnel refuses internal targets itself (see cfProxyWorker.ts).
+export const isLocalTunnelProxy = (settings: ProxySettings): boolean =>
+  localTunnelSettings.has(settings);
+
 // Read the local tunnel address lazily: the listener may still be binding when
 // getProxyInfo runs at module load, and can land on a fallback port.
 const localTunnelInfo = (proxy: CfProxyWorker): ProxyInfo => ({
@@ -596,11 +602,13 @@ export function proxyInfoToResolution(info: ProxyInfo | null): ProxyResolution {
   // oobee's own tunnel applies INCLUDE_PROXY and Family DoH itself and needs
   // credentials, which a PAC script cannot carry, so it always goes manual.
   if (info.localTunnel && info.http) {
-    return { kind: 'manual', settings: {
+    const settings: ProxySettings = {
       server: `http://${info.http}`,
       username: info.username,
       password: info.password,
-    }};
+    };
+    localTunnelSettings.add(settings);
+    return { kind: 'manual', settings };
   }
 
   // If INCLUDE_PROXY is set, generate a PAC that only proxies the listed domains.
