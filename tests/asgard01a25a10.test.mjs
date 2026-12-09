@@ -94,3 +94,165 @@ describe('01a25a10-asgard-0001: robots.txt rules are compiled once without brace
     assert.equal(isDisallowedInRobotsTxt(`${origin}/p0`), true);
   });
 });
+
+describe('01a25a10-asgard-0002: operator-proxy targets are pinned to the address that was checked', () => {
+  const { Server } = require('proxy-chain');
+  const dns = require('node:dns');
+  const net = require('node:net');
+  const PUB_IP = '198.51.100.7';
+  const PUB_IP6 = '2001:db8::7';
+  // What this process's resolver answers, versus where the operator proxy
+  // would connect if it resolved the name again (rebind.test -> internal).
+  const local = { 'rebind.test': [PUB_IP], 'v6.test': [PUB_IP6], 'mixed.test': [PUB_IP, '10.0.0.5'] };
+  const internalHits = [];
+  const publicHits = [];
+  const seen = [];
+  let internal;
+  let pub;
+  let upstream;
+  let upstreamUrl;
+  let lookup;
+  let connect;
+  before(async () => {
+    internal = await listen((req, res) => {
+      internalHits.push(req.url);
+      res.end('SECRET');
+    });
+    pub = await listen((req, res) => {
+      publicHits.push(`${req.url} host=${req.headers.host}`);
+      res.end('public');
+    });
+    lookup = dns.promises.lookup;
+    dns.promises.lookup = (host, opts) => {
+      if (local[host]) return Promise.resolve(local[host].map(address => ({ address, family: net.isIP(address) })));
+      if (host.endsWith('.test')) return Promise.reject(Object.assign(new Error(`ENOTFOUND ${host}`), { code: 'ENOTFOUND' }));
+      return lookup(host, opts);
+    };
+    const routes = {
+      'rebind.test': () => internal.address().port,
+      'nx.test': () => pub.address().port,
+      [PUB_IP]: () => pub.address().port,
+      [PUB_IP6]: () => pub.address().port,
+      [`[${PUB_IP6}]`]: () => pub.address().port,
+    };
+    connect = net.Socket.prototype.connect;
+    net.Socket.prototype.connect = function (...args) {
+      const o = Array.isArray(args[0]) ? args[0][0] : args[0];
+      if (o && typeof o === 'object' && routes[o.host]) {
+        o.port = routes[o.host]();
+        o.host = '127.0.0.1';
+        delete o.lookup;
+      }
+      return connect.apply(this, args);
+    };
+    upstream = new Server({
+      host: '127.0.0.1',
+      port: 0,
+      prepareRequestFunction: ({ request }) => {
+        seen.push(`${request.method} ${request.url}`);
+        return {};
+      },
+    });
+    await upstream.listen();
+    upstreamUrl = `http://127.0.0.1:${upstream.port}`;
+  });
+  after(async () => {
+    dns.promises.lookup = lookup;
+    net.Socket.prototype.connect = connect;
+    internal?.close();
+    pub?.close();
+    await upstream?.close(true);
+    delete process.env.OOBEE_ALLOW_UNRESOLVED_UPSTREAM_NAMES;
+  });
+  const reset = () => {
+    internalHits.length = 0;
+    publicHits.length = 0;
+    seen.length = 0;
+  };
+  const auth = proxy =>
+    proxy.username ? { 'proxy-authorization': `Basic ${Buffer.from(`${proxy.username}:${proxy.password}`).toString('base64')}` } : {};
+  const get = (proxy, target) =>
+    new Promise(resolve => {
+      const { hostname, port } = new URL(proxy.server);
+      const req = http.request({ host: hostname, port, path: target, headers: { host: new URL(target).host, ...auth(proxy) } });
+      req.on('response', res => {
+        let body = '';
+        res.on('data', c => (body += c));
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
+      });
+      req.on('error', e => resolve({ status: 'error', body: e.message }));
+      req.end();
+    });
+  const tunnel = (proxy, authority) =>
+    new Promise(resolve => {
+      const { hostname, port } = new URL(proxy.server);
+      const req = http.request({ host: hostname, port, method: 'CONNECT', path: authority, headers: { host: authority, ...auth(proxy) } });
+      req.on('connect', (res, socket) => {
+        if (res.statusCode !== 200) return resolve({ status: res.statusCode }), socket.destroy();
+        socket.write(`GET /tunnelled HTTP/1.1\r\nHost: ${authority}\r\nConnection: close\r\n\r\n`);
+        let raw = '';
+        socket.on('data', c => (raw += c));
+        socket.on('end', () => resolve({ status: 200, body: raw.split('\r\n\r\n')[1] }));
+      });
+      req.on('response', res => resolve({ status: res.statusCode, headers: res.headers }));
+      req.on('error', e => resolve({ status: 'error', body: e.message }));
+      req.end();
+    });
+  const egress = async () => {
+    const { withEgressProxy } = await load('crawlers/guards/egressProxy.js');
+    return (await withEgressProxy({ proxy: { server: upstreamUrl } }, false)).proxy;
+  };
+
+  test('a name the operator proxy would resolve to an internal host reaches the checked address', async () => {
+    const proxy = await egress();
+    reset();
+    const res = await get(proxy, 'http://rebind.test:8080/page?q=1');
+    assert.equal(res.body, 'public');
+    assert.deepEqual(internalHits, []);
+    assert.deepEqual(publicHits, ['/page?q=1 host=rebind.test:8080']);
+    assert.deepEqual(seen, [`GET http://${PUB_IP}:8080/page?q=1`]);
+  });
+
+  test('CONNECT tunnels are pinned too, and the name stays in the tunnelled request', async () => {
+    const proxy = await egress();
+    reset();
+    const res = await tunnel(proxy, 'rebind.test:8080');
+    assert.equal(res.body, 'public');
+    assert.deepEqual(internalHits, []);
+    assert.deepEqual(publicHits, ['/tunnelled host=rebind.test:8080']);
+    assert.deepEqual(seen, [`CONNECT ${PUB_IP}:8080`]);
+  });
+
+  test('IPv6 answers are pinned as bracketed literals', async () => {
+    const proxy = await egress();
+    reset();
+    assert.equal((await get(proxy, 'http://v6.test:8080/six')).body, 'public');
+    assert.deepEqual(seen, [`GET http://[${PUB_IP6}]:8080/six`]);
+  });
+
+  test('a name with any internal answer is refused before the operator proxy sees it', async () => {
+    const proxy = await egress();
+    reset();
+    const res = await get(proxy, 'http://mixed.test:8080/');
+    assert.equal(res.status, 403);
+    assert.equal(res.headers['x-oobee-egress-error'], 'ERR_BLOCKED_BY_CLIENT');
+    assert.deepEqual(seen, []);
+  });
+
+  test('names that do not resolve locally are refused unless the operator opts in', async () => {
+    const proxy = await egress();
+    reset();
+    const res = await get(proxy, 'http://nx.test:8080/nx');
+    assert.equal(res.status, 404);
+    assert.equal(res.headers['x-oobee-egress-error'], 'ERR_NAME_NOT_RESOLVED');
+    assert.equal((await tunnel(proxy, 'nx.test:8080')).status, 404);
+    assert.deepEqual(seen, []);
+    process.env.OOBEE_ALLOW_UNRESOLVED_UPSTREAM_NAMES = '1';
+    try {
+      assert.equal((await get(proxy, 'http://nx.test:8080/nx')).body, 'public');
+      assert.deepEqual(seen, ['GET http://nx.test:8080/nx']);
+    } finally {
+      delete process.env.OOBEE_ALLOW_UNRESOLVED_UPSTREAM_NAMES;
+    }
+  });
+});

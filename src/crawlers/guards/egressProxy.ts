@@ -59,27 +59,54 @@ const toUpstreamProxyUrl = ({ server, username, password }: ProxySettings) => {
   return url.href.replace(/\/$/, '');
 };
 
-const VERDICT_TTL_MS = 30_000;
-const MAX_VERDICTS = 1000;
+const unresolved = (hostname: string) =>
+  new RequestError(`Could not resolve ${hostname}`, 404, {
+    [EGRESS_ERROR_HEADER]: 'ERR_NAME_NOT_RESOLVED',
+  });
 
-// Names the operator proxy will resolve are checked against local DNS. There is
-// no lookup timeout: failing open on a slow answer would let a slow
-// authoritative server skip the check. Verdicts are cached briefly so a host
-// whose DNS only answers behind the proxy pays the resolver timeout once.
-const createUpstreamNameCheck = (entryIsInternal: boolean) => {
-  const verdicts = new Map<string, { at: number; refused: Promise<boolean> }>();
-  return (hostname: string): Promise<boolean> => {
+const allowUnresolvedUpstreamNames = () =>
+  /^(1|true|yes)$/i.test(process.env.OOBEE_ALLOW_UNRESOLVED_UPSTREAM_NAMES ?? '');
+
+type UpstreamTarget = { address: string } | { refused: true } | { unresolved: true };
+
+const TARGET_TTL_MS = 30_000;
+const MAX_TARGETS = 1000;
+
+// Names bound for the operator proxy are resolved here and the proxy is sent
+// the checked address, so it cannot resolve them again to somewhere else.
+// There is no lookup timeout: failing open on a slow answer would let a slow
+// authoritative server skip the check.
+const createUpstreamResolver = (entryIsInternal: boolean) => {
+  const targets = new Map<string, { at: number; target: Promise<UpstreamTarget> }>();
+  return (hostname: string): Promise<UpstreamTarget> => {
     const now = Date.now();
-    const cached = verdicts.get(hostname);
-    if (cached && now - cached.at < VERDICT_TTL_MS) return cached.refused;
-    if (verdicts.size >= MAX_VERDICTS) verdicts.clear();
-    const refused = dns.promises
-      .lookup(hostname, { all: true })
-      .then(answers => answers.some(a => isRefusedPdfEgressAddress(a.address, entryIsInternal)))
-      .catch(() => false);
-    verdicts.set(hostname, { at: now, refused });
-    return refused;
+    const cached = targets.get(hostname);
+    if (cached && now - cached.at < TARGET_TTL_MS) return cached.target;
+    if (targets.size >= MAX_TARGETS) targets.clear();
+    const target = dns.promises.lookup(hostname, { all: true }).then(
+      (answers): UpstreamTarget => {
+        if (answers.length === 0) return { unresolved: true };
+        if (answers.some(a => isRefusedPdfEgressAddress(a.address, entryIsInternal))) return { refused: true };
+        return { address: answers[0].address };
+      },
+      (): UpstreamTarget => ({ unresolved: true }),
+    );
+    targets.set(hostname, { at: now, target });
+    return target;
   };
+};
+
+// proxy-chain builds the upstream CONNECT line and the forwarded request line
+// from request.url; the Host header (and TLS SNI inside a tunnel) keep the name.
+const pinTarget = (request: { url?: string }, address: string, port: number, isHttp: boolean) => {
+  const host = net.isIPv6(address) ? `[${address}]` : address;
+  if (isHttp) {
+    const url = new URL(request.url ?? '');
+    url.hostname = host;
+    request.url = url.href;
+  } else {
+    request.url = `${host}:${port}`;
+  }
 };
 
 const startServer = (entryIsInternal: boolean, upstream?: ProxySettings): Promise<string> => {
@@ -87,17 +114,22 @@ const startServer = (entryIsInternal: boolean, upstream?: ProxySettings): Promis
   const direct = { dnsLookup: dnsLookup as unknown as typeof dns.lookup };
   const bypassed = createBypassMatcher(upstream?.bypass);
   const upstreamProxyUrl = upstream && toUpstreamProxyUrl(upstream);
-  const refusedName = createUpstreamNameCheck(entryIsInternal);
+  const resolveUpstream = createUpstreamResolver(entryIsInternal);
   const server = new Server({
     host: '127.0.0.1',
     port: 0,
-    prepareRequestFunction: async ({ hostname, port }) => {
+    prepareRequestFunction: async ({ request, hostname, port, isHttp }) => {
       const bare = hostname.replace(/^\[|\]$/g, '');
       if (net.isIP(bare) && isRefusedPdfEgressAddress(bare, entryIsInternal)) throw refuse(hostname);
       if (!upstreamProxyUrl || bypassed(bare, port)) return direct;
-      // A name this host cannot resolve is left to the operator proxy (e.g.
-      // DNS that only answers behind it).
-      if (!net.isIP(bare) && (await refusedName(bare.toLowerCase()))) throw refuse(hostname);
+      if (!net.isIP(bare)) {
+        const target = await resolveUpstream(bare.toLowerCase());
+        if ('refused' in target) throw refuse(hostname);
+        if ('address' in target) pinTarget(request, target.address, port, isHttp);
+        // Opt-in for names only the operator proxy can resolve; that proxy
+        // must then refuse internal targets itself.
+        else if (!allowUnresolvedUpstreamNames()) throw unresolved(hostname);
+      }
       return { upstreamProxyUrl };
     },
   });

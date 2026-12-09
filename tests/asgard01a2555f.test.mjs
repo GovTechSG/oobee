@@ -2,6 +2,7 @@
 // `npm run build && npm test`. Browser tests are skipped when no Playwright Chromium is installed.
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import dns from 'node:dns';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -19,12 +20,16 @@ const require = createRequire(path.join(root, 'package.json'));
 const { chromium } = require('playwright');
 const { Server } = require('proxy-chain');
 
-// pub.test stands in for a public host: it does not resolve, and only the
-// operator proxy (or a bypassed direct connection) knows where it lives.
+// pub.test stands in for a public host: the egress proxy resolves it to a
+// documentation address, which (like the name) is redirected to 127.0.0.1.
+const PUB_IP = '198.51.100.7';
+const lookup = dns.promises.lookup;
+dns.promises.lookup = (host, opts) =>
+  host === 'pub.test' ? Promise.resolve([{ address: PUB_IP, family: 4 }]) : lookup(host, opts);
 const connect = net.Socket.prototype.connect;
 net.Socket.prototype.connect = function (...args) {
   const o = Array.isArray(args[0]) ? args[0][0] : args[0];
-  if (o && typeof o === 'object' && o.host === 'pub.test') {
+  if (o && typeof o === 'object' && (o.host === 'pub.test' || o.host === PUB_IP)) {
     o.host = '127.0.0.1';
     delete o.lookup;
   }
@@ -117,7 +122,7 @@ describe('01a2555f-asgard-0001: manual operator proxies are chained behind the e
     assert.deepEqual(seen, []);
     assert.equal(await viaProxy(opts.proxy.server, `http://pub.test:${port}/public`), 200);
     assert.deepEqual(hits, ['GET /public']);
-    assert.deepEqual(seen, ['pub.test op:p@ss:w/rd']);
+    assert.deepEqual(seen, [`${PUB_IP} op:p@ss:w/rd`]);
   });
 
   test('bypassed hosts connect directly and are still checked', async () => {
@@ -166,7 +171,7 @@ describe('01a2555f-asgard-0001: manual operator proxies are chained behind the e
       await page.goto(`http://pub.test:${site.address().port}/`, { waitUntil: 'networkidle' });
       await page.waitForTimeout(500);
       assert.deepEqual(hits, []);
-      assert.ok(seen.some(s => s.startsWith('pub.test ')), 'page did not load through the operator proxy');
+      assert.ok(seen.some(s => s.startsWith(`${PUB_IP} `)), 'page did not load through the operator proxy');
     } finally {
       await browser.close();
       site.close();
