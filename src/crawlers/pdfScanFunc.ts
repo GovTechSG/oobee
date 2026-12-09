@@ -13,7 +13,7 @@ import type { FileHandle } from 'fs/promises';
 import { ensureDirSync, ReadStream } from 'fs-extra';
 import { Request } from 'crawlee';
 import type { BaseHttpClient, Session, StreamingHttpResponse } from 'crawlee';
-import { getPageFromContext, getPdfScreenshots } from '../screenshotFunc/pdfScreenshotFunc.js';
+import { getPageFromContext, getPdfScreenshots, loadStructureTree } from '../screenshotFunc/pdfScreenshotFunc.js';
 import type { PageInfo } from '../mergeAxeResults.js';
 import { consoleLogger, guiInfoLog, silentLogger } from '../logs.js';
 import constants, {
@@ -844,13 +844,18 @@ export const mapPdfScanResults = async (
 
       translated.totalItems = totalChecks;
 
+      // Parse the structure tree once per file, lazily, and reuse it for every
+      // check (01a25ace-asgard-0002).
+      let structureTreePromise: Promise<any> | undefined;
+      const getTree = () => (structureTreePromise ??= loadStructureTree(filePath));
+
       // loop through all failed rules
       for (let ruleIdx = 0; ruleIdx < ruleSummaries.length; ruleIdx++) {
         const rule = ruleSummaries[ruleIdx];
         const { specification, testNumber, clause } = rule;
 
         if (isRuleExcluded(rule)) continue;
-        const [ruleId, transformedRule] = await transformRule(rule, filePath);
+        const [ruleId, transformedRule] = await transformRule(rule, filePath, await getTree());
 
         // ignore if violation is not in the meta file
         const meta = errorMeta[specification][clause][testNumber]?.STATUS ?? 'ignore';
@@ -869,6 +874,7 @@ export const mapPdfScanResults = async (
 const transformRule = async (
   rule: RuleSummary,
   filePath: string,
+  structureTree?: any,
 ): Promise<[string, TransformedRuleObject]> => {
   // get specific rule
   const transformed = new TransformedRuleObject();
@@ -887,7 +893,7 @@ const transformRule = async (
 
   for (let checkIdx = 0; checkIdx < checks.length; checkIdx++) {
     const { errorMessage, context } = checks[checkIdx];
-    const page = await getPageFromContext(context, filePath);
+    const page = await getPageFromContext(context, filePath, structureTree);
     transformed.items.push({ message: errorMessage, page, context });
   }
   const ruleId = `pdf-${specification}-${clause}-${testNumber}`.replaceAll(' ', '_');

@@ -274,6 +274,13 @@ export async function getPdfScreenshots(
     delete pageCanvasCache[key];
   }
 
+  // Release the parsed document and its worker-side state (01a25ace-asgard-0002).
+  try {
+    await loadingTask.destroy();
+  } catch {
+    // ignore cleanup errors
+  }
+
   return newItems;
 }
 
@@ -942,19 +949,40 @@ export const getBboxPage = (bbox, structure) => {
   }
 };
 
-export const getPageFromContext = async (context: string, pdfFilePath: string): Promise<number> => {
+// Parses the PDF once and returns its structure tree, so callers resolve many
+// check contexts without re-parsing the file per check. The document is always
+// destroyed (01a25ace-asgard-0002). Returns null when it cannot be parsed.
+export const loadStructureTree = async (pdfFilePath: string) => {
+  const loadingTask = getDocument({
+    url: pdfFilePath,
+    standardFontDataUrl: path.join(dirname, '../../node_modules/pdfjs-dist/standard_fonts/'),
+    disableFontFace: true,
+    verbosity: 0,
+  });
   try {
-    const loadingTask = getDocument({
-      url: pdfFilePath,
-      standardFontDataUrl: path.join(dirname, '../../node_modules/pdfjs-dist/standard_fonts/'),
-      disableFontFace: true,
-      verbosity: 0,
-    });
     const pdf = await loadingTask.promise;
-    const structureTree = await pdf._pdfInfo.structureTree;
+    return (await pdf._pdfInfo.structureTree) ?? null;
+  } catch {
+    return null;
+  } finally {
+    try {
+      await loadingTask.destroy();
+    } catch {
+      // ignore cleanup errors
+    }
+  }
+};
 
-    const page = getBboxPage({ location: context }, structureTree);
-    return page;
+export const getPageFromContext = async (
+  context: string,
+  pdfFilePath: string,
+  cachedTree?: any,
+): Promise<number> => {
+  try {
+    // undefined = not supplied; null = the single load failed or has no tree
+    const structureTree =
+      cachedTree !== undefined ? cachedTree : await loadStructureTree(pdfFilePath);
+    return getBboxPage({ location: context }, structureTree);
   } catch {
     // Error handling
   }
