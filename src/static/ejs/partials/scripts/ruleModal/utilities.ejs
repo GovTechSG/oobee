@@ -347,9 +347,15 @@
         if (absolute.protocol === 'http:' || absolute.protocol === 'https:') {
           return true;
         }
-        // Parsed to a non-http(s) absolute URL (e.g. data:, javascript:) —
-        // not an external http(s) fetch target, keep checking other forms.
-        continue;
+        // 01a25e43-asgard-0002: only inline data: and about: URLs are safe.
+        // Any other absolute scheme (file://host/share is a UNC/SMB fetch on
+        // Windows, also ftp:, blob:, javascript:, unknown schemes) is treated
+        // as a possible fetch target. Relative references keep the
+        // same-host check below.
+        if (absolute.protocol === 'data:' || absolute.protocol === 'about:') {
+          continue;
+        }
+        return true;
       } catch {
         // Not parseable as an absolute URL — it's relative or malformed.
         // Fall through to resolve it against the document base below.
