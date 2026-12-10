@@ -229,6 +229,9 @@ const combineRun = async (details: Data, deviceToScan: string) => {
         userUrl: url,
         scanDuration: effectiveScanDuration,
         ruleset,
+        scanProgress: envDetails.scanProgress,
+        scanDiscovery: envDetails.scanDiscovery,
+        scanCheckpoint: envDetails.scanCheckpoint,
       });
       urlsCrawledObj = sitemapResult.urlsCrawled;
       durationExceeded = sitemapResult.durationExceeded;

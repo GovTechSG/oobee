@@ -114,13 +114,16 @@ export function buildResumeRequest(
         'S3 checkpoints are not implemented yet. Add --resume-preview to inspect the request.',
       );
     }
-    if (args.scanner !== ScannerTypes.WEBSITE) {
+    if (args.scanner !== ScannerTypes.WEBSITE && args.scanner !== ScannerTypes.SITEMAP) {
       throw new Error(
-        'Checkpoint setup currently supports website scans only. Add --resume-preview to inspect other scan types.',
+        'Checkpoint setup currently supports website and sitemap scans only. Add --resume-preview to inspect other scan types.',
       );
     }
+    if (args.scanner === ScannerTypes.SITEMAP && !/^https?:\/\//i.test(args.url)) {
+      throw new Error('Sitemap checkpoints require an HTTP(S) sitemap URL. Local-file resume is a separate integration.');
+    }
     if (args.fileTypes && args.fileTypes !== 'html-only') {
-      throw new Error('Progress tracking currently supports html-only website scans.');
+      throw new Error('Progress tracking currently supports html-only website and sitemap scans.');
     }
   }
   const interval = args['checkpoint-every-outcomes'] ?? 20;

@@ -61,12 +61,59 @@ test('local website starts work without a preview flag and retain default limits
 test('unsupported execution remains blocked while previews are accepted', () => {
   for (const args of [
     { ...startArgs, 'checkpoint-dir': undefined, 'checkpoint-s3': 's3://bucket/scan-001' },
-    { ...startArgs, scanner: ScannerTypes.SITEMAP },
+    { ...startArgs, scanner: ScannerTypes.INTELLIGENT },
+    { ...startArgs, scanner: ScannerTypes.LOCALFILE },
   ]) {
-    assert.throws(() => buildResumeRequest(args), /not implemented|website scans only/);
+    assert.throws(() => buildResumeRequest(args), /not implemented|website and sitemap scans only/);
     assert.ok(buildResumeRequest({ ...args, 'resume-preview': true }));
   }
   assert.throws(() => buildResumeRequest({ ...startArgs, fileTypes: 'all' }), /html-only/);
+});
+
+test('local sitemap scans opt into the same checkpoint flow and retain their scanner', async t => {
+  const {
+    answers,
+    data,
+    directory
+  } = await fixture(t);
+
+  const args = {
+    ...startArgs,
+    scanner: ScannerTypes.SITEMAP,
+    url: 'https://example.com/sitemap.xml'
+  };
+
+  const request = buildResumeRequest(args, directory);
+  assert.equal(request.scan.scanner, ScannerTypes.SITEMAP);
+
+  const state = await initializeScanState(
+    request,
+    {
+      ...answers,
+      scanner: ScannerTypes.SITEMAP,
+      url: args.url
+    },
+    {
+      ...data,
+      type: ScannerTypes.SITEMAP,
+      entryUrl: args.url
+    },
+    'test'
+  );
+
+  const saved = JSON.parse(await fs.readFile(state.configurationPath, 'utf8'));
+  assert.equal(saved.scanOptions.scanner, ScannerTypes.SITEMAP);
+  assert.equal(saved.entryUrl, args.url);
+  assert.throws(
+    () => buildResumeRequest({ ...args, fileTypes: 'all' }),
+    /html-only/
+  );
+  for (const url of ['./sitemap.xml', 'file:///tmp/sitemap.xml']) {
+    assert.throws(
+      () => buildResumeRequest({ ...args, url }),
+      /HTTP\(S\) sitemap URL/
+    );
+  }
 });
 
 test('local resume executes without a preview and still forbids scan configuration overrides', () => {

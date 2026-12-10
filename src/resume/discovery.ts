@@ -5,12 +5,19 @@ import { Configuration, MemoryStorage, RequestQueue } from 'crawlee';
 import type { Request, RequestOptions } from 'crawlee';
 import type { PageProgress } from './progress.js';
 
+export type SitemapFetchSummary = {
+  totalLinksFetchedFromSitemaps: number;
+  fetchedSitemaps: { url: string; fetchedLinks: number }[];
+};
+
 export type DiscoveryQueueSnapshot = {
   // Version of our JSON snapshot format; increment for incompatible structure changes.
   // See README.md, "Resume POC: local page tracking", for compatibility guidance.
   schemaVersion: 1;
   scanId: string;
   capturedAt: string;
+  // Optional reporting metadata; restore must not refetch a changed sitemap to rebuild its work list.
+  sitemapFetchSummary?: SitemapFetchSummary;
   queues: {
     name: string;
     totalRequests: number;
@@ -27,6 +34,7 @@ export type DiscoveryQueueSnapshot = {
 export class ScanDiscoveryQueue {
   readonly statePath: string;
   readonly storageDirectory: string;
+  sitemapFetchSummary?: SitemapFetchSummary;
 
   private constructor(
     readonly queue: RequestQueue,
@@ -80,6 +88,7 @@ export class ScanDiscoveryQueue {
       schemaVersion: 1,
       scanId: this.scanId,
       capturedAt: new Date().toISOString(),
+      ...(this.sitemapFetchSummary && { sitemapFetchSummary: this.sitemapFetchSummary }),
       queues: [
         {
           name: this.queueName,
@@ -115,6 +124,7 @@ export class ScanDiscoveryQueue {
 
   /** Rebuild a fresh native queue through Crawlee's public API; no old locks survive. */
   async restore(snapshot: DiscoveryQueueSnapshot, pages: PageProgress[]): Promise<void> {
+    this.sitemapFetchSummary = snapshot.sitemapFetchSummary && structuredClone(snapshot.sitemapFetchSummary);
     const progressByUrl = new Map(
       pages.map(page => [page.url, page])
     );

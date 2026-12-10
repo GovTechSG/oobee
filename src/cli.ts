@@ -339,7 +339,9 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
       data.scanProgress = await ScanProgressTracker.open(configuration.scanId, workingDirectory);
       const { ScanDiscoveryQueue } = await import('./resume/discovery.js');
       data.scanDiscovery = await ScanDiscoveryQueue.open(configuration.scanId, workingDirectory,
-        restoredCheckpoint?.discovery.queues[0].name ?? 'crawlDomain');
+        restoredCheckpoint?.discovery.queues[0].name ??
+        (configuration.scanOptions.scanner === ScannerTypes.SITEMAP ? 'crawlSitemap' : 'crawlDomain'));
+      data.scanDiscovery.sitemapFetchSummary = restoredCheckpoint?.discovery.sitemapFetchSummary;
       const { ScanCheckpointCoordinator } = await import('./resume/checkpoint.js');
       data.scanCheckpoint = new ScanCheckpointCoordinator(configuration, data.scanProgress, data.scanDiscovery,
         restoredCheckpoint?.manifest.outcomeCount);

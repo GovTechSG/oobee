@@ -72,11 +72,11 @@ export async function loadLocalCheckpoint(
   );
 
   if (
-    configuration.scanOptions?.scanner !== ScannerTypes.WEBSITE ||
+    ![ScannerTypes.WEBSITE, ScannerTypes.SITEMAP].includes(configuration.scanOptions?.scanner) ||
     (configuration.scanOptions.fileTypes &&
       configuration.scanOptions.fileTypes !== FileTypes.HtmlOnly)
   ) {
-    throw new Error('Local restore currently supports html-only website scans.');
+    throw new Error('Local restore currently supports html-only website and sitemap scans.');
   }
 
   if (
@@ -99,8 +99,19 @@ export async function loadLocalCheckpoint(
     scanId,
   );
 
+  const sitemapSummary = discovery.sitemapFetchSummary;
+  if (sitemapSummary !== undefined && (
+    !Number.isSafeInteger(sitemapSummary?.totalLinksFetchedFromSitemaps) ||
+    sitemapSummary.totalLinksFetchedFromSitemaps < 0 ||
+    !Array.isArray(sitemapSummary.fetchedSitemaps) ||
+    sitemapSummary.fetchedSitemaps.some(item => typeof item?.url !== 'string' ||
+      !Number.isSafeInteger(item.fetchedLinks) || item.fetchedLinks < 0)
+  )) {
+    throw new Error('Invalid retained sitemap fetch summary.');
+  }
+
   if (!Array.isArray(discovery.queues) || discovery.queues.length !== 1) {
-    throw new Error('Expected one retained website discovery queue.');
+    throw new Error('Expected one retained discovery queue.');
   }
 
   const queue = discovery.queues[0];

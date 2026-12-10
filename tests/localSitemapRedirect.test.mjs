@@ -81,7 +81,7 @@ const worker = `
     const { ScanProgressTracker } = await load('resume/progress.js');
     scanProgress = await ScanProgressTracker.open('discovery-test', path.join(config.dir, 'working'));
     const { ScanDiscoveryQueue } = await load('resume/discovery.js');
-    scanDiscovery = await ScanDiscoveryQueue.open('discovery-test', path.join(config.dir, 'working'), 'crawlDomain');
+    scanDiscovery = await ScanDiscoveryQueue.open('discovery-test', path.join(config.dir, 'working'), config.domain ? 'crawlDomain' : 'crawlSitemap');
     if (config.duplicateResumeRequests) {
       // A previous 403 can leave both the original request and its retry record.
       scanProgress.recordFailure(config.url, 403, 'Previous attempt was forbidden');
@@ -362,6 +362,77 @@ for (const strategy of ['same-domain', 'same-hostname']) {
 }
 
 const liveUrls = JSON.parse(process.env.OOBEE_REDIRECT_TEST_URLS || '[]');
+
+test('tracked sitemap uses the observed document response when goto returns null', async () => {
+  const result = await crawl({
+    url: proxy,
+    remote: true,
+    trackProgress: true,
+    missingNavigationResponse: true,
+    routes: {
+      [proxy]: {
+        ...page('HTTP error fixture'),
+        status: 529
+      }
+    },
+  });
+
+  assert.equal(result.suppressedNavigationResponses, 1);
+  assert.equal(result.scanned.length, 0);
+  assert.equal(result.progress[0].status, 'failed');
+  assert.equal(result.progress[0].http_status, 529);
+});
+
+test('tracked sitemap keeps a wholly unavailable response eligible for a later resume', async () => {
+  const result = await crawl({
+    url: proxy,
+    remote: true,
+    trackProgress: true,
+    missingNavigationResponse: 'always',
+    routes: {
+      [proxy]: page('Unknown response fixture')
+    },
+  });
+
+  assert.equal(result.scanned.length, 0);
+  assert.equal(result.progress[0].status, 'failed');
+  assert.equal(result.progress[0].http_status, 0);
+  assert.equal(result.progress[0].findings_file, null);
+  assert.match(result.progress[0].reason, /Missing HTTP navigation response/);
+});
+
+test('tracked sitemap accepts concurrent restored retry records for a URL only once', async () => {
+  const result = await crawl({
+    url: proxy,
+    remote: true,
+    trackProgress: true,
+    duplicateResumeRequests: true,
+    concurrency: 2,
+    maxPages: 3,
+    routes: {
+      [proxy]: page('Concurrent sitemap page')
+    },
+  });
+
+  assert.equal(result.scanned.length, 1);
+  assert.equal(result.progress.filter(page => page.status === 'scanned').length, 1);
+  assert.equal(result.discovery.queues[0].name, 'crawlSitemap');
+});
+
+for (const [description, url] of [
+  ['unsupported document', 'https://proxy.example.test/image.png'],
+  ['metadata target', 'http://169.254.169.254/latest/meta-data/'],
+]) {
+  test(`tracked sitemap records an early ${description} exclusion without findings`, async () => {
+    const result = await crawl({ url, remote: true, trackProgress: true });
+    assert.equal(result.scanned.length, 0);
+    assert.equal(result.progress.length, 1);
+    assert.equal(result.progress[0].url, url);
+    assert.equal(result.progress[0].status, 'excluded');
+    assert.equal(result.progress[0].findings_file, null);
+  });
+}
+
 test('live proxy URLs follow sibling-host redirects', { skip: !liveUrls.length }, async () => {
   for (const url of liveUrls) {
     const result = await crawl({ url, live: true });

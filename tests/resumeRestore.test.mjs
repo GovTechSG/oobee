@@ -8,11 +8,25 @@ import { ScanDiscoveryQueue } from '../dist/resume/discovery.js';
 import { ScanProgressTracker } from '../dist/resume/progress.js';
 import { loadLocalCheckpoint, restoreLocalCheckpoint } from '../dist/resume/restore.js';
 
-async function fixture(t, { unfinishedDiscovery = false, initial = false } = {}) {
+async function fixture(t, { unfinishedDiscovery = false, initial = false, scanner = 'Website' } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-restore-'));
   const working = path.join(directory, 'working');
   let progress = await ScanProgressTracker.open('scan-001', working);
-  let discovery = await ScanDiscoveryQueue.open('scan-001', working, 'crawlDomain');
+  const queueName = scanner === 'Sitemap' ? 'crawlSitemap' : 'crawlDomain';
+  let discovery = await ScanDiscoveryQueue.open('scan-001', working, queueName);
+
+  if (scanner === 'Sitemap') {
+    discovery.sitemapFetchSummary = {
+      totalLinksFetchedFromSitemaps: initial ? 1 : 4,
+      fetchedSitemaps: [
+        {
+          url: 'https://example.com/sitemap.xml',
+          fetchedLinks: initial ? 1 : 4
+        }
+      ],
+    };
+  }
+
   t.after(async () => {
     await discovery.close();
     progress.close();
@@ -25,10 +39,10 @@ async function fixture(t, { unfinishedDiscovery = false, initial = false } = {})
     oobeeVersion: 'test',
     checkpoint: { kind: 'local', directory },
     checkpointEveryOutcomes: 2,
-    entryUrl: 'https://example.com/page-1',
+    entryUrl: scanner === 'Sitemap' ? 'https://example.com/sitemap.xml' : 'https://example.com/page-1',
     initialRunToken: 'original-run',
     scanOptions: {
-      scanner: 'Website',
+      scanner,
       maxpages: 5,
       browserToRun: 'chrome',
       fileTypes: 'html-only',
@@ -71,7 +85,8 @@ async function fixture(t, { unfinishedDiscovery = false, initial = false } = {})
     progress.close();
     await restoreLocalCheckpoint(loaded);
     progress = await ScanProgressTracker.open('scan-001', working);
-    discovery = await ScanDiscoveryQueue.open('scan-001', working, 'crawlDomain');
+    discovery = await ScanDiscoveryQueue.open('scan-001', working, queueName);
+    discovery.sitemapFetchSummary = loaded.discovery.sitemapFetchSummary;
     return { progress, discovery };
   }
   return { directory, working, progress, discovery, restore };
@@ -126,6 +141,47 @@ test('restore uses the published state, retains findings and recovers pending na
   const final = await loadLocalCheckpoint('scan-001', directory);
   assert.equal(final.manifest.outcomeCount, 2);
   assert.equal(final.manifest.pages.scanned, 2);
+});
+
+test('sitemap checkpoints restore all pending seeds, saved successes and original fetch counts', async t => {
+  const {
+    directory,
+    restore
+  } = await fixture(t, { scanner: 'Sitemap' });
+
+  const loaded = await loadLocalCheckpoint('scan-001', directory);
+
+  assert.equal(loaded.configuration.scanOptions.scanner, 'Sitemap');
+  assert.equal(loaded.discovery.queues[0].name, 'crawlSitemap');
+  assert.equal(loaded.discovery.sitemapFetchSummary.totalLinksFetchedFromSitemaps, 4);
+
+  const restored = await restore(loaded);
+
+  assert.equal(restored.progress.getPages().filter(page => page.status === 'scanned').length, 2);
+  assert.equal((await restored.discovery.queue.getInfo()).pendingRequestCount, 2);
+
+  const coordinator = new ScanCheckpointCoordinator(loaded.configuration, restored.progress, restored.discovery, loaded.manifest.outcomeCount);
+  await coordinator.finish();
+  const next = await loadLocalCheckpoint('scan-001', directory);
+
+  assert.deepEqual(next.discovery.sitemapFetchSummary, loaded.discovery.sitemapFetchSummary);
+  assert.equal(next.manifest.outcomeCount, 2);
+});
+
+test('invalid retained sitemap counts are refused before replacing working state', async t => {
+  const {
+    directory,
+    working
+  } = await fixture(t, { scanner: 'Sitemap' });
+
+  const loaded = await loadLocalCheckpoint('scan-001', directory);
+  const queueFile = path.join(loaded.directory, 'crawlee-queues.json');
+  const queue = JSON.parse(await fs.readFile(queueFile, 'utf8'));
+  queue.sitemapFetchSummary.totalLinksFetchedFromSitemaps = -1;
+  await fs.writeFile(queueFile, JSON.stringify(queue));
+  const before = await fs.readFile(path.join(working, 'progress.sqlite'));
+  await assert.rejects(loadLocalCheckpoint('scan-001', directory), /sitemap fetch summary/);
+  assert.deepEqual(await fs.readFile(path.join(working, 'progress.sqlite')), before);
 });
 
 test('handled success with unfinished discovery becomes pending without losing its findings', async t => {

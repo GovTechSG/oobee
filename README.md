@@ -543,7 +543,7 @@ checkpoints/scan-001/
 
 `working/findings/<hash>.json` retains one page's axe result payload, including passed results, with its scan ID, URL, resolved URL and scan time. Oobee finishes writing the JSON before SQLite marks the page scanned. SQLite references identify the accepted findings; files without a reference are not accepted page results. Failed pages have no successful findings reference.
 
-`working/crawlee/` contains Crawlee's native discovery queue, persisted as requests are added and processed. The caller supplies the queue name; the current Website integration uses `crawlDomain`. It is separate from the existing report dataset, so normal results-folder cleanup does not remove this queue. Each request retains its URL, unique key, label/user data, retries and handled marker.
+`working/crawlee/` contains Crawlee's native discovery queue, persisted as requests are added and processed. The caller supplies the queue name: Website uses `crawlDomain`, and Sitemap uses `crawlSitemap`. It is separate from the existing report dataset, so normal results-folder cleanup does not remove this queue. Each request retains its URL, unique key, label/user data, retries and handled marker.
 
 `working/crawlee-queues.json` is a readable export refreshed during checkpoint publication: after the starting URL is queued, at periodic crawl boundaries and when the crawl ends. It includes queue counts and request records tagged `pending` or `handled`. These are Crawlee work states: a handled request can have failed its accessibility scan, and a pending request can already have saved findings while discovery is unfinished. Separate retry requests can share a URL, so queue counts can differ from SQLite's unique-URL counts.
 
@@ -595,7 +595,64 @@ Each checkpoint contains all three stores together: a SQLite backup, exported Cr
 
 Publication writes into a temporary directory, flushes its files and renames it to its final snapshot name. Only then is a temporary latest pointer written and renamed to `latest.json`. A failed publication leaves the previous complete pointer available and stops the tracked scan. A complete snapshot whose pointer update failed may remain unreferenced; it does not replace the previous checkpoint. Earlier snapshots remain available. Working files and checkpoints require retained disk storage. For cloud use, the wrapper owns uploading/downloading complete checkpoints; Oobee restores the downloaded local files. See [the resume roadmap](RESUME_MILESTONES.md).
 
-The POC supports HTML-only website scans with local checkpoint restore. Reusing an existing checkpoint directory for a new scan is refused. `--resume-preview` remains read-only; S3 and other scanner types currently support previews only when opting into this POC. Retained findings are loaded into the existing report dataset alongside new results. The shared report writer, independent result-pair merger and `generateReports()` entry point are described under Development and Testing Helpers.
+The POC supports HTML-only Website and remote Sitemap scans with local checkpoint restore. Reusing an existing checkpoint directory for a new scan is refused. `--resume-preview` remains read-only; the direct S3 option and other scanner types support previews only when opting into this POC. Cloud wrappers transfer the local checkpoint bundle themselves. Retained findings are loaded into the existing report dataset alongside new results. The shared report writer, independent result-pair merger and `generateReports()` entry point are described under Development and Testing Helpers.
+
+### Resume POC: sitemap scans
+
+Start a new remote sitemap scan with its own scan ID and checkpoint directory
+(replace the example URL with your sitemap):
+
+```shell
+npm run cli -- -c sitemap -u https://example.com/sitemap.xml -p 5 -t 1 \
+  -k "GovTech Accessibility:accessibility@tech.gov.sg" \
+  --scan-id sitemap-001 \
+  --checkpoint-dir ./checkpoints/sitemap-001 \
+  --checkpoint-every-outcomes 2
+```
+
+After interruption or completion, use the same resume action as Website scans:
+
+```shell
+npm run cli -- -c resume \
+  -k "GovTech Accessibility:accessibility@tech.gov.sg" \
+  --scan-id sitemap-001 \
+  --checkpoint-dir ./checkpoints/sitemap-001
+```
+
+The first scan reads the sitemap/index through the existing parser, places all
+accepted initial requests in the retained `crawlSitemap` queue and records their
+URLs as pending in SQLite. The initial checkpoint captures this complete work
+list before page scanning starts. An interruption during the initial sitemap
+loading, before any checkpoint is published, requires a fresh start.
+
+Resume restores that work list instead of fetching child sitemaps again or adding
+URLs from a changed sitemap. The existing startup connectivity check still runs
+against the entry URL. The optional `sitemapFetchSummary` in `crawlee-queues.json`
+retains original source counts for the report; it is a backwards-compatible
+addition to version 1. Standalone Sitemap scans process their retained URLs and
+retries; they do not discover ordinary page links as Website scans do.
+
+Findings persistence, cumulative page limits, eligible failure retries, HTTP 410
+exclusion, checkpoint publication and report generation follow the Website
+resume rules. Ordinary scans without checkpoint options keep their existing
+RequestList/queue behaviour. Intelligent and LocalFile integration follow in
+separate changes; the cloud wrapper's existing `crawlDomain` mode is unchanged.
+
+Manual verification with real CLI, Chrome and axe:
+
+```shell
+npm run build && OOBEE_RESUME_TEST_BROWSER=chrome \
+  node --use-system-ca --test tests/resumeSitemap.browser.test.mjs
+```
+
+Optionally set `OOBEE_RESUME_TEST_DIR` to a fresh directory to retain predictable
+artifact paths. The five-page fixture tests a sitemap index, forced interruption
+with newer working findings, a published-checkpoint-only handoff to a fresh
+directory, repeated resumes, 403/529 recovery, 410 exclusion, unchanged source
+counts after sitemap changes and cumulative HTML/PDF/CSV/JSON reports. Fixture
+browser routing and DNS substitution are test-only; production network guards
+are unchanged. The test needs local browser, loopback-server and owned-process
+inspection/termination permissions and is excluded from `npm test`.
 
 ### Resume POC: interruption demonstration
 
