@@ -432,9 +432,27 @@ export const createPdfEgressGuards = (entryIsInternal: boolean) => {
   const installResolveProtocol = (options: object) => {
     (options as { resolveProtocol?: typeof resolveProtocol }).resolveProtocol = resolveProtocol;
   };
+  // got keeps a static Cookie header across same-host redirects whatever the
+  // scheme, so an https -> http hop would send Secure cookies in cleartext.
+  // Drop the header on a downgrade instead of refusing the download
+  // (01a25de4-asgard-0002).
+  const onRedirect = (options: any, response?: { url?: string }) => {
+    installResolveProtocol(options);
+    try {
+      const from = response?.url ? new URL(response.url) : null;
+      const to = options?.url ? new URL(String(options.url)) : null;
+      if (from && to && from.protocol === 'https:' && to.protocol === 'http:' && options.headers) {
+        for (const name of Object.keys(options.headers)) {
+          if (name.toLowerCase() === 'cookie') delete options.headers[name];
+        }
+      }
+    } catch {
+      // unparseable hop: the egress followRedirect hook refuses it anyway
+    }
+  };
   const hooks = {
     init: [(_raw: unknown, options: object) => installResolveProtocol(options)],
-    beforeRedirect: [(options: object) => installResolveProtocol(options)],
+    beforeRedirect: [onRedirect],
   };
 
   return { assertUrlAllowed, dnsLookup, followRedirect, hooks };
