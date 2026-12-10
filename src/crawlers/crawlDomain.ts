@@ -37,7 +37,7 @@ import {
   getUrlsFromRobotsTxt,
   waitForPageLoaded,
   PAGE_GONE_ERROR_RE,
-  isInternalOrLoopbackUrl,
+  isEntryInternal,
   isLinkLocalOrMetadataUrl,
   makeHostKindCache,
   isRefusedHostKind,
@@ -507,7 +507,7 @@ const crawlDomain = async ({
   //  - loopback / RFC1918 / CGNAT / ULA: refused only when the entry URL is
   //    itself public, i.e. a public site trying to pivot the browser inward.
   //    OOBEE_ALLOW_INTERNAL_TARGETS=1 still lifts the private-range part.
-  const entryIsInternal = await isInternalOrLoopbackUrl(url);
+  const entryIsInternal = await isEntryInternal(url);
   // One DNS lookup per host per page, shared by the before-load check and the
   // after-load hop checks of the same request (WeakMap on the Request, never
   // reused across pages).

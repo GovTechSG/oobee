@@ -12,7 +12,7 @@ import {
   deleteClonedProfiles,
   getBrowserToRun,
   getPlaywrightLaunchOptions,
-  isInternalOrLoopbackUrl,
+  isEntryInternal,
   isRefusedNavigation,
   isRefusedRedirectTarget,
   launchPersistentSafeContext,
@@ -440,7 +440,7 @@ export const init = async ({
           viewport: viewportSettings,
           ...(await withEgressProxy(
             getPlaywrightLaunchOptions(browserToRun),
-            await isInternalOrLoopbackUrl(entryUrl),
+            await isEntryInternal(entryUrl),
           )),
         });
         // The pre-check above only saw the URL string: guard page-initiated

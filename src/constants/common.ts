@@ -415,7 +415,7 @@ export const checkUrlConnectivityWithBrowser = async (
   // Every connection the check makes (redirect hops, sub-resources, workers)
   // goes through the DNS-checking egress proxy, as for the robots/sitemap
   // fetches and the crawlers.
-  const entryIsInternal = /^https?:/i.test(url) && (await isInternalOrLoopbackUrl(url));
+  const entryIsInternal = /^https?:/i.test(url) && (await isEntryInternal(url));
   const { withEgressProxy, egressProxyNetError } = await import('../crawlers/guards/egressProxy.js');
   const launchOptions = await withEgressProxy(getPlaywrightLaunchOptions(browserToRun), entryIsInternal);
 
@@ -1163,7 +1163,7 @@ const getRobotsTxtViaPlaywright = async (
     if (await isLinkLocalOrMetadataUrl(robotsUrl)) {
       throw new Error('Refusing robots.txt fetch targeting a link-local/metadata address');
     }
-    const originIsInternal = await isInternalOrLoopbackUrl(robotsUrl);
+    const originIsInternal = await isEntryInternal(robotsUrl);
     // Redirect hops and anything the response loads go through the egress proxy and guard.
     const { withEgressProxy } = await import('../crawlers/guards/egressProxy.js');
     const robotsLaunchOptions = await withEgressProxy(getPlaywrightLaunchOptions(browser), originIsInternal);
@@ -1563,7 +1563,7 @@ export async function isRefusedRedirectTarget(entryUrl: string, target: string):
   const kind = await classifyUrlHost(target);
   if (kind === 'metadata') return true;
   if (kind !== 'internal') return false;
-  return !(await isInternalOrLoopbackUrl(entryUrl));
+  return !(await isEntryInternal(entryUrl));
 }
 
 // Returns the IP the browser connected to, or null when it can't be trusted.
@@ -1620,7 +1620,7 @@ export async function isRefusedNavigation(
     const kind = await kindOf(hopUrl);
     if (kind === 'metadata') return hopUrl;
     if (kind === 'internal') {
-      if (entryInternal === undefined) entryInternal = await isInternalOrLoopbackUrl(entryUrl);
+      if (entryInternal === undefined) entryInternal = await isEntryInternal(entryUrl);
       if (!entryInternal) return hopUrl;
     }
   }
@@ -1638,7 +1638,7 @@ export async function isRefusedServerAddrForEntry(
   const kind = classifyServerAddress(remoteIp);
   if (kind === 'metadata') return true;
   if (kind === 'public') return false;
-  return !(await isInternalOrLoopbackUrl(entryUrl));
+  return !(await isEntryInternal(entryUrl));
 }
 
 export async function isInternalOrLoopbackUrl(candidate: string): Promise<boolean> {
@@ -1668,6 +1668,49 @@ export async function isInternalOrLoopbackUrl(candidate: string): Promise<boolea
     return false;
   }
   return false;
+}
+
+// Hostname -> verdict, so one scan's entry classification cannot be flipped
+// mid-scan by a DNS answer that changes between lookups (rebinding).
+const entryInternalVerdicts = new Map<string, boolean>();
+
+// 01a25fba-asgard-0001: decides whether the operator's ENTRY URL is an intranet
+// target, which unlocks internal egress for the whole scan. isInternalOrLoopbackUrl
+// answers "any internal record means internal", the right bias for refusing a
+// target but the wrong one here: the entry's DNS is controlled by the site
+// owner, so a public site could unlock internal egress by adding a private
+// record. A hostname counts as internal here only when EVERY resolved address
+// is internal, and the verdict is pinned per hostname for the process. IP
+// literals and localhost are the operator's own statement and need no DNS.
+export async function isEntryInternal(candidate: string): Promise<boolean> {
+  let host: string;
+  try {
+    host = new URL(candidate).hostname;
+  } catch {
+    return false;
+  }
+  if (!host) return false;
+  const lower = host.toLowerCase();
+  if (lower === 'localhost' || lower.endsWith('.localhost')) return true;
+  const bare = lower.replace(/^\[|\]$/g, '');
+  if (isIpv4Literal(bare)) return isInternalIpv4(bare);
+  if (bare.includes(':')) return isInternalIpv6(bare);
+  const pinned = entryInternalVerdicts.get(bare);
+  if (pinned !== undefined) return pinned;
+  try {
+    const { lookup } = await import('dns/promises');
+    const records = await lookup(bare, { all: true });
+    const verdict =
+      records.length > 0 &&
+      records.every(r =>
+        r.family === 4 ? isInternalIpv4(r.address) : r.family === 6 ? isInternalIpv6(r.address) : false,
+      );
+    entryInternalVerdicts.set(bare, verdict);
+    return verdict;
+  } catch {
+    // DNS failure: let page.goto() surface the network error naturally.
+    return false;
+  }
 }
 
 export const getLinksFromSitemap = async (

@@ -33,7 +33,7 @@ import {
   isSkippedUrl,
   waitForPageLoaded,
   isFilePath,
-  isInternalOrLoopbackUrl,
+  isEntryInternal,
   isLinkLocalOrMetadataUrl,
   makeHostKindCache,
   isRefusedHostKind,
@@ -272,7 +272,7 @@ const crawlSitemap = async ({
 
   // asgard-0004: PDF downloads may reach internal addresses only when the
   // operator's own entry URL is internal (localhost / intranet scans).
-  const entryIsInternal = await isInternalOrLoopbackUrl(userUrl || sitemapUrl);
+  const entryIsInternal = await isEntryInternal(userUrl || sitemapUrl);
 
   // asgard-0004 (2026-10-09 scan): sitemap <loc> entries are scanned content,
   // so they can point anywhere. Same policy as crawlDomain's navigation guard:

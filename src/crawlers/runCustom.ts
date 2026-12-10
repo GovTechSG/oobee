@@ -24,7 +24,7 @@ import {
   getBrowserToRun,
   getPlaywrightLaunchOptions,
   initModifiedUserAgent,
-  isInternalOrLoopbackUrl,
+  isEntryInternal,
   isRefusedHostKind,
   launchPersistentSafeContext,
 } from '../constants/common.js';
@@ -186,7 +186,7 @@ const runCustom = async (
     // A file:// entry is operator-local content and may reach loopback/intranet hosts.
     const ssrfProtection = /^(1|true|yes)$/i.test(process.env.OOBEE_SSRF_PROTECTION ?? '');
     const entryIsInternal =
-      !ssrfProtection && (/^(file:|[a-z]:[\\/])/i.test(url) || (await isInternalOrLoopbackUrl(url)));
+      !ssrfProtection && (/^(file:|[a-z]:[\\/])/i.test(url) || (await isEntryInternal(url)));
     // The route guard only sees the first URL of a request and never sees
     // WebSockets; the egress proxy checks every connection, redirect hops included.
     const egressLaunchOptions = await withEgressProxy(baseLaunchOptions, entryIsInternal);

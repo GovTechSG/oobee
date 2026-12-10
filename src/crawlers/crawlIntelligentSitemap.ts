@@ -14,7 +14,7 @@ import {
   launchPersistentSafeContext,
   isRefusedRedirectTarget,
   isRefusedNavigation,
-  isInternalOrLoopbackUrl,
+  isEntryInternal,
 } from '../constants/common.js';
 import { withEgressProxy } from './guards/egressProxy.js';
 import { addUrlGuardScript } from './guards/urlGuard.js';
@@ -70,7 +70,7 @@ const crawlIntelligentSitemap = async (
 
     // The probe only needs a status code, so run with JavaScript off and route
     // through the egress proxy and URL guard like the robots.txt fetch does.
-    const entryIsInternal = await isInternalOrLoopbackUrl(url);
+    const entryIsInternal = await isEntryInternal(url);
     const launchOptions = await withEgressProxy(getPlaywrightLaunchOptions(browser), entryIsInternal);
     const { authHeader, nonAuthHeaders, httpCredentials } = splitAuthHeaders(extraHTTPHeaders, link);
     let context;
