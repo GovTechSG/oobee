@@ -65,6 +65,15 @@ export function addUrlGuardScript(context, opts = {}) {
 
   const isRefusedSubresource = refuseNavigation ? createSubresourceGuard(refuseNavigation) : null;
 
+  // file:// sub-resources (script/img/link/media) are confined to the entry
+  // file's own directory tree, so a hostile local HTML file cannot load or probe
+  // other local files and report the result to a public host
+  // (01a26056-asgard-0003). Without a file entry, no file: sub-resource is
+  // allowed. Encoded separators are refused so `%2e%2e%2f` cannot climb out.
+  const entryDirUrl = entryFileUrl ? entryFileUrl.slice(0, entryFileUrl.lastIndexOf('/') + 1) : undefined;
+  const isRefusedFileSubresource = (sub: URL): boolean =>
+    !entryDirUrl || !sub.href.startsWith(entryDirUrl) || /%(2e|2f|5c)/i.test(sub.pathname);
+
   // Block navigation requests to non-http(s) schemes BEFORE they are dispatched.
   // The framenavigated listener below is a fallback for in-page navigations
   // that don't hit the network (e.g. history.pushState), but route interception
@@ -78,6 +87,11 @@ export function addUrlGuardScript(context, opts = {}) {
     .route('**/*', async (route, request) => {
       try {
         if (!request.isNavigationRequest()) {
+          const subUrl = new URL(request.url());
+          if (subUrl.protocol === 'file:' && isRefusedFileSubresource(subUrl)) {
+            await route.abort('blockedbyclient');
+            return;
+          }
           // fetch/XHR/img/script requests get the same egress policy; without
           // this a page could reach internal or metadata hosts directly.
           if (isRefusedSubresource && (await isRefusedSubresource(request.url()))) {
