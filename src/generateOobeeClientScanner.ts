@@ -103,25 +103,50 @@ function fetchSentryBundleSri(version: string): Promise<string | null> {
   });
 }
 
-// Prefer OOBEE_SENTRY_SDK_SRI when set (lets CI pin the hash without a
-// build-time network fetch). Otherwise fetch the CDN bundle at generation
-// time and compute a SHA-384.
+// The SRI pin is never derived from the network alone: hashing whatever the
+// CDN serves at build time would pin a tampered bundle (trust-on-first-use,
+// 01a25fba-asgard-0002). The pin comes from OOBEE_SENTRY_SDK_SRI (CI override)
+// or the reviewed KNOWN_SENTRY_SDK_SRI table below, keyed by SDK version. The
+// live CDN response is only a cross-check: a mismatch fails the build, and so
+// does a version with no pin. The npm @sentry/browser package ships no
+// bundle.min.js, so there is no local file to hash instead.
 //
 // asgard-0007: a value that is set but malformed is treated as an error, not
-// silently ignored, so a typo can't quietly fall back to the network fetch.
+// silently ignored, so a typo can't quietly fall back to another source.
 const SRI_PATTERN = /^sha(256|384|512)-[A-Za-z0-9+/]+={0,2}$/;
 
-async function resolveSentrySri(version: string): Promise<string | null> {
+// Add or update an entry when @sentry/node is upgraded. Take the hash from a
+// bundle you have checked another way, not only from the CDN response.
+const KNOWN_SENTRY_SDK_SRI: Record<string, string> = {
+  // Hashed from https://browser.sentry-cdn.com/10.58.0/bundle.min.js on
+  // 2026-12-10 (matches the value Asgard proposed). Not verified against a
+  // second source.
+  '10.58.0': 'sha384-rtfUMq82bneIHVOpL/60roC5pIJ9kDO15w13yGEBKZSJp3aIbrOAhimB61EwPClB',
+};
+
+async function resolveSentrySri(
+  version: string,
+  fetchSri: (v: string) => Promise<string | null> = fetchSentryBundleSri,
+): Promise<string | null> {
   const envSri = process.env.OOBEE_SENTRY_SDK_SRI?.trim();
-  if (envSri) {
-    if (!SRI_PATTERN.test(envSri)) {
-      throw new Error(
-        `OOBEE_SENTRY_SDK_SRI is set but is not a valid sha256/384/512 SRI value: ${envSri}`,
-      );
-    }
-    return envSri;
+  if (envSri && !SRI_PATTERN.test(envSri)) {
+    throw new Error(
+      `OOBEE_SENTRY_SDK_SRI is set but is not a valid sha256/384/512 SRI value: ${envSri}`,
+    );
   }
-  return fetchSentryBundleSri(version);
+  const pinned = envSri || KNOWN_SENTRY_SDK_SRI[version];
+  if (!pinned) return null;
+  // The CDN is only compared against a pin that was fixed before the fetch.
+  // An override with another algorithm cannot be compared, so it is used as is.
+  if (envSri && !envSri.startsWith('sha384-')) return envSri;
+  const fetched = await fetchSri(version);
+  if (fetched && fetched !== pinned) {
+    throw new Error(
+      `Sentry SDK bundle served by the CDN for ${version} does not match the pinned SRI ` +
+        `(expected ${pinned}, got ${fetched}); refusing to continue.`,
+    );
+  }
+  return pinned;
 }
 
 
@@ -746,8 +771,9 @@ const outputPath = outputArg
     console.error(
       `[generateOobeeClientScanner] Refusing to emit a bundle without an SRI pin: ` +
       `could not resolve the Sentry SDK SRI for @sentry/browser ${SENTRY_NODE_VERSION} ` +
-      `(CDN fetch failed). Retry, or set OOBEE_SENTRY_SDK_SRI to the sha384-... value ` +
-      `of https://browser.sentry-cdn.com/${SENTRY_NODE_VERSION}/bundle.min.js.`,
+      `(no reviewed pin for this version). Add a verified entry to KNOWN_SENTRY_SDK_SRI, or set ` +
+      `OOBEE_SENTRY_SDK_SRI to the sha384-... value of ` +
+      `https://browser.sentry-cdn.com/${SENTRY_NODE_VERSION}/bundle.min.js.`,
     );
     process.exit(1);
   }

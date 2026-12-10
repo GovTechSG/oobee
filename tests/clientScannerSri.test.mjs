@@ -48,13 +48,11 @@ const generate = (out, sri) => {
 };
 
 describe('generateOobeeClientScanner SRI handling', () => {
-  test('CDN unreachable and no pin: exits non-zero and writes nothing', () => {
+  test('CDN unreachable: the reviewed pin for this SDK version is still used (01a25fba-asgard-0002)', () => {
     const out = path.join(tmp, 'nopin.js');
     const r = generate(out);
-    assert.equal(r.status, 1, r.stderr);
-    assert.match(r.stderr, /Refusing to emit a bundle without an SRI pin/);
-    assert.equal(fs.existsSync(out), false);
-    assert.equal(fs.existsSync(`${out}.sha384`), false);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(fs.readFileSync(out, 'utf8').includes(`_oobeeSentrySdkSri       = "${VALID_SRI}"`));
   });
 
   test('malformed OOBEE_SENTRY_SDK_SRI: exits non-zero and writes nothing', () => {
