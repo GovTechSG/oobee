@@ -29,7 +29,7 @@ Oobee (CLI) allows software engineers to run Oobee as part of their software dev
 ### Run Oobee (CLI)
 
 - Navigate to the folder containing Oobee (CLI)-portable-windows.
-- Double-click `Oobee (CLI)_shell.cmd` (Windows Command Script file).
+- Double-click `oobee_shell.cmd` (Windows Command Script file).
   <img width="480" alt="Screenshot of Windows Explorer with oobee_shell.cmd selected" src="https://github.com/GovTechSG/oobee/assets/50561219/872c9fce-0d7f-405d-b6b6-c8a196c3e81a">
 
 - A Windows Command Prompt window should open with contents as illustrated below. `oobee_shell` will automatically prepare your system to run Oobee (CLI).
@@ -143,5 +143,5 @@ username@hostname oobee % npm start
   custom flow
 ```
 
-- Follow the steps at [Features](https://github.com/GovTechSG/Oobee (CLI)#features) for more information on how to run a scan.
+- Follow the steps at [Features](https://github.com/GovTechSG/oobee#features) for more information on how to run a scan.
 </details>
