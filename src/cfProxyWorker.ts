@@ -226,6 +226,8 @@ const INTERNAL_IP_RANGES: string[] = [
   '::1/128',            // IPv6 loopback
   'fc00::/7',           // IPv6 ULA
   'fe80::/10',          // IPv6 link-local
+  'fec0::/10',          // IPv6 site-local (deprecated, RFC 3879) (01a25e62-asgard-0001)
+  '64:ff9b:1::/48',     // NAT64 local-use prefix (RFC 8215): where the IPv4 sits is deployment-specific, so refuse the whole prefix (01a25e62-asgard-0001)
   '::ffff:127.0.0.0/104', // IPv4-mapped loopback
   '::ffff:10.0.0.0/104',
   '::ffff:169.254.0.0/112',
@@ -239,7 +241,7 @@ const INTERNAL_IP_RANGES: string[] = [
 // range. Normalise before matching: for the IPv4-mapped prefix (::ffff:0:0/96)
 // and the NAT64 well-known prefix (64:ff9b::/96), extract the embedded IPv4
 // and re-check it against the IPv4 half of INTERNAL_IP_RANGES.
-function isInternalIp(ip: string): boolean {
+export function isInternalIp(ip: string): boolean {
   const bytes = ipToBytes(ip);
   if (bytes === null) return false;
   if (ipInRanges(ip, INTERNAL_IP_RANGES)) return true;
