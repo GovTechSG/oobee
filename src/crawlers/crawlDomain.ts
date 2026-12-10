@@ -807,6 +807,15 @@ const crawlDomain = async ({
 
           // Second-pass requests: only do click-discovery, skip scanning
           if (request.label?.startsWith('__clickpass__')) {
+            // The duration check below is never reached for click-pass requests
+            // (01a25b21-asgard-0003).
+            if (scanDuration > 0 && Date.now() - crawlStartTime > scanDuration * 1000) {
+              console.log(`Crawl duration of ${scanDuration}s exceeded. Aborting website crawl.`);
+              durationExceeded = true;
+              isAbortingScanNow = true;
+              activeCrawler.autoscaledPool.abort();
+              return;
+            }
             await enqueueProcess(page, enqueueLinks, browserContext);
             return;
           }
@@ -1536,13 +1545,30 @@ const crawlDomain = async ({
       // during this pass can still abort the pool cleanly.
       registerCrawler(crawler);
       const stopClickPassEnforcer = startConcurrencyEnforcer('domain-clickpass', () => crawler.autoscaledPool, rateController);
+      // Real deadline timer for this pass: the first run's timer was cleared, and
+      // click-pass requests can run long without hitting a per-request check
+      // (01a25b21-asgard-0003).
+      const clickPassDeadlineTimer =
+        scanDuration > 0
+          ? setTimeout(
+              () => {
+                console.log(`Crawl duration of ${scanDuration}s exceeded. Aborting website crawl.`);
+                durationExceeded = true;
+                isAbortingScanNow = true;
+                crawler.autoscaledPool?.abort();
+              },
+              Math.max(0, crawlStartTime + scanDuration * 1000 - Date.now()),
+            )
+          : null;
       try {
         await crawler.run();
       } finally {
+        if (clickPassDeadlineTimer) clearTimeout(clickPassDeadlineTimer);
         stopClickPassEnforcer();
         unregisterCrawler(crawler);
         clearInterval(clickPassIdleCheck);
       }
+      if (durationExceeded) break;
       // Break out of the do/while explicitly on shutdown. Without the break,
       // the loop condition (`urlsCrawled.scanned.length > prevScannedCount`)
       // might still be true after a signal-triggered abort, and we'd start
