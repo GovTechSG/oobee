@@ -12,10 +12,10 @@ async function fixture(t, { unfinishedDiscovery = false, initial = false, scanne
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-restore-'));
   const working = path.join(directory, 'working');
   let progress = await ScanProgressTracker.open('scan-001', working);
-  const queueName = scanner === 'Sitemap' ? 'crawlSitemap' : 'crawlDomain';
+  const queueName = scanner === 'LocalFile' ? 'crawlLocalFile' : scanner === 'Sitemap' ? 'crawlSitemap' : 'crawlDomain';
   let discovery = await ScanDiscoveryQueue.open('scan-001', working, queueName);
 
-  if (scanner === 'Sitemap') {
+  if (scanner === 'Sitemap' || scanner === 'LocalFile') {
     discovery.sitemapFetchSummary = {
       totalLinksFetchedFromSitemaps: initial ? 1 : 4,
       fetchedSitemaps: [
@@ -39,7 +39,7 @@ async function fixture(t, { unfinishedDiscovery = false, initial = false, scanne
     oobeeVersion: 'test',
     checkpoint: { kind: 'local', directory },
     checkpointEveryOutcomes: 2,
-    entryUrl: scanner === 'Sitemap' ? 'https://example.com/sitemap.xml' : 'https://example.com/page-1',
+    entryUrl: scanner === 'LocalFile' ? 'file:///unavailable/original-sitemap.xml' : scanner === 'Sitemap' ? 'https://example.com/sitemap.xml' : 'https://example.com/page-1',
     initialRunToken: 'original-run',
     scanOptions: {
       scanner,
@@ -283,4 +283,24 @@ test('identity, unsupported formats, manifest counts and unsafe pointer paths ar
     JSON.stringify({ ...pointer, checkpointDirectory: '../elsewhere' }),
   );
   await assert.rejects(loadLocalCheckpoint('scan-001', directory), /Invalid checkpoint directory/);
+});
+
+test('local sitemap checkpoints restore without the original source file', async t => {
+  const state = await fixture(t, { scanner: 'LocalFile' });
+  const loaded = await loadLocalCheckpoint('scan-001', state.directory);
+  assert.equal(loaded.configuration.scanOptions.scanner, 'LocalFile');
+  assert.equal(loaded.discovery.queues[0].name, 'crawlLocalFile');
+  const restored = await state.restore(loaded);
+  assert.equal(restored.progress.getPages().filter(page => page.status === 'scanned').length, 2);
+  assert.equal((await restored.discovery.queue.getInfo()).pendingRequestCount, 2);
+});
+
+test('local sitemap restore rejects a missing retained work-list summary', async t => {
+  const state = await fixture(t, { scanner: 'LocalFile' });
+  const pointer = JSON.parse(await fs.readFile(path.join(state.directory, 'latest.json'), 'utf8'));
+  const file = path.join(state.directory, pointer.checkpointDirectory, 'crawlee-queues.json');
+  const snapshot = JSON.parse(await fs.readFile(file, 'utf8'));
+  delete snapshot.sitemapFetchSummary;
+  await fs.writeFile(file, JSON.stringify(snapshot));
+  await assert.rejects(loadLocalCheckpoint('scan-001', state.directory), /retained URL list/);
 });

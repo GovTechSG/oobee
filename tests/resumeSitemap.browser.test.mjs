@@ -68,12 +68,12 @@ async function snapshot(directory) {
   };
 }
 
-test(
-  'sitemap resume retains its original URL list, findings, retries and cumulative budget in a fresh directory',
+for (const localSitemap of [false, true]) test(
+  `${localSitemap ? 'local' : 'remote'} sitemap resume retains its original URL list, findings, retries and cumulative budget in a fresh directory`,
   { timeout: 600_000 },
   async t => {
     const directory = process.env.OOBEE_RESUME_TEST_DIR
-      ? path.resolve(process.env.OOBEE_RESUME_TEST_DIR)
+      ? path.resolve(`${process.env.OOBEE_RESUME_TEST_DIR}${localSitemap ? '-local' : ''}`)
       : await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-sitemap-resume-'));
 
     if (process.env.OOBEE_RESUME_TEST_DIR) {
@@ -128,7 +128,12 @@ test(
     });
 
     const fixtureOrigin = `http://127.0.0.1:${server.address().port}`;
-    const sitemapUrl = 'https://sitemap.example.test/sitemap.xml';
+    const sitemapUrl = localSitemap ? path.join(directory, 'original-source.xml') : 'https://sitemap.example.test/sitemap.xml';
+    if (localSitemap) {
+      await fs.writeFile(sitemapUrl, `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${
+        [1, 2, 3, 4, 5].map(number => `<url><loc>https://sitemap.example.test/page-${number}</loc></url>`).join('')
+      }</urlset>`);
+    }
     // Existing sitemap guards reject loopback sources. Route a public-looking
     // fixture host to our own server in the test process; keep production guards intact.
     const preload = path.join(directory, 'fixture-routing.mjs');
@@ -148,6 +153,7 @@ test(
         const context = await launch(...args);
         await context.route('**/*', async route => {
           const url = new URL(route.request().url());
+          if (url.protocol === 'file:') return route.continue();
           if (url.hostname !== 'sitemap.example.test') return route.abort();
           const response = await fetch(${JSON.stringify(fixtureOrigin)} + url.pathname + url.search);
           await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) });
@@ -203,7 +209,7 @@ test(
       if (!phase) {
         args.push(
           '-c',
-          'sitemap',
+          localSitemap ? 'localfile' : 'sitemap',
           '-u',
           sitemapUrl,
           '-p',
@@ -285,18 +291,20 @@ test(
 
       child = undefined;
       const checkpoint = await snapshot(scanDirectory);
-      assert.equal(checkpoint.discovery.queues[0].name, 'crawlSitemap');
+      assert.equal(checkpoint.discovery.queues[0].name, localSitemap ? 'crawlLocalFile' : 'crawlSitemap');
       assert.equal(checkpoint.discovery.sitemapFetchSummary.totalLinksFetchedFromSitemaps, 5);
-      assert.ok(
-        checkpoint.discovery.sitemapFetchSummary.fetchedSitemaps.some(item =>
-          item.url.endsWith('/first.xml'),
-        ),
-      );
-      assert.ok(
-        checkpoint.discovery.sitemapFetchSummary.fetchedSitemaps.some(item =>
-          item.url.endsWith('/second.xml'),
-        ),
-      );
+      if (!localSitemap) {
+        assert.ok(
+          checkpoint.discovery.sitemapFetchSummary.fetchedSitemaps.some(item =>
+            item.url.endsWith('/first.xml'),
+          ),
+        );
+        assert.ok(
+          checkpoint.discovery.sitemapFetchSummary.fetchedSitemaps.some(item =>
+            item.url.endsWith('/second.xml'),
+          ),
+        );
+      }
       assert.equal(checkpoint.pages.length, 5);
       const scanned = checkpoint.pages.filter(page => page.status === 'scanned');
       assert.equal(scanned.length, [2, 2, 4, 4][phase], log);
@@ -325,6 +333,10 @@ test(
           recursive: true,
         });
         scanDirectory = fresh;
+        if (localSitemap) {
+          await fs.unlink(sitemapUrl);
+          assert.equal(await fs.stat(sitemapUrl).catch(() => null), null);
+        }
       } else {
         assert.equal(code, 0, log);
         assert.equal(

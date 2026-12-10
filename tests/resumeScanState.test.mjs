@@ -62,9 +62,8 @@ test('unsupported execution remains blocked while previews are accepted', () => 
   for (const args of [
     { ...startArgs, 'checkpoint-dir': undefined, 'checkpoint-s3': 's3://bucket/scan-001' },
     { ...startArgs, scanner: ScannerTypes.INTELLIGENT },
-    { ...startArgs, scanner: ScannerTypes.LOCALFILE },
   ]) {
-    assert.throws(() => buildResumeRequest(args), /not implemented|website and sitemap scans only/);
+    assert.throws(() => buildResumeRequest(args), /not implemented|website, sitemap and local sitemap scans only/);
     assert.ok(buildResumeRequest({ ...args, 'resume-preview': true }));
   }
   assert.throws(() => buildResumeRequest({ ...startArgs, fileTypes: 'all' }), /html-only/);
@@ -114,6 +113,26 @@ test('local sitemap scans opt into the same checkpoint flow and retain their sca
       /HTTP\(S\) sitemap URL/
     );
   }
+});
+
+test('local XML and TXT sitemap starts retain their source and LocalFile scanner', async t => {
+  const { answers, data, directory } = await fixture(t);
+  for (const url of ['./source.xml', '/tmp/source.txt', 'file:///tmp/source.xml']) {
+    const request = buildResumeRequest({ ...startArgs, scanner: ScannerTypes.LOCALFILE, url }, directory);
+    assert.equal(request.scan.scanner, ScannerTypes.LOCALFILE);
+    assert.equal(request.scan.entryUrl, url);
+  }
+  for (const url of ['https://example.com/sitemap.xml', './page.html', './document.pdf']) {
+    assert.throws(() => buildResumeRequest({ ...startArgs, scanner: ScannerTypes.LOCALFILE, url }), /local XML or TXT sitemap/);
+  }
+  const url = 'file:///tmp/source.xml';
+  const request = buildResumeRequest({ ...startArgs, scanner: ScannerTypes.LOCALFILE, url }, directory);
+  const state = await initializeScanState(request, { ...answers, scanner: ScannerTypes.LOCALFILE, url },
+    { ...data, type: ScannerTypes.LOCALFILE, isLocalFileScan: true, entryUrl: url, url }, 'test');
+  const saved = JSON.parse(await fs.readFile(state.configurationPath, 'utf8'));
+  assert.equal(saved.scanOptions.scanner, ScannerTypes.LOCALFILE);
+  assert.equal(saved.scanOptions.url, url);
+  assert.equal(saved.entryUrl, url);
 });
 
 test('local resume executes without a preview and still forbids scan configuration overrides', () => {

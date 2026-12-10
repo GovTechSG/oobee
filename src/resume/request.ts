@@ -1,6 +1,7 @@
 import path from 'node:path';
 import constants, { ScannerTypes } from '../constants/constants.js';
 import type { Answers } from '../index.js';
+import { isFilePath } from '../constants/common.js';
 
 export type ResumeCliArgs = Omit<Partial<Answers>, 'scanner'> & {
   scanner?: ScannerTypes | 'resume';
@@ -114,16 +115,19 @@ export function buildResumeRequest(
         'S3 checkpoints are not implemented yet. Add --resume-preview to inspect the request.',
       );
     }
-    if (args.scanner !== ScannerTypes.WEBSITE && args.scanner !== ScannerTypes.SITEMAP) {
+    if (![ScannerTypes.WEBSITE, ScannerTypes.SITEMAP, ScannerTypes.LOCALFILE].includes(args.scanner)) {
       throw new Error(
-        'Checkpoint setup currently supports website and sitemap scans only. Add --resume-preview to inspect other scan types.',
+        'Checkpoint setup currently supports website, sitemap and local sitemap scans only. Add --resume-preview to inspect other scan types.',
       );
     }
     if (args.scanner === ScannerTypes.SITEMAP && !/^https?:\/\//i.test(args.url)) {
-      throw new Error('Sitemap checkpoints require an HTTP(S) sitemap URL. Local-file resume is a separate integration.');
+      throw new Error('Sitemap checkpoints require an HTTP(S) sitemap URL. Use -c localfile for a local XML or TXT sitemap.');
+    }
+    if (args.scanner === ScannerTypes.LOCALFILE && (!isFilePath(args.url) || !/\.(xml|txt)$/i.test(args.url))) {
+      throw new Error('Local-file checkpoints currently require a local XML or TXT sitemap. Direct HTML and PDF resume are not implemented yet.');
     }
     if (args.fileTypes && args.fileTypes !== 'html-only') {
-      throw new Error('Progress tracking currently supports html-only website and sitemap scans.');
+      throw new Error('Progress tracking currently supports html-only website, sitemap and local sitemap scans.');
     }
   }
   const interval = args['checkpoint-every-outcomes'] ?? 20;

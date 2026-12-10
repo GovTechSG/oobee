@@ -593,7 +593,7 @@ Each checkpoint contains all three stores together: a SQLite backup, exported Cr
 }
 ```
 
-Publication writes into a temporary directory, flushes its files and renames it to its final snapshot name. Only then is a temporary latest pointer written and renamed to `latest.json`. A failed publication leaves the previous complete pointer available and stops the tracked scan. A complete snapshot whose pointer update failed may remain unreferenced; it does not replace the previous checkpoint. Earlier snapshots remain available. Working files and checkpoints require retained disk storage. For cloud use, the wrapper owns uploading/downloading complete checkpoints; Oobee restores the downloaded local files. See [the resume roadmap](RESUME_MILESTONES.md).
+Publication writes into a temporary directory, flushes its files and renames it to its final snapshot name. Only then is a temporary latest pointer written and renamed to `latest.json`. A failed publication leaves the previous complete pointer available and stops the tracked scan. A complete snapshot whose pointer update failed may remain unreferenced; it does not replace the previous checkpoint. Earlier snapshots remain available. Working files and checkpoints require retained disk storage. For cloud use, the wrapper owns uploading/downloading complete checkpoints; Oobee restores the downloaded local files.
 
 The POC supports HTML-only Website and remote Sitemap scans with local checkpoint restore. Reusing an existing checkpoint directory for a new scan is refused. `--resume-preview` remains read-only; the direct S3 option and other scanner types support previews only when opting into this POC. Cloud wrappers transfer the local checkpoint bundle themselves. Retained findings are loaded into the existing report dataset alongside new results. The shared report writer, independent result-pair merger and `generateReports()` entry point are described under Development and Testing Helpers.
 
@@ -756,6 +756,38 @@ Preserve the existing streamed output while reviewing:
 The 1,005-page fixture does not establish arbitrary-size safety. Base64/chunking
 and a larger Node heap do not remove per-string limits. This TODO is deferred
 until the agreed milestones are finished and is separate from restore I/O tuning.
+
+### Resume from a local XML or TXT sitemap
+
+The local sitemap route (`-c localfile`, equivalent to `-c 5`) can use the same
+HTML-only progress tracking and checkpoints:
+
+```shell
+npm run build && npm run cli -- -c localfile \
+  -u /absolute/path/to/sitemap.xml \
+  -k "GovTech Accessibility:accessibility@tech.gov.sg" \
+  -b chrome -d Desktop -p 10 -t 1 -g yes \
+  --scan-id local-sitemap-001 \
+  --checkpoint-dir ./checkpoints/local-sitemap-001 \
+  --checkpoint-every-outcomes 2
+```
+
+Resume with `-c resume`, the same scan ID and checkpoint directory, and fresh
+contact details. Omit the source path and scan settings. The complete checkpoint
+retains the HTTP(S) URL list, fetch diagnostics, outcomes and accepted findings;
+a restored attempt does not reread or require the original XML/TXT file. A new
+scan still requires its source file before the first checkpoint is published.
+Direct local HTML/PDF resume is not included in this increment. Oobee consumes
+local checkpoints; cloud upload/download and business-specific S3 paths belong to
+the caller or wrapper.
+
+Manual verification with real Chrome, CLI and axe (includes removing the original
+XML before restoring into a fresh directory):
+
+```shell
+OOBEE_RESUME_TEST_BROWSER=chrome node --use-system-ca --test \
+  --test-name-pattern='local sitemap resume' tests/resumeSitemap.browser.test.mjs
+```
 
 ### Resume POC: verify failure retries and repeated resumes
 

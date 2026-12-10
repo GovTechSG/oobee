@@ -258,7 +258,12 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
   // Executes cleanUp script if error encountered
   listenForCleanUp(data.randomToken);
 
-  const res = await checkUrl(
+  // A validated local-sitemap checkpoint already contains its complete URL list.
+  // Replacement tasks need not recreate the previous attempt's source XML/TXT.
+  const res = restoredCheckpoint?.configuration.scanOptions.scanner === ScannerTypes.LOCALFILE &&
+    restoredCheckpoint.discovery.sitemapFetchSummary
+    ? { status: statuses.success.code, url: data.entryUrl, httpStatus: undefined }
+    : await checkUrl(
     data.type,
     data.entryUrl,
     data.browser,
@@ -340,7 +345,8 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
       const { ScanDiscoveryQueue } = await import('./resume/discovery.js');
       data.scanDiscovery = await ScanDiscoveryQueue.open(configuration.scanId, workingDirectory,
         restoredCheckpoint?.discovery.queues[0].name ??
-        (configuration.scanOptions.scanner === ScannerTypes.SITEMAP ? 'crawlSitemap' : 'crawlDomain'));
+        (configuration.scanOptions.scanner === ScannerTypes.LOCALFILE ? 'crawlLocalFile' :
+          configuration.scanOptions.scanner === ScannerTypes.SITEMAP ? 'crawlSitemap' : 'crawlDomain'));
       data.scanDiscovery.sitemapFetchSummary = restoredCheckpoint?.discovery.sitemapFetchSummary;
       const { ScanCheckpointCoordinator } = await import('./resume/checkpoint.js');
       data.scanCheckpoint = new ScanCheckpointCoordinator(configuration, data.scanProgress, data.scanDiscovery,

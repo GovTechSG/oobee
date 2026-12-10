@@ -72,19 +72,23 @@ export async function loadLocalCheckpoint(
   );
 
   if (
-    ![ScannerTypes.WEBSITE, ScannerTypes.SITEMAP].includes(configuration.scanOptions?.scanner) ||
+    ![ScannerTypes.WEBSITE, ScannerTypes.SITEMAP, ScannerTypes.LOCALFILE].includes(configuration.scanOptions?.scanner) ||
     (configuration.scanOptions.fileTypes &&
       configuration.scanOptions.fileTypes !== FileTypes.HtmlOnly)
   ) {
-    throw new Error('Local restore currently supports html-only website and sitemap scans.');
+    throw new Error('Local restore currently supports html-only website, sitemap and local sitemap scans.');
   }
 
+  const entryUrl = new URL(configuration.entryUrl);
+  const isLocalSitemap = configuration.scanOptions.scanner === ScannerTypes.LOCALFILE;
   if (
     !Number.isSafeInteger(configuration.scanOptions.maxpages) ||
     configuration.scanOptions.maxpages < 1 ||
     !Number.isSafeInteger(configuration.checkpointEveryOutcomes) ||
     configuration.checkpointEveryOutcomes < 1 ||
-    !['http:', 'https:'].includes(new URL(configuration.entryUrl).protocol)
+    (isLocalSitemap
+      ? entryUrl.protocol !== 'file:' || !/\.(xml|txt)$/i.test(entryUrl.pathname)
+      : !['http:', 'https:'].includes(entryUrl.protocol))
   ) {
     throw new Error('Invalid saved scan configuration.');
   }
@@ -100,6 +104,9 @@ export async function loadLocalCheckpoint(
   );
 
   const sitemapSummary = discovery.sitemapFetchSummary;
+  if (isLocalSitemap && !sitemapSummary) {
+    throw new Error('Local sitemap restore requires its retained URL list and fetch summary.');
+  }
   if (sitemapSummary !== undefined && (
     !Number.isSafeInteger(sitemapSummary?.totalLinksFetchedFromSitemaps) ||
     sitemapSummary.totalLinksFetchedFromSitemaps < 0 ||

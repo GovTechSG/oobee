@@ -254,6 +254,9 @@ const combineRun = async (details: Data, deviceToScan: string) => {
         strategy,
         scanDuration: effectiveScanDuration,
         ruleset,
+        scanProgress: envDetails.scanProgress,
+        scanDiscovery: envDetails.scanDiscovery,
+        scanCheckpoint: envDetails.scanCheckpoint,
       });
       if (localFileResult) {
         if ('urlsCrawled' in localFileResult) {
