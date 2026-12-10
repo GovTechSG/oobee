@@ -381,7 +381,7 @@ To obtain the JSON files, you need to base64-decode the file followed by gunzip.
   'scan-id': {
     type: 'string',
     requiresArg: true,
-    describe: 'Stable scan identity across resume attempts',
+    describe: 'Optional scan identity; generated for new scans or read from the checkpoint on resume',
   },
   'checkpoint-dir': {
     type: 'string',

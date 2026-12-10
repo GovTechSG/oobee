@@ -501,12 +501,13 @@ Any other terminal or OS language, or an unsupported `OOBEE_LANG` value, falls b
 
 ### Resume POC: local page tracking
 
-For a new website scan, supply a stable scan ID and a fresh local checkpoint directory:
+For a new website scan, supply a fresh local checkpoint directory. `--scan-id` is
+optional: Oobee generates a UUID when omitted and saves it in the scan configuration
+and checkpoint metadata. Supply an explicit ID if your wrapper already manages one.
 
 ```shell
 npm run cli -- -c 2 -u https://example.com -p 5 \
   -k "GovTech Accessibility:accessibility@tech.gov.sg" \
-  --scan-id scan-001 \
   --checkpoint-dir ./checkpoints/scan-001 \
   --checkpoint-every-outcomes 2
 ```
@@ -585,7 +586,7 @@ Each checkpoint contains all three stores together: a SQLite backup, exported Cr
 ```json
 {
   "schemaVersion": 1,
-  "scanId": "scan-001",
+  "scanId": "d377eef2-3ea4-459a-8ae3-bc6622b329b0",
   "checkpointId": "C4-<uuid>",
   "checkpointDirectory": "checkpoint.snapshots/C4-<uuid>",
   "publishedAt": "2026-12-02T05:00:00.000Z",
@@ -595,7 +596,7 @@ Each checkpoint contains all three stores together: a SQLite backup, exported Cr
 
 Publication writes into a temporary directory, flushes its files and renames it to its final snapshot name. Only then is a temporary latest pointer written and renamed to `latest.json`. A failed publication leaves the previous complete pointer available and stops the tracked scan. A complete snapshot whose pointer update failed may remain unreferenced; it does not replace the previous checkpoint. Earlier snapshots remain available. Working files and checkpoints require retained disk storage. For cloud use, the wrapper owns uploading/downloading complete checkpoints; Oobee restores the downloaded local files.
 
-The POC supports HTML-only Website and remote Sitemap scans with local checkpoint restore. Reusing an existing checkpoint directory for a new scan is refused. `--resume-preview` remains read-only; the direct S3 option and other scanner types support previews only when opting into this POC. Cloud wrappers transfer the local checkpoint bundle themselves. Retained findings are loaded into the existing report dataset alongside new results. The shared report writer, independent result-pair merger and `generateReports()` entry point are described under Development and Testing Helpers.
+The POC supports HTML-only Website, remote Sitemap and local XML/TXT sitemap scans with local checkpoint restore. Reusing an existing checkpoint directory for a new scan is refused. `--resume-preview` remains read-only; the direct S3 option and other scanner types support previews only when opting into this POC. Cloud wrappers transfer the local checkpoint bundle themselves. Retained findings are loaded into the existing report dataset alongside new results. The shared report writer, independent result-pair merger and `generateReports()` entry point are described under Development and Testing Helpers.
 
 ### Resume POC: sitemap scans
 
@@ -706,9 +707,15 @@ For a real website, run:
 ```shell
 npm run build && npm run cli -- -c resume \
   -k "GovTech Accessibility:accessibility@tech.gov.sg" \
-  --scan-id scan-001 \
   --checkpoint-dir ./checkpoints/scan-001
 ```
+
+When `--scan-id` is omitted on resume, Oobee reads it from the published
+`latest.json` and validates the selected snapshot, queue, database and findings
+against that identity. An explicitly supplied ID must match. The checkpoint folder
+name does not need to match the ID, and existing checkpoints need no migration.
+A read-only `--resume-preview` without an ID leaves it unresolved because the
+preview does not read checkpoint files. Direct S3 transfer remains wrapper-owned.
 
 For the interruption demonstration above, first start the test website in another terminal, using the port saved in `checkpoints/interruption-demo-001/fixture.json`:
 

@@ -199,13 +199,18 @@ for (const localSitemap of [false, true]) test(
         path.join(repository, 'dist/cli.js'),
         '-k',
         'GovTech Accessibility:accessibility@tech.gov.sg',
-        '--scan-id',
-        'sitemap-demo',
         '--checkpoint-dir',
         scanDirectory,
         '-e',
         reportRoot,
       ];
+
+      // Local sitemap coverage exercises generated IDs, implicit resume and an
+      // explicitly supplied matching ID. Remote sitemap retains explicit IDs.
+      if (!localSitemap || phase === 2) {
+        args.push('--scan-id', localSitemap ? previous.pointer.scanId : 'sitemap-demo');
+      }
+
       if (!phase) {
         args.push(
           '-c',
@@ -292,6 +297,15 @@ for (const localSitemap of [false, true]) test(
       child = undefined;
       const checkpoint = await snapshot(scanDirectory);
       assert.equal(checkpoint.discovery.queues[0].name, localSitemap ? 'crawlLocalFile' : 'crawlSitemap');
+
+      if (previous) {
+        assert.equal(checkpoint.pointer.scanId, previous.pointer.scanId);
+      }
+
+      if (localSitemap && !phase) {
+        assert.match(checkpoint.pointer.scanId, /^[a-f0-9-]{36}$/);
+      }
+
       assert.equal(checkpoint.discovery.sitemapFetchSummary.totalLinksFetchedFromSitemaps, 5);
       if (!localSitemap) {
         assert.ok(

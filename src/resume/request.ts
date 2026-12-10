@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import constants, { ScannerTypes } from '../constants/constants.js';
 import type { Answers } from '../index.js';
 import { isFilePath } from '../constants/common.js';
@@ -38,7 +39,7 @@ export type ResumeRequest =
   | NewScanRequest
   | {
       mode: 'resume';
-      scanId: string;
+      scanId?: string;
       checkpoint: CheckpointLocation;
     };
 
@@ -58,7 +59,8 @@ export function buildResumeRequest(
 
   if (!hasResumeOptions && !args['resume-preview']) return undefined;
 
-  if (!args['scan-id'] || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(args['scan-id'])) {
+  if (args['scan-id'] !== undefined &&
+    (typeof args['scan-id'] !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(args['scan-id']))) {
     throw new Error(
       '--scan-id must contain 1–64 letters, digits, underscores or hyphens, starting with a letter or digit.',
     );
@@ -137,7 +139,7 @@ export function buildResumeRequest(
 
   return {
     mode: 'start',
-    scanId: args['scan-id'],
+    scanId: args['scan-id'] ?? randomUUID(),
     checkpoint,
     scan: {
       scanner: args.scanner,

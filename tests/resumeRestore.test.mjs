@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { ScanCheckpointCoordinator } from '../dist/resume/checkpoint.js';
 import { ScanDiscoveryQueue } from '../dist/resume/discovery.js';
 import { ScanProgressTracker } from '../dist/resume/progress.js';
@@ -303,4 +304,61 @@ test('local sitemap restore rejects a missing retained work-list summary', async
   delete snapshot.sitemapFetchSummary;
   await fs.writeFile(file, JSON.stringify(snapshot));
   await assert.rejects(loadLocalCheckpoint('scan-001', state.directory), /retained URL list/);
+});
+
+test('resume infers the saved identity and restores every supported scanner', async t => {
+  for (const scanner of ['Website', 'Sitemap', 'LocalFile']) {
+    const state = await fixture(t, { scanner });
+    const before = await fs.readFile(
+      path.join(state.directory, 'latest.json'),
+      'utf8'
+    );
+    const loaded = await loadLocalCheckpoint(undefined, state.directory);
+
+    assert.equal(loaded.configuration.scanId, 'scan-001');
+    assert.equal(loaded.configuration.scanOptions.scanner, scanner);
+
+    const restored = await state.restore(loaded);
+
+    assert.equal(restored.progress.getPages().filter(page => page.status === 'scanned').length, 2);
+    assert.equal(await fs.readFile(path.join(state.directory, 'latest.json'), 'utf8'), before);
+
+    await assert.rejects(loadLocalCheckpoint('different-scan', state.directory), /Scan ID mismatch/);
+  }
+});
+
+test('inferred identity is still checked against every retained metadata store', async t => {
+  const state = await fixture(t);
+  const loaded = await loadLocalCheckpoint(undefined, state.directory);
+
+  for (const name of ['checkpoint.json', 'scan-config.json', 'crawlee-queues.json']) {
+    const file = path.join(loaded.directory, name);
+    const original = await fs.readFile(file, 'utf8');
+    await fs.writeFile(file, JSON.stringify({ ...JSON.parse(original), scanId: 'different-scan' }));
+    await assert.rejects(loadLocalCheckpoint(undefined, state.directory), /Scan ID mismatch/);
+    await fs.writeFile(file, original);
+  }
+
+  const database = new DatabaseSync(path.join(loaded.directory, 'progress.sqlite'));
+
+  try {
+    database.prepare('UPDATE scan_metadata SET scan_id = ?').run('different-scan');
+  } finally {
+    database.close();
+  }
+
+  await assert.rejects(loadLocalCheckpoint(undefined, state.directory), /Invalid progress database/);
+});
+
+test('inferred identity refuses malformed or absent IDs in the published pointer', async t => {
+  const state = await fixture(t);
+  const file = path.join(state.directory, 'latest.json');
+  const original = await fs.readFile(file, 'utf8');
+
+  for (const scanId of [undefined, null, 123, '', '../other', 'a'.repeat(65)]) {
+    await fs.writeFile(file, JSON.stringify({ ...JSON.parse(original), scanId }));
+    await assert.rejects(loadLocalCheckpoint(undefined, state.directory), /Invalid scan ID/);
+  }
+
+  await fs.writeFile(file, original);
 });

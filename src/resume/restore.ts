@@ -19,7 +19,7 @@ export type LocalCheckpoint = {
 
 async function readVersionedJson<T extends { schemaVersion: number; scanId: string }>(
   file: string,
-  scanId: string,
+  scanId: string | undefined,
 ): Promise<T> {
   const value = JSON.parse(await readFile(file, 'utf8'));
 
@@ -27,7 +27,7 @@ async function readVersionedJson<T extends { schemaVersion: number; scanId: stri
     throw new Error(`Unsupported schema version in ${file}`);
   }
 
-  if (value.scanId !== scanId) {
+  if (scanId !== undefined && value.scanId !== scanId) {
     throw new Error(`Scan ID mismatch in ${file}`);
   }
 
@@ -36,13 +36,19 @@ async function readVersionedJson<T extends { schemaVersion: number; scanId: stri
 
 /** Read only a published checkpoint. Newer working files never influence restore. */
 export async function loadLocalCheckpoint(
-  scanId: string,
+  scanId: string | undefined,
   scanDirectory: string,
 ): Promise<LocalCheckpoint> {
   const latest = await readVersionedJson<LatestCheckpoint>(
     path.join(scanDirectory, 'latest.json'),
     scanId,
   );
+
+  if (typeof latest.scanId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(latest.scanId)) {
+    throw new Error('Invalid scan ID in latest.json.');
+  }
+  // Infer identity only from the published pointer, then validate every store against it.
+  scanId ??= latest.scanId;
 
   if (
     !/^C\d+-[a-f0-9-]{36}$/.test(latest.checkpointId) ||

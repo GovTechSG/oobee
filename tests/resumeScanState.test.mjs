@@ -164,10 +164,66 @@ test('local resume executes without a preview and still forbids scan configurati
   );
 });
 
-test('scan ID and exactly one checkpoint location remain required', () => {
-  assert.throws(() => buildResumeRequest({ ...startArgs, 'scan-id': undefined }), /scan-id/);
+test('exactly one checkpoint location remains required', () => {
   assert.throws(() => buildResumeRequest({ ...startArgs, 'checkpoint-dir': undefined }), /exactly one/);
   assert.throws(() => buildResumeRequest({ ...startArgs, 'checkpoint-s3': 's3://bucket/scan-001' }), /exactly one/);
+});
+
+test('omitted scan IDs are generated once per new request and persisted', async t => {
+  const { answers, data, directory } = await fixture(t);
+  const args = { ...startArgs, 'scan-id': undefined };
+  const request = buildResumeRequest(args, directory);
+  const another = buildResumeRequest(args, directory);
+
+  assert.match(request.scanId, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+  assert.notEqual(request.scanId, another.scanId);
+
+  const state = await initializeScanState(request, answers, data, 'test');
+  const saved = JSON.parse(await fs.readFile(state.configurationPath, 'utf8'));
+
+  assert.equal(saved.scanId, request.scanId);
+});
+
+test('resume and read-only previews can omit the scan ID without reading checkpoints', () => {
+  for (const preview of [false, true]) {
+    const request = buildResumeRequest({ ...startArgs, scanner: 'resume', url: undefined,
+      'scan-id': undefined, 'resume-preview': preview });
+    assert.equal(request.mode, 'resume');
+    assert.equal(request.scanId, undefined);
+  }
+
+  const remote = buildResumeRequest(
+    {
+      scanner: 'resume',
+      'resume-preview': true,
+      'checkpoint-s3': 's3://bucket/retained-scan'
+    }
+  );
+
+  assert.equal(remote.scanId, undefined);
+  assert.equal(remote.checkpoint.kind, 's3');
+});
+
+test('explicit scan IDs retain their validation and are never silently replaced', () => {
+  for (const scanId of ['', 'invalid/id', 'contains spaces', 'a'.repeat(65)]) {
+    assert.throws(
+      () => buildResumeRequest({
+        ...startArgs,
+        'scan-id': scanId
+      }),
+      /scan-id/
+    );
+    assert.throws(
+      () => buildResumeRequest({
+        ...startArgs,
+        scanner: 'resume',
+        url: undefined,
+        'scan-id': scanId
+      }),
+      /scan-id/
+    );
+  }
+  assert.equal(buildResumeRequest(startArgs).scanId, 'scan-001');
 });
 
 test('saved configuration survives reopening and uses effective scan settings', async t => {
