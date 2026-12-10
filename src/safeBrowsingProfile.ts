@@ -80,18 +80,31 @@ const SB_ZIP_MAX_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024;
  * fstat on that descriptor, and the same buffer is hashed and then extracted.
  * Nothing re-reads the path afterwards.
  */
-function readVerifiedPrePopulatedZip(zipPath: string): Buffer | null {
+export function readVerifiedPrePopulatedZip(zipPath: string): Buffer | null {
   let fd: number | undefined;
   try {
     // O_NONBLOCK: opening a planted FIFO would otherwise block until a writer
     // appears; fstat below then rejects it as not a regular file.
-    fd = fs.openSync(zipPath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+    // O_NOFOLLOW: a symlink planted in place of the archive is refused
+    // (01a26056-asgard-0004).
+    fd = fs.openSync(
+      zipPath,
+      fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0),
+    );
     const st = fs.fstatSync(fd);
     if (!st.isFile()) {
       sbDebug(`[SafeBrowsing] Rejecting ${zipPath}: not a regular file`);
       return null;
     }
+    // A hard link could substitute another trusted-owner file on the same filesystem.
+    if (st.nlink > 1) {
+      sbDebug(`[SafeBrowsing] Rejecting ${zipPath}: multiple hard links`);
+      return null;
+    }
     if (!hasTrustedOwnerAndMode(st, zipPath)) return null;
+    // Same provenance check as directory sources: a writable ancestor would let
+    // another user rename the archive away and plant a substitute.
+    if (!hasTrustedAncestors(fs.realpathSync(zipPath))) return null;
     if (st.size > SB_ZIP_MAX_BYTES) {
       consoleLogger.info(`[SafeBrowsing] Rejecting pre-populated zip ${zipPath}: ${st.size} bytes exceeds ${SB_ZIP_MAX_BYTES}`);
       return null;
