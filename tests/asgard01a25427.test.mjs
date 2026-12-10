@@ -17,8 +17,9 @@ const require = createRequire(path.join(root, 'package.json'));
 
 describe('01a25427-asgard-0001: npm install/build never runs with write or OIDC tokens', () => {
   const yaml = require('js-yaml');
+  // A job that only calls a reusable workflow (`uses:`) has no steps of its own.
   const runsRepoCode = job =>
-    job.steps.some(s => /\bnpm (ci|install(?! -g npm@)|run|pack|version)\b|node dist\//.test(s.run || ''));
+    (job.steps || []).some(s => /\bnpm (ci|install(?! -g npm@)|run|pack|version)\b|node dist\//.test(s.run || ''));
 
   for (const file of ['publish.yml', 'bump-package-version.yml']) {
     const wf = yaml.load(fs.readFileSync(path.join(root, '.github/workflows', file), 'utf8'));
