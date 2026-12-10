@@ -467,6 +467,12 @@
           /^\s*javascript:/i.test(decodeCssEscapes(value))
         ) {
           el.removeAttribute(attr.name);
+        } else if (name === 'style' && /var\s*\(|(?:^|[;{\s])--[^:]*:/i.test(decodeCssEscapes(value))) {
+          // 01a25f23-asgard-0003: a custom property can hold a URL string that
+          // var() substitutes into image-set()/url() at style resolution, after
+          // the regex checks below have run. Fail closed on any custom property
+          // declaration or var() reference.
+          el.removeAttribute(attr.name);
         } else if (name === 'style') {
           // Decode CSS escapes inside each url(...) token before classifying
           // it, so a hex-escaped scheme (e.g. `url(\68ttps://x)`, which
