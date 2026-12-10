@@ -1942,8 +1942,20 @@ const requestInitiators = async (request: PlaywrightRequest): Promise<string[] |
   const parent = frame.parentFrame();
   const navigation = request.isNavigationRequest();
   if (navigation && !parent) {
+    // Any frame of the page (or of the opener, for a popup) may have started a
+    // top-level navigation (target=_top, window.open), and Playwright does not
+    // say which. Credit it to every document in that page, so a cross-origin
+    // iframe cannot borrow the main document's scope (01a25fba-asgard-0005).
+    const pageDocuments = (page: Page): string[] => page.frames().map(f => documentUrl(f));
+    const withOrigin = (urls: string[]): string[] => {
+      const { origin } = request.headers();
+      if (origin !== undefined) urls.push(origin === 'null' ? '' : origin);
+      return urls;
+    };
     const current = frame.url();
-    if (/^https?:/i.test(current)) return [current];
+    if (/^https?:/i.test(current)) {
+      return withOrigin([...new Set([current, ...pageDocuments(frame.page())])]);
+    }
     if (current !== '' && current !== 'about:blank') return [''];
     // A blank top-level frame is either the crawler's fresh page or a popup
     // whose opener's script may have started the navigation.
@@ -1953,7 +1965,10 @@ const requestInitiators = async (request: PlaywrightRequest): Promise<string[] |
     } catch {
       return [''];
     }
-    return opener ? [documentUrl(opener.mainFrame())] : null;
+    if (!opener) return null;
+    // A popup's opening frame is unknown, and so is its own opener chain.
+    if (await opener.opener().catch(() => null)) return [''];
+    return withOrigin([...new Set(pageDocuments(opener))]);
   }
   const initiators = [documentUrl(frame)];
   // A sub-frame navigation is started by the frame itself or by its embedder.
