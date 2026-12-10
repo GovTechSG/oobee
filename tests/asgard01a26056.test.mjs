@@ -66,7 +66,10 @@ describe('01a26056-asgard-0002: a redirect-adopted seed inherits the operator en
   });
   test('the CLI pins the verdict before it adopts the redirect', () => {
     const src = readDist('cli.js');
-    assert.ok(src.indexOf('pinRedirectTargetVerdict(data.entryUrl, res.url)') < src.indexOf('data.entryUrl = res.url'));
+    const pin = src.indexOf('pinRedirectTargetVerdict(data.entryUrl, res.url)');
+    const adopt = src.indexOf('data.entryUrl = res.url');
+    assert.ok(pin > 0, 'the pin call exists');
+    assert.ok(adopt > pin, 'and runs before the redirect target is adopted');
   });
 });
 

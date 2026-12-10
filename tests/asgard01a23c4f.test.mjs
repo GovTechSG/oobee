@@ -104,24 +104,56 @@ describe('01a23c4f-asgard-0002 sitemap recursion bound', () => {
     );
   });
 
-  test('fetches at most 50 sitemaps per walk', async () => {
-    const leaves = [];
-    for (let i = 0; i < 80; i++) {
-      const f = path.join(dir, `w${i}.xml`);
-      fs.writeFileSync(f, set([`http://example.com/w${i}`]));
-      leaves.push(f);
+  test('fetches at most 50 sitemaps per walk (OOBEE_MAX_SITEMAP_FETCHES=50; the default is 1000, 01a26056-asgard-0001)', async () => {
+    const prev = process.env.OOBEE_MAX_SITEMAP_FETCHES;
+    process.env.OOBEE_MAX_SITEMAP_FETCHES = '50';
+    try {
+      const leaves = [];
+      for (let i = 0; i < 80; i++) {
+        const f = path.join(dir, `w${i}.xml`);
+        fs.writeFileSync(f, set([`http://example.com/w${i}`]));
+        leaves.push(f);
+      }
+      fs.writeFileSync(path.join(dir, 'wide.xml'), idx(leaves));
+      const reqs = await getLinksFromSitemap(
+        path.join(dir, 'wide.xml'),
+        1000,
+        'chromium',
+        path.join(dir, 'ud'),
+        '',
+        false,
+        {},
+      );
+      assert.equal(reqs.length, 49); // the index itself is one of the 50
+    } finally {
+      if (prev === undefined) delete process.env.OOBEE_MAX_SITEMAP_FETCHES;
+      else process.env.OOBEE_MAX_SITEMAP_FETCHES = prev;
     }
-    fs.writeFileSync(path.join(dir, 'wide.xml'), idx(leaves));
-    const reqs = await getLinksFromSitemap(
-      path.join(dir, 'wide.xml'),
-      1000,
-      'chromium',
-      path.join(dir, 'ud'),
-      '',
-      false,
-      {},
-    );
-    assert.equal(reqs.length, 49); // the index itself is one of the 50
+  });
+
+  test('with the default limit a 300-child index is walked in full', async () => {
+    const dir2 = tmp('c4f-wide300-');
+    try {
+      const leaves = [];
+      for (let i = 0; i < 300; i++) {
+        const f = path.join(dir2, `x${i}.xml`);
+        fs.writeFileSync(f, set([`http://example.com/x${i}`]));
+        leaves.push(f);
+      }
+      fs.writeFileSync(path.join(dir2, 'wide.xml'), idx(leaves));
+      const reqs = await getLinksFromSitemap(
+        path.join(dir2, 'wide.xml'),
+        10000,
+        'chromium',
+        path.join(dir2, 'ud'),
+        '',
+        false,
+        {},
+      );
+      assert.equal(reqs.length, 300);
+    } finally {
+      fs.rmSync(dir2, { recursive: true, force: true });
+    }
   });
 });
 
