@@ -321,6 +321,8 @@ docker run oobee node dist/cli.js ...
 
 **Windows release (01a25036-asgard-0001)**: the workflow token defaults to `contents: read`. `windows-install-oobee` builds with read-only permissions and uploads `oobee-portable-windows`; `windows-release-oobee` (tags only, `contents: write`) downloads that artifact and only publishes it. No job may both run npm/node and hold `contents: write`.
 
+**Version bump (01a25ed7-asgard-0001)**: in `.github/workflows/bump-package-version.yml`, `build-bump` runs `npm ci` (third-party lifecycle scripts) and uploads the bumped files, so the artifact and the `new_version` output are untrusted in `bump-version`, the job that holds `contents: write`. That job checks out with `persist-credentials: false`, downloads the artifact to `$RUNNER_TEMP/bumped` (never into the checkout, where it could add `.git/config` with `core.fsmonitor`), and the "Copy only expected files" step refuses anything but the four expected regular files (no directories, no symlinks), refuses a `new_version` that is not a semver, and requires `package.json` and `package-lock.json` to equal the checkout's apart from the version fields. The token is given only to "Push branch" (a one-command `http.extraheader`, masked) and "Create pull request" (`GH_TOKEN`); there is no `gh auth login` step. `tests/asgard01a25ed7.test.mjs` extracts that step from the YAML and runs it against fixtures. If a bump ever needs another changed file, add it to the expected list and the comparison on purpose.
+
 ## Common Pitfalls
 
 1. **Bot-blocking in headless mode** — Any new browser context that fetches remote content in headless mode must pass `userAgent: process.env.OOBEE_USER_AGENT`. Without this, sites with WAFs block the request.
