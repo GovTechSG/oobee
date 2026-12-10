@@ -121,7 +121,7 @@ const KNOWN_SENTRY_SDK_SRI: Record<string, string> = {
   // Hashed from https://browser.sentry-cdn.com/10.58.0/bundle.min.js on
   // 2026-12-10 (matches the value Asgard proposed). Not verified against a
   // second source.
-  '10.58.0': 'sha384-rtfUMq82bneIHVOpL/60roC5pIJ9kDO15w13yGEBKZSJp3aIbrOAhimB61EwPClB',
+  '10.58.0': 'sha384-rtfUMq82bneIHVOpL/60roC5pIJ9kDO15w13yGEBKZSJp3aIbrOAhimB61EwPClB', // guardrails-disable-line
 };
 
 async function resolveSentrySri(
