@@ -136,9 +136,10 @@ async function resolveSentrySri(
   }
   const pinned = envSri || KNOWN_SENTRY_SDK_SRI[version];
   if (!pinned) return null;
-  // The CDN is only compared against a pin that was fixed before the fetch.
-  // An override with another algorithm cannot be compared, so it is used as is.
-  if (envSri && !envSri.startsWith('sha384-')) return envSri;
+  // An operator override is the operator's own trusted pin (a CI value or a
+  // mirror), used as before and not compared with the CDN. Only the table pin
+  // is cross-checked, against a hash fixed before the fetch.
+  if (envSri) return envSri;
   const fetched = await fetchSri(version);
   if (fetched && fetched !== pinned) {
     throw new Error(

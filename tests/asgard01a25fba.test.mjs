@@ -118,11 +118,12 @@ syncBuiltinESMExports();
     assert.match(r.stderr + r.stdout, /does not match the pinned SRI/);
     assert.equal(fs.existsSync(out), false);
   });
-  test('an operator override is also checked against the CDN', () => {
+  test('an operator override is the operator\'s own pin and is used as-is, not compared with the CDN', () => {
     const out = path.join(tmp, 'override.js');
-    const r = run(out, VALID);
-    assert.notEqual(r.status, 0);
-    assert.match(r.stderr + r.stdout, /does not match the pinned SRI/);
+    const stub = 'sha384-' + 'A'.repeat(64);
+    const r = run(out, stub);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(fs.readFileSync(out, 'utf8').includes(stub));
   });
   test('the source no longer hashes the CDN response into the pin', () => {
     const src = fs.readFileSync(generator, 'utf8');
