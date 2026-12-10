@@ -24,6 +24,7 @@ import {
   validateFilePath,
   validateCustomFlowLabel,
   isRefusedRedirectTarget,
+  pinRedirectTargetVerdict,
   getUrlCheckMessage,
 } from './constants/common.js';
 import constants, { ScannerTypes } from './constants/constants.js';
@@ -291,6 +292,7 @@ const scanInit = async (argvs: Answers): Promise<string> => {
         cleanUpAndExit(statuses.systemError.code);
         return;
       }
+      await pinRedirectTargetVerdict(data.entryUrl, res.url);
       data.entryUrl = res.url;
       data.url = res.url;
     }

@@ -1715,6 +1715,22 @@ export async function isEntryInternal(candidate: string): Promise<boolean> {
   }
 }
 
+// Carries the operator's entry verdict onto a redirect-adopted seed: the target
+// hostname inherits the ORIGINAL entry's verdict, so a later fresh DNS lookup
+// (rebinding) cannot flip the scan to internal mode (01a26056-asgard-0002).
+// IP literals and localhost are classified without DNS and need no pin.
+export async function pinRedirectTargetVerdict(entryUrl: string, target: string): Promise<void> {
+  let host: string;
+  try {
+    host = new URL(target).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  } catch {
+    return;
+  }
+  if (!host || host === 'localhost' || host.endsWith('.localhost')) return;
+  if (isIpv4Literal(host) || host.includes(':')) return;
+  entryInternalVerdicts.set(host, await isEntryInternal(entryUrl));
+}
+
 export const getLinksFromSitemap = async (
   sitemapUrl: string,
   _maxLinksCount: number,
@@ -1876,8 +1892,37 @@ export const getLinksFromSitemap = async (
   // sitemap that listed `url` was itself fetched over http(s).
   // A hostile server can list endless unique child sitemaps (?n=1, ?n=2, ...),
   // each a browser fetch, so bound the walk by depth and total fetches.
+  // The fetch cap must not block a real large site: a 10,000-page site often
+  // splits its sitemap into hundreds of child files, so the default is 1000
+  // (01a26056-asgard-0001). Child sitemaps that reach the DNS safety check are
+  // counted separately and capped at twice that, DNS verdicts are cached per
+  // hostname, and the whole walk has a deadline, so a hostile index cannot
+  // stall discovery with unbounded lookups before the crawler (and its
+  // scanDuration / idle watchdogs) starts.
+  const envInt = (name: string, fallback: number): number => {
+    const n = Number(process.env[name]);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+  };
   const MAX_SITEMAP_DEPTH = 5;
-  const MAX_SITEMAP_FETCHES = 50;
+  const MAX_SITEMAP_FETCHES = envInt('OOBEE_MAX_SITEMAP_FETCHES', 1000);
+  const MAX_CHILD_SITEMAP_CHECKS = MAX_SITEMAP_FETCHES * 2;
+  const discoveryDeadline =
+    Date.now() + envInt('OOBEE_MAX_SITEMAP_DISCOVERY_MINUTES', 30) * 60_000;
+  let childSitemapChecks = 0;
+  const childHostVerdicts = new Map<string, boolean>();
+  const isInternalChildSitemap = async (childUrl: string): Promise<boolean> => {
+    let host = '';
+    try {
+      host = new URL(childUrl).hostname.toLowerCase();
+    } catch {
+      return isInternalOrLoopbackUrl(childUrl);
+    }
+    const cached = childHostVerdicts.get(host);
+    if (cached !== undefined) return cached;
+    const verdict = await isInternalOrLoopbackUrl(childUrl);
+    childHostVerdicts.set(host, verdict);
+    return verdict;
+  };
   let sitemapLimitWarningLogged = false;
   const fetchUrls = async (
     url: string,
@@ -1901,7 +1946,8 @@ export const getLinksFromSitemap = async (
     if (
       depth > MAX_SITEMAP_DEPTH ||
       scannedSitemaps.size >= MAX_SITEMAP_FETCHES ||
-      allUrls.size >= maxLinksToDiscover
+      allUrls.size >= maxLinksToDiscover ||
+      Date.now() > discoveryDeadline
     ) {
       if (!sitemapLimitWarningLogged) {
         consoleLogger.warn(
@@ -2202,7 +2248,25 @@ export const getLinksFromSitemap = async (
               );
               continue;
             }
-            if (await isInternalOrLoopbackUrl(childSitemapUrlText)) {
+            // Caps and deadline come before any per-child DNS lookup, so a huge
+            // index cannot stall discovery (01a26056-asgard-0001).
+            if (
+              depth + 1 > MAX_SITEMAP_DEPTH ||
+              scannedSitemaps.size >= MAX_SITEMAP_FETCHES ||
+              childSitemapChecks >= MAX_CHILD_SITEMAP_CHECKS ||
+              allUrls.size >= maxLinksToDiscover ||
+              Date.now() > discoveryDeadline
+            ) {
+              if (!sitemapLimitWarningLogged) {
+                consoleLogger.warn(
+                  `Sitemap limit reached (depth ${MAX_SITEMAP_DEPTH}, ${MAX_SITEMAP_FETCHES} sitemaps, ${maxLinksToDiscover} URLs or the discovery time limit); skipping further sitemaps from ${url}`,
+                );
+                sitemapLimitWarningLogged = true;
+              }
+              continue;
+            }
+            childSitemapChecks += 1;
+            if (await isInternalChildSitemap(childSitemapUrlText)) {
               consoleLogger.warn(
                 `Refusing to fetch child sitemap targeting internal address: ${childSitemapUrlText}`,
               );
