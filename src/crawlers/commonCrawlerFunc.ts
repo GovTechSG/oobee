@@ -1926,10 +1926,13 @@ const documentUrl = (start: Frame | null): string => {
 };
 
 // Documents that could have started the request; credentials are added only
-// when every one is in the contributor's scope. null for top-level
-// navigations, which the crawler itself makes. '' (never in scope) when the
-// initiator is unknown or opaque: a worker's request, or Origin: null.
-const requestInitiators = (request: PlaywrightRequest): string[] | null => {
+// when every one is in the contributor's scope. null only for a top-level
+// navigation of a blank page (the crawler's own page.goto). A top-level
+// navigation started from an already loaded document is attributed to that
+// document (01a25de4-asgard-0003), so page script cannot make the scanner
+// attach operator credentials. '' (never in scope) when the initiator is
+// unknown or opaque: a worker's request, a popup, or Origin: null.
+const requestInitiators = async (request: PlaywrightRequest): Promise<string[] | null> => {
   let frame: Frame;
   try {
     frame = request.frame();
@@ -1938,7 +1941,20 @@ const requestInitiators = (request: PlaywrightRequest): string[] | null => {
   }
   const parent = frame.parentFrame();
   const navigation = request.isNavigationRequest();
-  if (navigation && !parent) return null;
+  if (navigation && !parent) {
+    const current = frame.url();
+    if (/^https?:/i.test(current)) return [current];
+    if (current !== '' && current !== 'about:blank') return [''];
+    // A blank top-level frame is either the crawler's fresh page or a popup
+    // whose opener's script may have started the navigation.
+    let opener: Page | null;
+    try {
+      opener = (await frame.page()?.opener()) ?? null;
+    } catch {
+      return [''];
+    }
+    return opener ? [documentUrl(opener.mainFrame())] : null;
+  }
   const initiators = [documentUrl(frame)];
   // A sub-frame navigation is started by the frame itself or by its embedder.
   if (navigation) initiators.push(documentUrl(parent));
@@ -1963,7 +1979,7 @@ const addCredentialHeaderContributor = async (
     let headers: Record<string, string> = request.headers();
     let attached = false;
     try {
-      const initiators = requestInitiators(request);
+      const initiators = await requestInitiators(request);
       for (const contribute of contributors) {
         if (initiators && !initiators.every(u => u && contribute(u))) continue;
         const extra = contribute(request.url());
