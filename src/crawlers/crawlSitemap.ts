@@ -225,15 +225,38 @@ const crawlSitemap = async ({
     );
   }
 
+  // Operator exclusion patterns apply to every sitemap-listed and enqueued URL,
+  // not only redirected pages, matching crawlDomain's isBlacklisted
+  // (01a25de4-asgard-0004).
+  const isExcludedByOperator = (target: string): boolean => {
+    if (!blacklistedPatterns || blacklistedPatterns.length === 0) return false;
+    try {
+      const { hostname } = new URL(target);
+      return blacklistedPatterns.some(
+        pattern => new RegExp(pattern).test(hostname) || new RegExp(pattern).test(target),
+      );
+    } catch {
+      return false;
+    }
+  };
+
   // Filter out URLs already scanned in previous phases to avoid navigating to
   // them at all (the handler-level check is a safety net, not the primary gate).
-  const filteredSources = scannedUrlSet
+  const notScannedSources = scannedUrlSet
     ? linksFromSitemap.filter(req => !scannedUrlSet.has(normUrl(req.url)))
     : linksFromSitemap;
 
-  if (scannedUrlSet && filteredSources.length < linksFromSitemap.length) {
+  const filteredSources = notScannedSources.filter(req => {
+    if (isExcludedByOperator(req.url)) {
+      recordUserExcluded(urlsCrawled, req.url, 0);
+      return false;
+    }
+    return true;
+  });
+
+  if (scannedUrlSet && notScannedSources.length < linksFromSitemap.length) {
     consoleLogger.info(
-      `Skipped ${linksFromSitemap.length - filteredSources.length} URLs already scanned in previous phases`,
+      `Skipped ${linksFromSitemap.length - notScannedSources.length} URLs already scanned in previous phases`,
     );
   }
 
@@ -722,7 +745,7 @@ const crawlSitemap = async ({
             }
 
             // This logic is different from crawlDomain, as it also checks if the pae is redirected before checking if it is excluded using exclusions.txt
-            if (isRedirected && blacklistedPatterns && isSkippedUrl(actualUrl, blacklistedPatterns)) {
+            if (isExcludedByOperator(actualUrl) || isExcludedByOperator(request.url)) {
               urlsCrawled.userExcluded.push({
                 url: request.url,
                 pageTitle: request.url,
@@ -884,6 +907,10 @@ const crawlSitemap = async ({
                       } catch {}
                       if (isDisallowedInRobotsTxt(req.url)) {
                         recordUserExcluded(urlsCrawled, req.url, 4);
+                        return null;
+                      }
+                      if (isExcludedByOperator(req.url)) {
+                        recordUserExcluded(urlsCrawled, req.url, 0);
                         return null;
                       }
                       // Drop URLs already scanned in this or a previous phase —
