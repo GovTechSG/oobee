@@ -108,7 +108,11 @@ describe('01a24e77-asgard-0002: credential headers are not replayed on redirect 
     const page = await ctx.newPage();
     await page.goto(`${entryOrigin}/r-nav`);
     assert.equal(new URL(page.url()).origin, otherOrigin);
-    await page.goto(`${entryOrigin}/page`);
+    // The crawler opens a fresh page per request. A goto from a page that is
+    // still on the off-site landing page is attributed to that page and gets no
+    // credentials (01a25de4-asgard-0003).
+    const page2 = await ctx.newPage();
+    await page2.goto(`${entryOrigin}/page`);
     for (let i = 0; i < 50 && seen.filter(s => s.srv === 'other').length < 4; i += 1) {
       await page.waitForTimeout(100);
     }
