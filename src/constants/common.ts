@@ -1320,6 +1320,7 @@ const ALWAYS_BLOCKED_ADDR_RANGES: string[] = [
   // Alibaba Cloud's metadata endpoint sits inside the CGNAT block below, so it
   // needs pinning here to stay unreachable once CGNAT is unblocked.
   '100.100.100.200/32',
+  '168.63.129.16/32', // Azure WireServer / platform endpoint (01a25fba-asgard-0003)
 ];
 // Unblockable via OOBEE_ALLOW_INTERNAL_TARGETS. CGNAT is included because
 // Tailscale assigns every tailnet node a 100.64.0.0/10 address — scanning a
@@ -1428,6 +1429,7 @@ const METADATA_ADDR_RANGES: string[] = [
   '192.0.0.0/24',
   '0.0.0.0/8',
   '100.100.100.200/32',
+  '168.63.129.16/32', // Azure WireServer / platform endpoint (01a25fba-asgard-0003)
 ];
 const isMetadataIpv4 = (ip: string): boolean => METADATA_ADDR_RANGES.some(r => ipv4InRange(ip, r));
 const isMetadataIpv6 = (addr: string): boolean => {
