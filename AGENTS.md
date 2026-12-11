@@ -42,6 +42,8 @@ Reports (HTML, PDF, CSV, JSON, sitemap.xml)
 ## Key Files
 
 ### Constants & Configuration
+- `src/constants/hostPolicy.ts` — the SSRF / egress host and address policy (`classifyUrlHost`, `classifyServerAddress`, `isEntryInternal`, `isInternalOrLoopbackUrl`, `isRefusedHostKind`, `pinRedirectTargetVerdict`, the address ranges and IPv4/IPv6 helpers). It imports nothing from the rest of oobee. `constants/common.ts` re-exports every name, so existing `import ... from '../constants/common.js'` lines still work; put new policy code in `hostPolicy.ts`.
+- `getEgressLaunchOptions(browser, entryIsInternal)` in `constants/common.ts` — Chromium launch options with the guarded egress proxy in front of the operator proxy. Use it, or `withEgressProxy` directly, for every browser that runs `addUrlGuardScript`; `tests/asgard01a26360.test.mjs` checks this.
 
 - **`src/constants/constants.ts`** — Enums (`ScannerTypes`, `BrowserTypes`, `FileTypes`, `RuleFlags`), browser data dir paths, sitemap path list, WCAG mappings, shared mutable state (`robotsTxtUrls`, `sitemapFetchedLinks`, `userDataDirectory`, `launcher`)
 - **`src/constants/common.ts`** — URL validation (`checkUrl`), browser launch options (`getPlaywrightLaunchOptions`), sitemap parsing (`getLinksFromSitemap`, `getSitemapsFromRobotsTxt`), robots.txt handling, browser selection (`getBrowserToRun`), user-agent initialization (`initModifiedUserAgent`)
