@@ -1907,6 +1907,27 @@ type HeaderContributor = (url: string) => Record<string, string> | null;
 const headerContributors = new WeakMap<BrowserContext, HeaderContributor[]>();
 const CREDENTIAL_FETCH_TIMEOUT_MS = 60_000;
 
+// Pages opened by page script (window.open, target=_blank). Playwright's
+// Page.opener() returns null once the opener is closed, so a popup is recorded
+// when its opener emits 'popup' rather than inferred from opener() later.
+const popupPages = new WeakSet<Page>();
+const trackPopups = (context: BrowserContext): void => {
+  const track = (page: Page) => {
+    page.on('popup', popup => popupPages.add(popup));
+  };
+  for (const page of context.pages()) track(page);
+  context.on('page', page => {
+    track(page);
+    // opener() is set at creation; read it now, before script can close the opener.
+    page
+      .opener()
+      .then(opener => {
+        if (opener) popupPages.add(page);
+      })
+      .catch(() => {});
+  });
+};
+
 const mergeHeaders = (base: Record<string, string>, extra: Record<string, string>) => {
   const merged: Record<string, string> = { ...base };
   for (const [k, v] of Object.entries(extra)) {
@@ -1965,7 +1986,14 @@ const requestInitiators = async (request: PlaywrightRequest): Promise<string[] |
     } catch {
       return [''];
     }
-    if (!opener) return null;
+    if (!opener) {
+      // No live opener: either the crawler's own page, or a popup whose opener
+      // was closed by script. Only the former may be credited as the crawler's
+      // (01a263a3-asgard-0001). Page.opener() is null for both cases.
+      const { origin } = request.headers();
+      if (origin !== undefined) return [''];
+      return popupPages.has(frame.page()) ? [''] : null;
+    }
     // A popup's opening frame is unknown, and so is its own opener chain.
     if (await opener.opener().catch(() => null)) return [''];
     return withOrigin([...new Set(pageDocuments(opener))]);
@@ -1989,6 +2017,7 @@ const addCredentialHeaderContributor = async (
   }
   const contributors: HeaderContributor[] = [contributor];
   headerContributors.set(context, contributors);
+  trackPopups(context);
   const lnaChecked = new Set<string>();
   await context.route('**/*', async (route, request) => {
     let headers: Record<string, string> = request.headers();
