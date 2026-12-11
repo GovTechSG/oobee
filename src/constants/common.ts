@@ -1758,6 +1758,7 @@ export const getLinksFromSitemap = async (
   const scannedSitemaps = sharedScannedSitemaps ?? new Set<string>();
   const sitemapLinkCounts: Record<string, number> = {};
   const allUrls = new Set<string>(); // all discovered URLs (lightweight strings)
+  const remoteListed = new Set<string>(); // URLs listed only by remotely fetched sitemaps
   // asgard-0006 (2026-10-12 re-scan): _maxLinksCount (the crawl's
   // maxRequestsPerCrawl) was accepted as a parameter but never read anywhere
   // in this function — every <loc> found while walking a sitemap/sitemap-index,
@@ -1815,6 +1816,14 @@ export const getLinksFromSitemap = async (
     }
 
     url = convertPathToLocalFile(url);
+    // Provenance (01a262fb-asgard-0001): an entry is only trusted as
+    // operator-supplied if a local sitemap listed it; content of a sitemap
+    // fetched over the network is attacker-influenced.
+    if (fromRemote) {
+      if (!allUrls.has(url)) remoteListed.add(url);
+    } else {
+      remoteListed.delete(url);
+    }
     allUrls.add(url);
   };
 
@@ -2327,7 +2336,10 @@ export const getLinksFromSitemap = async (
   const requestList: Request[] = [];
   for (const url of allUrls) {
     try {
-      const request = new Request({ url });
+      const request = new Request({
+        url,
+        userData: remoteListed.has(url) ? { fromRemoteSitemap: true } : {},
+      });
       if (isUrlPdf(url)) {
         request.skipNavigation = true;
       }

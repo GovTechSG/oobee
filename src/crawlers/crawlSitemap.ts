@@ -174,10 +174,15 @@ const crawlSitemap = async ({
   // Bind Basic-auth credentials to the entry URL's origin so Playwright
   // won't auto-attach them after a cross-origin redirect (credential leak).
   // A local sitemap file has no origin, so the operator's credentials are
-  // bound to the first http(s) page it lists; none are sent if it lists none.
-  const credentialEntryUrl = [userUrl, sitemapUrl, ...linksFromSitemap.map(r => r.url)].find(
-    u => u && /^https?:\/\//i.test(u),
-  );
+  // bound to the first http(s) page the local file itself lists. Entries that
+  // came from remotely fetched child sitemaps are never used, because that
+  // content is attacker-influenced (01a262fb-asgard-0001). None are sent if
+  // there is no such page.
+  const credentialEntryUrl = [
+    userUrl,
+    sitemapUrl,
+    ...linksFromSitemap.filter(r => !r.userData?.fromRemoteSitemap).map(r => r.url),
+  ].find(u => u && /^https?:\/\//i.test(u));
   const { authHeader, nonAuthHeaders, httpCredentials } = splitAuthHeaders(
     extraHTTPHeaders,
     credentialEntryUrl,
