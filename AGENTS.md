@@ -568,6 +568,32 @@ When `CF_WORKER_PROXY` is set, `proxyService.getProxyInfo()` starts a local SOCK
 - The report's JS is split across ~28 partials that share one global scope. Reading only the partial you changed will not reveal cross-partial name collisions, which fail silently as blank or `N/A` sections.
 - `report.ejs` expects a full scan payload. To render without a real scan, stub the locals — note `include()` copies the locals object (so Proxy traps are dropped in partials) and several partials do `const x = <%- JSON.stringify(local) %>;`, so stubs must serialise to a valid JS literal or you will get misleading `Unexpected token ';'` errors that are artifacts of the stub rather than real defects.
 
+## Security Review Notes (for automated and human reviewers)
+
+This section lists behaviour that was **decided on purpose** or is a **known, accepted gap**, each with its reason and the finding IDs where it came up. Before reporting something here as new, check whether it is already listed. It is not a blanket suppression: a bypass that goes beyond what is described, or a case the stated reason does not cover, is still a finding.
+
+### Decided on purpose
+- **PAC mode has no egress proxy, so `urlGuard.ts` enforces egress itself.** `withEgressProxy()` skips the local proxy for `--proxy-pac-url=`. In that mode WebSockets are closed, service workers are blocked, Worker/SharedWorker are wrapped so a worker's `WebSocket` throws, and sub-resources and navigations are fetched by `fetchHopPinned()` (checked address = connected address). The pinned fetch connects directly from Node. This is only for PAC mode; other modes use the egress proxy.
+- **Asset redirects to another public origin are still followed in PAC mode** (01a25f23-asgard-0002, 01a26089-asgard-0003). Aborting every cross-origin redirect breaks CDN assets, and page loading was chosen over closing this. Redirects toward internal or metadata hosts are refused even when the entry is internal. The remaining gap is real: such an asset is served under the first origin and a page can read it (canvas, `sheet.cssRules`).
+- **A Worker from another same-origin realm is not a bypass** (01a26089-asgard-0001): the init script runs in every frame's initial document, so `iframe.contentWindow.Worker` is already the guarded wrapper. This was checked in Chromium and is covered by `tests/asgard01a26089.test.mjs`. Report it again only with a concrete way to get an unwrapped constructor.
+- **The entry is internal only when every address is** (01a25fba-asgard-0001), and a redirect target never inherits an internal verdict (01a26089-asgard-0002). A split-horizon name with one public record is treated as public; `OOBEE_ALLOW_INTERNAL_TARGETS=1` is the operator's override.
+- **Operator-chosen switches are not attacks:** `OOBEE_ALLOW_INTERNAL_TARGETS`, `OOBEE_ALLOW_INSECURE_TLS`, `OOBEE_SSRF_PROTECTION`, and an internal or `file://` entry URL in a custom flow. Internal targets and local `file://` are allowed by default for operator workflows (see "scanCustomFlow Entry URL Validation").
+- **`examples/cf-worker-proxy.example.js` is a template.** Its header says an empty `AUTH_TOKEN` means open access and tells the operator to set it. It is not shipped as a default deployment.
+- **Sitemap discovery limits** (1000 fetched sitemaps, 30 minutes, depth 5) were sized so a 10,000-page site is not cut off (01a26056-asgard-0001). A hostile index can cost up to those limits before the crawler starts; the per-child DNS check comes after the caps and is cached per host.
+- **Top-level navigations from a blank page are treated as the crawler's own** and get operator credentials; navigations from a loaded page are credited to every frame of that page (01a25de4-asgard-0003, 01a25fba-asgard-0005).
+
+### Known and accepted gaps
+- **Sentry SDK SRI** (01a25fba-asgard-0002): the `10.58.0` table hash was copied from the CDN response on 2026-12-10 and has no second source (the npm `@sentry/browser` package has no `bundle.min.js`). It protects against a later change, not against a bundle that was already bad that day. An `OOBEE_SENTRY_SDK_SRI` override is trusted as given.
+- **`SB_PREPOPULATED_SHA256` is optional** for the `/data` and `/opt` Safe Browsing zips (01a26056-asgard-0004). Symlinks, hard links and writable ancestors are refused; the digest is recommended, not required.
+- **PAC-mode code was never run against a real PAC server.** It is covered by tests that force PAC mode (`checkSubresourceHops`) and by real-Chromium tests of the guard.
+- **The Gen AI sanitizer** (`ruleModal/utilities.ejs`) is still a classifier of URL strings that imports scanned markup into the live document, and it was tested in JSDOM, not a real browser.
+- **`fetchHopPinned` limits** (16 hops, 256 MB, 120 s) are fixed numbers that were not tuned on real pages.
+
+### Not a security boundary
+- Replacing page globals (`Worker`, `WebSocket`) in the init script is a mitigation layered on network-level controls; it is the only control for worker sockets in PAC mode.
+- `npmIndex.ts` termination checks and `scanCustomFlow` cleanup were reported as info-level and were not changed in this branch.
+
+
 ## Report Localisation (i18n)
 
 - `src/i18n/index.ts` holds the current language (`setLanguage()`, set from `-n/--lang`, `OOBEE_LANG`, or the library `lang` option) and the per-language bundles in `src/i18n/locales/<lang>/`. English stays the source of truth in `constants.ts` / `itemTypeDescription.ts`; other languages overlay it, so `getRuleTexts('en')` must equal the original constants.
