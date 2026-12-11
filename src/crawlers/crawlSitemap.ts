@@ -54,7 +54,7 @@ import { consoleLogger, guiInfoLog } from '../logs.js';
 import { ViewportSettingsClass } from '../combine.js';
 import { capturePageData } from './pageCapture.js';
 import { withEgressProxy } from './guards/egressProxy.js';
-import { createSubresourceGuard } from './guards/urlGuard.js';
+import { addUrlGuardScript } from './guards/urlGuard.js';
 import { registerCrawler, unregisterCrawler, isShutdownRequested } from '../shutdownController.js';
 
 const crawlSitemap = async ({
@@ -447,24 +447,11 @@ const crawlSitemap = async ({
           const ctx = page.context();
           if (egressGuardedContexts.has(ctx)) return;
           egressGuardedContexts.add(ctx);
-          const isRefusedSubresource = createSubresourceGuard(isRefusedEgressUrlNow);
-          await ctx.route('**/*', async (route, req) => {
-            try {
-              if (!req.isNavigationRequest()) {
-                if (await isRefusedSubresource(req.url())) {
-                  await route.abort('blockedbyclient');
-                  return;
-                }
-              } else if (await isRefusedEgressUrlNow(req.url())) {
-                consoleLogger.warn(`Refusing in-page navigation to internal/metadata address: ${req.url()}`);
-                await route.abort('blockedbyclient');
-                return;
-              }
-            } catch {
-              // fall through
-            }
-            await route.fallback();
-          });
+          // Shared guard (01a25b21-asgard-0002): same egress policy as the other
+          // crawlers, and in PAC mode it also follows and checks redirect hops of
+          // sub-resources and frames. No fallbackUrl: the sitemap URL is not a page
+          // to restore, so a refused landing goes to about:blank.
+          addUrlGuardScript(ctx, { refuseNavigation: isRefusedEgressUrlNow });
         },
         async ({ request, page }, gotoOptions) => {
           if (await isRefusedEgressUrl(request.url, request)) {

@@ -139,14 +139,12 @@ describe('01a2555f-asgard-0001: manual operator proxies are chained behind the e
     assert.deepEqual(seen, []);
   });
 
-  test("oobee's own tunnel and PAC configurations are left as they are", async () => {
+  test("oobee's own tunnel is left as it is", async () => {
     const { withEgressProxy } = await load('crawlers/guards/egressProxy.js');
     const { proxyInfoToResolution } = await load('proxyService.js');
     const tunnel = proxyInfoToResolution({ localTunnel: true, http: '127.0.0.1:1', username: 'u', password: 'p' });
     const launch = { proxy: tunnel.settings };
     assert.equal(await withEgressProxy(launch, false), launch);
-    const pac = { args: ['--proxy-pac-url=http://corp/pac'] };
-    assert.equal(await withEgressProxy(pac, false), pac);
   });
 
   test('sub-resource redirects to internal hosts are refused with an operator proxy', async t => {

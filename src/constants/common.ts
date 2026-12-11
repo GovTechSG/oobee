@@ -3213,11 +3213,6 @@ export const getPlaywrightLaunchOptions = (browser?: string): LaunchOptions => {
     case 'manual':
       proxyOpt = resolution.settings;
       break;
-    case 'pac': {
-      finalArgs.push(`--proxy-pac-url=${resolution.pacUrl}`);
-      if (resolution.bypass) finalArgs.push(`--proxy-bypass-list=${resolution.bypass}`);
-      break;
-    }
     case 'none':
       // nothing
       break;
@@ -3246,7 +3241,7 @@ export const getPlaywrightLaunchOptions = (browser?: string): LaunchOptions => {
   // isRunningInContainer) — otherwise we'd re-enable the Chrome sandbox and
   // SIGABRT during zygote init under those seccomp profiles.
   const inDocker = isRunningInContainer();
-  const usingProxy = resolution.kind === 'manual' || resolution.kind === 'pac';
+  const usingProxy = resolution.kind === 'manual';
   if ((inDocker || usingProxy) && !finalArgs.includes('--test-type')) {
     finalArgs.push('--test-type');
   }

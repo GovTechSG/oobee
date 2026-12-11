@@ -129,6 +129,10 @@ const startServer = (entryIsInternal: boolean, upstream?: ProxySettings): Promis
   const { dnsLookup } = createPdfEgressGuards(entryIsInternal);
   const direct = { dnsLookup: dnsLookup as unknown as typeof dns.lookup };
   const bypassed = createBypassMatcher(upstream?.bypass);
+  // INCLUDE_PROXY: only matching hosts use the operator proxy, the rest go direct.
+  const includePatterns = (upstream?.include ?? []).map(g => globToRegExp(g.toLowerCase()));
+  const notIncluded = (host: string) =>
+    includePatterns.length > 0 && !includePatterns.some(p => p.test(host.toLowerCase()));
   const upstreamProxyUrl = upstream && toUpstreamProxyUrl(upstream);
   const resolveUpstream = createUpstreamResolver(entryIsInternal);
   const server = new Server({
@@ -140,7 +144,7 @@ const startServer = (entryIsInternal: boolean, upstream?: ProxySettings): Promis
       }
       const bare = hostname.replace(/^\[|\]$/g, '');
       if (net.isIP(bare) && isRefusedPdfEgressAddress(bare, entryIsInternal)) throw refuse(hostname);
-      if (!upstreamProxyUrl || bypassed(bare, port)) return direct;
+      if (!upstreamProxyUrl || bypassed(bare, port) || notIncluded(bare)) return direct;
       if (!net.isIP(bare)) {
         const target = await resolveUpstream(bare.toLowerCase());
         if ('refused' in target) throw refuse(hostname);
@@ -174,6 +178,7 @@ export const getEgressProxy = (
     upstream?.username,
     upstream?.password,
     upstream?.bypass,
+    upstream?.include,
   ]);
   let endpoint = servers.get(key);
   if (!endpoint) {
@@ -184,13 +189,12 @@ export const getEgressProxy = (
 };
 
 // A manual operator proxy is chained behind the egress proxy, which applies its
-// bypass list. oobee's own tunnel already refuses internal targets, and PAC is
-// evaluated inside Chromium, so both are left alone.
+// bypass list and INCLUDE_PROXY list. oobee's own tunnel already refuses
+// internal targets, so it is left alone.
 export const withEgressProxy = async (
   launchOptions: LaunchOptions,
   entryIsInternal: boolean,
 ): Promise<LaunchOptions> => {
-  if (launchOptions.args?.some(a => a.startsWith('--proxy-pac-url='))) return launchOptions;
   const upstream = launchOptions.proxy;
   if (upstream && isLocalTunnelProxy(upstream)) return launchOptions;
   return { ...launchOptions, proxy: await getEgressProxy(entryIsInternal, upstream) };

@@ -40,56 +40,6 @@ describe('01a25ace-asgard-0002: PDF structure tree is parsed once and released',
   });
 });
 
-describe('01a25ace-asgard-0003: PAC-mode navigation hops are pre-checked', () => {
-  const setup = async opts => {
-    const { addUrlGuardScript } = await load('crawlers/guards/urlGuard.js');
-    let handler;
-    addUrlGuardScript(
-      { route: async (_p, h) => { handler = h; }, pages: () => [], on: () => {} },
-      { refuseNavigation: url => url.includes('169.254.169.254'), ...opts },
-    );
-    await new Promise(r => setImmediate(r));
-    return handler;
-  };
-  const resp = (status, headers = {}) => ({ status: () => status, headers: () => headers, dispose: async () => {} });
-  const nav = url => ({ url: () => url, method: () => 'GET', isNavigationRequest: () => true, postDataBuffer: () => null });
-  const mk = respond => {
-    const calls = { aborted: 0, fallback: 0, fulfilled: 0 };
-    return {
-      calls,
-      route: {
-        abort: async () => { calls.aborted += 1; },
-        fallback: async () => { calls.fallback += 1; },
-        fulfill: async () => { calls.fulfilled += 1; },
-        fetch: async o => respond(o.url),
-      },
-    };
-  };
-
-  test('a navigation redirecting to a metadata address is aborted', async () => {
-    const handler = await setup({ checkSubresourceHops: true });
-    const { calls, route } = mk(u =>
-      u === 'https://public.example/' ? resp(302, { location: 'http://169.254.169.254/' }) : resp(200));
-    await handler(route, nav('https://public.example/'));
-    assert.equal(calls.aborted, 1);
-    assert.equal(calls.fallback, 0);
-  });
-  test('an allowed chain continues normally, not fulfilled', async () => {
-    const handler = await setup({ checkSubresourceHops: true });
-    const { calls, route } = mk(u => (u === 'https://public.example/' ? resp(301, { location: '/b' }) : resp(200)));
-    await handler(route, nav('https://public.example/'));
-    assert.equal(calls.fallback, 1);
-    assert.equal(calls.fulfilled, 0);
-    assert.equal(calls.aborted, 0);
-  });
-  test('without PAC mode no extra fetch is made', async () => {
-    const handler = await setup({ checkSubresourceHops: false });
-    const { calls, route } = mk(() => { throw new Error('must not fetch'); });
-    await handler(route, nav('https://public.example/'));
-    assert.equal(calls.fallback, 1);
-  });
-});
-
 describe('01a25ace-asgard-0004: page-controlled screenshotPath is dropped', () => {
   test('only generated element screenshot names survive', async () => {
     const { filterAxeResults } = await load('crawlers/commonCrawlerFunc.js');

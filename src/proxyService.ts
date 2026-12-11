@@ -1,15 +1,15 @@
 // getProxyInfo.ts
-// Cross-platform proxy detector for Playwright/Chromium with PAC + credentials + macOS Keychain support.
+// Cross-platform proxy detector for Playwright/Chromium with manual proxies + credentials + macOS Keychain support.
+// PAC files and auto-detect are NOT supported: Chromium would evaluate them itself,
+// so oobee could not apply its egress policy to the connections they choose.
+// A detected PAC URL is reported with a warning and ignored.
 //
 // Windows: WinINET registry (HKCU → HKLM)
 // macOS: env vars first, then `scutil --proxy` (reads per-protocol usernames/passwords;
 //         if password is missing, fetch it from Keychain via `/usr/bin/security`)
 // Linux/others: env vars only
 //
-// Output precedence in proxyInfoToArgs():
-//   1) pacUrl → ["--proxy-pac-url=<url>", ...bypass]
-//   2) manual proxies → ["--proxy-server=...", ...bypass] (embeds creds if provided/available)
-//   3) autoDetect → ["--proxy-auto-detect", ...bypass]
+// proxyInfoToResolution(): manual proxies → Playwright `proxy` option (embeds creds if provided/available)
 
 import os from 'os';
 import fs from 'fs';
@@ -31,9 +31,6 @@ export interface ProxyInfo {
   http?: string;
   https?: string;
   socks?: string;
-  // PAC + autodetect
-  pacUrl?: string;
-  autoDetect?: boolean;
   // optional bypass list (semicolon-separated)
   bypassList?: string;
   // optional global credentials to embed (URL-encoded)
@@ -50,15 +47,28 @@ export interface ProxySettings {
   username?: string;
   password?: string;
   bypass?: string;
+  // INCLUDE_PROXY: only hosts matching these globs use the proxy; the egress
+  // proxy sends everything else direct (checked like any other connection).
+  include?: string[];
 }
 
-// New discriminated union that the launcher can switch on
 export type ProxyResolution =
   | { kind: 'manual'; settings: ProxySettings }   // Playwright proxy option
-  | { kind: 'pac'; pacUrl: string; bypass?: string } // Use --proxy-pac-url
-  | { kind: 'none' };    
+  | { kind: 'none' };
 
 /* ============================ helpers ============================ */
+
+let pacWarningShown = false;
+// A PAC file or auto-detect setting is ignored: the scan goes through the
+// manual proxy settings that remain (or direct when there are none).
+function warnPacUnsupported(): void {
+  if (pacWarningShown) return;
+  pacWarningShown = true;
+  console.warn(
+    'This system uses a proxy auto-config (PAC) file or proxy auto-detect, which oobee does not support. ' +
+      'The setting is ignored. Set HTTP_PROXY / HTTPS_PROXY / ALL_PROXY to a proxy address to scan through a proxy.',
+  );
+}
 
 function stripScheme(u: string): string {
   return u.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '');
@@ -258,11 +268,13 @@ function parseMacScutil(): ProxyInfo | null {
 
   const info: ProxyInfo = {};
 
-  // PAC + autodetect
-  if (map['ProxyAutoConfigEnable'] === '1' && map['ProxyAutoConfigURLString']) {
-    info.pacUrl = map['ProxyAutoConfigURLString'].trim();
+  // PAC files and auto-detect are not supported (see the header comment).
+  if (
+    (map['ProxyAutoConfigEnable'] === '1' && map['ProxyAutoConfigURLString']) ||
+    map['ProxyAutoDiscoveryEnable'] === '1'
+  ) {
+    warnPacUnsupported();
   }
-  if (map['ProxyAutoDiscoveryEnable'] === '1') info.autoDetect = true;
 
   // Collect per-protocol creds (Apple keys vary by macOS version)
   const httpUser = pick(map, ['HTTPProxyUsername', 'HTTPUser', 'HTTPUsername']);
@@ -329,7 +341,7 @@ function parseMacScutil(): ProxyInfo | null {
     }
   }
 
-  return (info.pacUrl || info.http || info.https || info.socks || info.autoDetect || info.bypassList) ? info : null;
+  return (info.http || info.https || info.socks || info.bypassList) ? info : null;
 }
 
 /* ============================ Windows (Registry only) ============================ */
@@ -440,12 +452,12 @@ function parseWindowsRegistry(): ProxyInfo | null {
 
   const info: ProxyInfo = {};
   const enabledManual = !!v.ProxyEnable && v.ProxyEnable !== '0' && v.ProxyEnable.toLowerCase() !== '0x0';
-  const enabledAuto   = !!v.AutoDetect && v.AutoDetect !== '0' && v.AutoDetect.toLowerCase() !== '0x0';
-  const anyEnabled    = enabledManual || enabledAuto || !!v.AutoConfigURL;
+  const anyEnabled    = enabledManual;
 
-  // PAC + autodetect (only when something is actually enabled)
-  if (v.AutoConfigURL) info.pacUrl = v.AutoConfigURL.trim(); // PAC stands on its own
-  if (enabledAuto) info.autoDetect = true;                    // autodetect still gated
+  // PAC files and auto-detect are not supported (see the header comment).
+  if (v.AutoConfigURL || (!!v.AutoDetect && v.AutoDetect !== '0' && v.AutoDetect.toLowerCase() !== '0x0')) {
+    warnPacUnsupported();
+  }
 
   // Manual proxies
   if (enabledManual && v.ProxyServer) {
@@ -474,7 +486,7 @@ function parseWindowsRegistry(): ProxyInfo | null {
   const { username, password } = readCredsFromEnv();
   if (username && password) { info.username = username; info.password = password; }
 
-  return (info.pacUrl || info.http || info.https || info.socks || info.autoDetect || info.bypassList) ? info : null;
+  return (info.http || info.https || info.socks || info.bypassList) ? info : null;
 }
 
 /* ============================ Public API ============================ */
@@ -555,39 +567,6 @@ function domainPatternToRegex(pattern: string): string {
 }
 
 /**
- * Build a PAC script that routes only includeList domains through the given proxy,
- * and returns DIRECT for everything else.
- */
-function buildIncludeOnlyPac(proxyServer: string, includeList: string[]): string {
-  // proxyServer is like "http://host:port" or "socks5://host:port"
-  let pacProxy: string;
-  if (proxyServer.startsWith('socks5://')) {
-    pacProxy = `SOCKS5 ${proxyServer.replace('socks5://', '')}`;
-  } else if (proxyServer.startsWith('socks://') || proxyServer.startsWith('socks4://')) {
-    pacProxy = `SOCKS ${proxyServer.replace(/^socks[4]?:\/\//, '')}`;
-  } else {
-    // http:// or https:// → PROXY host:port
-    pacProxy = `PROXY ${proxyServer.replace(/^https?:\/\//, '')}`;
-  }
-
-  // Build JS conditions using shExpMatch (built-in PAC function that supports glob patterns)
-  const conditions = includeList
-    .map(pattern => `shExpMatch(host, ${JSON.stringify(pattern)})`)
-    .join(' || ');
-
-  const pac = [
-    'function FindProxyForURL(url, host) {',
-    `  if (${conditions}) {`,
-    `    return ${JSON.stringify(pacProxy)};`,
-    '  }',
-    '  return "DIRECT";',
-    '}',
-  ].join('\n');
-
-  return pac;
-}
-
-/**
  * Convert an info.socks value to a full proxy server URL.
  * When the value already carries a scheme (e.g. ALL_PROXY=http://..., socks4://...),
  * it is used as-is. Bare host:port values (from scutil) default to socks5://.
@@ -600,7 +579,7 @@ export function proxyInfoToResolution(info: ProxyInfo | null): ProxyResolution {
   if (!info) return { kind: 'none' };
 
   // oobee's own tunnel applies INCLUDE_PROXY and Family DoH itself and needs
-  // credentials, which a PAC script cannot carry, so it always goes manual.
+  // credentials, so it always goes manual.
   if (info.localTunnel && info.http) {
     const settings: ProxySettings = {
       server: `http://${info.http}`,
@@ -611,58 +590,34 @@ export function proxyInfoToResolution(info: ProxyInfo | null): ProxyResolution {
     return { kind: 'manual', settings };
   }
 
-  // If INCLUDE_PROXY is set, generate a PAC that only proxies the listed domains.
+  // INCLUDE_PROXY: only the listed hosts use the proxy; every other host goes
+  // direct. The egress proxy applies this per connection (ProxySettings.include),
+  // so the direct connections are checked like any other.
   //
   // Exception: when FAMILY_DNS is enabled, the local SOCKS5 proxy must see
-  // every hostname so Family DoH filtering applies universally. An include-only
-  // PAC would return DIRECT for non-listed hosts and defeat the filter. In that
-  // case we send all traffic through the local SOCKS5, and INCLUDE_PROXY is
-  // applied inside the SOCKS5 handler to decide worker-tunnel vs. direct-forward.
-  if (info.includeList && info.includeList.length > 0) {
-    if (isFamilyDnsEnabled() && info.socks) {
-      return { kind: 'manual', settings: {
-        server: toSocksServer(info.socks),
-        username: info.username,
-        password: info.password,
-      }};
-    }
-
-    // Determine the proxy server string
-    let proxyServer: string | undefined;
-    if (info.http) proxyServer = `http://${info.http}`;
-    else if (info.https) proxyServer = `http://${info.https}`;
-    else if (info.socks) proxyServer = toSocksServer(info.socks);
-
-    if (proxyServer) {
-      // If credentials exist, embed them for the manual proxy auth
-      // PAC scripts themselves don't carry auth, but Playwright's proxy option can
-      // We use PAC for routing, and if creds are needed, Playwright will prompt or
-      // we set them via the proxy option. Unfortunately Playwright doesn't allow
-      // proxy.username with a PAC, so we embed in the launch arg and rely on
-      // Chromium's built-in auth handler for proxy auth challenges.
-      const pac = buildIncludeOnlyPac(proxyServer, info.includeList);
-      const pacDataUrl = `data:application/x-ns-proxy-autoconfig;base64,${Buffer.from(pac).toString('base64')}`;
-      return { kind: 'pac', pacUrl: pacDataUrl, bypass: info.bypassList };
-    }
-
-    // No direct proxy server was found — the configured proxy is PAC-based or auto-detect only.
-    // INCLUDE_PROXY needs a concrete server address to build a routing PAC script, so it cannot
-    // be applied here. Warn and fall through to use the existing PAC/autodetect as-is.
+  // every hostname so Family DoH filtering applies universally. In that case we
+  // send all traffic through the local SOCKS5, and INCLUDE_PROXY is applied
+  // inside the SOCKS5 handler to decide worker-tunnel vs. direct-forward.
+  const include =
+    info.includeList && info.includeList.length > 0 && !(isFamilyDnsEnabled() && info.socks)
+      ? info.includeList
+      : undefined;
+  if (info.includeList && info.includeList.length > 0 && !info.http && !info.https && !info.socks) {
     console.warn(
       'INCLUDE_PROXY is set but no direct proxy server address was found. ' +
       'INCLUDE_PROXY requires HTTP_PROXY, HTTPS_PROXY, or ALL_PROXY to be set with a direct ' +
-      'server address; it cannot be applied to a PAC URL or auto-detect proxy. ' +
-      'INCLUDE_PROXY will be ignored.',
+      'server address. INCLUDE_PROXY will be ignored.',
     );
   }
 
-  // Prefer manual proxies first (these work with Playwright's proxy option)
+  // Manual proxies work with Playwright's proxy option
   if (info.http) {
     return { kind: 'manual', settings: {
       server: `http://${info.http}`,
       username: info.username,
       password: info.password,
       bypass: info.bypassList,
+      include,
     }};
   }
   if (info.https) {
@@ -671,6 +626,7 @@ export function proxyInfoToResolution(info: ProxyInfo | null): ProxyResolution {
       username: info.username,
       password: info.password,
       bypass: info.bypassList,
+      include,
     }};
   }
   if (info.socks) {
@@ -679,16 +635,9 @@ export function proxyInfoToResolution(info: ProxyInfo | null): ProxyResolution {
       username: info.username,
       password: info.password,
       bypass: info.bypassList,
+      include,
     }};
   }
 
-  // PAC → handle via Chromium args; do NOT try proxy.server = 'pac+...'
-  if (info.pacUrl) {
-    // Minor hardening: prefer 127.0.0.1 over localhost for loopback PAC
-    const pacUrl = info.pacUrl.replace('://localhost', '://127.0.0.1');
-    return { kind: 'pac', pacUrl, bypass: info.bypassList };
-  }
-
-  // Auto-detect not supported directly
   return { kind: 'none' };
 }

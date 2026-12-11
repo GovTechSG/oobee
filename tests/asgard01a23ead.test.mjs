@@ -270,8 +270,6 @@ describe('01a23ead-asgard-0004 redirect hops cannot reach refused hosts', () => 
     assert.match((await withEgressProxy({}, false)).proxy.server, /^http:\/\/127\.0\.0\.1:\d+$/);
     const manual = { proxy: { server: 'http://corp:3128' } };
     assert.match((await withEgressProxy(manual, false)).proxy.server, /^http:\/\/127\.0\.0\.1:\d+$/);
-    const pac = { args: ['--proxy-pac-url=http://corp/pac'] };
-    assert.equal(await withEgressProxy(pac, false), pac);
   });
 });
 
