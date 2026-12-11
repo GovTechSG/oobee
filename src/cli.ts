@@ -24,11 +24,18 @@ import {
   validateFilePath,
   validateCustomFlowLabel,
   isRefusedRedirectTarget,
+  pinRedirectTargetVerdict,
   getUrlCheckMessage,
 } from './constants/common.js';
 import constants, { ScannerTypes } from './constants/constants.js';
 import { cliOptions, messageOptions } from './constants/cliFunctions.js';
 import combineRun from './combine.js';
+import {
+  getOperatorHeaderScope,
+  hasCredentialHeaders,
+  makeHeaderScopeMatcher,
+  splitAuthHeaders,
+} from './crawlers/commonCrawlerFunc.js';
 import { Answers } from './index.js';
 import { consoleLogger } from './logs.js';
 import { getLanguage, setLanguage } from './i18n/index.js';
@@ -255,6 +262,37 @@ const scanInit = async (argvs: Answers): Promise<string> => {
         cleanUpAndExit(statuses.systemError.code);
         return;
       }
+      // Crawlers bind credentials to data.url, so adopting a redirect target
+      // outside the entry's header scope (another site, or https -> http)
+      // would hand the operator's credentials to that host.
+      const headerScope = getOperatorHeaderScope();
+      const inCredentialScope = makeHeaderScopeMatcher(
+        data.entryUrl,
+        headerScope === 'origin' ? 'origin' : 'site',
+      );
+      // Authorization is bound to the exact entry origin, so a redirect to
+      // another origin (even same-site) must not inherit it.
+      const hasAuthorization = Boolean(splitAuthHeaders(data.extraHTTPHeaders).authHeader);
+      const sameOrigin = (() => {
+        try {
+          return new URL(res.url).origin === new URL(data.entryUrl).origin;
+        } catch {
+          return false;
+        }
+      })();
+      if (
+        res.url !== data.entryUrl &&
+        hasCredentialHeaders(data.extraHTTPHeaders) &&
+        (!inCredentialScope(res.url) || (hasAuthorization && !sameOrigin))
+      ) {
+        const msg =
+          'Refusing to scan: entry URL redirected to a different site or origin while credentials are configured. Scan the final URL directly instead.';
+        printMessage([msg], messageOptions);
+        consoleLogger.info(`${msg} (${res.url})`);
+        cleanUpAndExit(statuses.systemError.code);
+        return;
+      }
+      await pinRedirectTargetVerdict(data.entryUrl, res.url);
       data.entryUrl = res.url;
       data.url = res.url;
     }

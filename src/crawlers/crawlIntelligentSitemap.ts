@@ -8,13 +8,15 @@ import crawlDomain from './crawlDomain.js';
 import crawlSitemap from './crawlSitemap.js';
 import { ViewportSettingsClass } from '../combine.js';
 import {
-  getPlaywrightLaunchOptions,
+  getEgressLaunchOptions,
   getSitemapsFromRobotsTxt,
   initModifiedUserAgent,
   launchPersistentSafeContext,
   isRefusedRedirectTarget,
   isRefusedNavigation,
+  isEntryInternal,
 } from '../constants/common.js';
+import { addUrlGuardScript } from './guards/urlGuard.js';
 import { register } from '../utils.js';
 
 const crawlIntelligentSitemap = async (
@@ -65,7 +67,10 @@ const crawlIntelligentSitemap = async (
     const homeUrl = getHomeUrl(link);
     let sitemapLink = '';
 
-    const launchOptions = getPlaywrightLaunchOptions(browser);
+    // The probe only needs a status code, so run with JavaScript off and route
+    // through the egress proxy and URL guard like the robots.txt fetch does.
+    const entryIsInternal = await isEntryInternal(url);
+    const launchOptions = await getEgressLaunchOptions(browser, entryIsInternal);
     const { authHeader, nonAuthHeaders, httpCredentials } = splitAuthHeaders(extraHTTPHeaders, link);
     let context;
     let browserInstance;
@@ -81,6 +86,7 @@ const crawlIntelligentSitemap = async (
       const effectiveUserDataDirectory = userDataDirectory || '';
       context = await launchPersistentSafeContext(effectiveUserDataDirectory, {
         ...launchOptions,
+        javaScriptEnabled: false,
         ...(httpCredentials && { httpCredentials }),
         ...(process.env.OOBEE_USER_AGENT && { userAgent: process.env.OOBEE_USER_AGENT }),
       });
@@ -89,6 +95,7 @@ const crawlIntelligentSitemap = async (
       browserInstance = await constants.launcher.launch(launchOptions);
       register(browserInstance as unknown as { close: () => Promise<void> });
       context = await browserInstance.newContext({
+        javaScriptEnabled: false,
         ...(httpCredentials && { httpCredentials }),
         ...(process.env.OOBEE_USER_AGENT && { userAgent: process.env.OOBEE_USER_AGENT }),
       });
@@ -100,6 +107,11 @@ const crawlIntelligentSitemap = async (
     if (nonAuthHeaders) {
       await addScopedHeaderRoute(context, link, nonAuthHeaders);
     }
+    // Registered after the credential routes so it runs first.
+    addUrlGuardScript(context, {
+      fallbackUrl: link,
+      refuseNavigation: (target: string) => isRefusedRedirectTarget(url, target),
+    });
 
     const page = await context.newPage();
 
@@ -199,6 +211,7 @@ const crawlIntelligentSitemap = async (
   // and a single request queue. The shared queue gives us Crawlee's built-in
   // uniqueKey dedup across phases for free — a URL enqueued in phase 1 won't be
   // re-enqueued in phase 2.
+  const sharedScannedSitemaps = new Set<string>();
   for (let i = 0; i < sitemapUrls.length; i += 1) {
     const currentSitemapUrl = sitemapUrls[i];
     if (urlsCrawled.scanned.length >= maxRequestsPerCrawl) break;
@@ -233,6 +246,7 @@ const crawlIntelligentSitemap = async (
       crawledFromLocalFile: false,
       scanDuration: scanDuration > 0 ? remainingDuration : 0,
       ruleset,
+      scannedSitemapsFromIntelligent: sharedScannedSitemaps,
     });
   }
 

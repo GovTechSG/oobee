@@ -12,6 +12,7 @@ import {
   shouldSkipClickDueToDisallowedHref,
   shouldSkipDueToUnsupportedContent,
   splitAuthHeaders,
+  addAuthRouteHandler,
   addScopedHeaderRoute,
   getOperatorHeaderScope,
   hasCredentialHeaders,
@@ -29,25 +30,28 @@ import constants, {
   FileTypes,
 } from '../constants/constants.js';
 import {
-  getPlaywrightLaunchOptions,
+  getEgressLaunchOptions,
   isBlacklistedFileExtensions,
   isSkippedUrl,
   isDisallowedInRobotsTxt,
   getUrlsFromRobotsTxt,
   waitForPageLoaded,
   PAGE_GONE_ERROR_RE,
-  isInternalOrLoopbackUrl,
+  isEntryInternal,
   isLinkLocalOrMetadataUrl,
   makeHostKindCache,
   isRefusedHostKind,
+  classifyUrlHost,
   classifyServerAddress,
   getDirectServerAddr,
   getResponseHopUrls,
+  clonedProfileHasCookies,
 } from '../constants/common.js';
 import { areLinksEqual, isFollowStrategy, isSameHostname, normUrl, register } from '../utils.js';
 import {
   handlePdfDownload,
   runPdfScan,
+  waitForPdfDownloads,
   mapPdfScanResults,
   doPdfScreenshots,
 } from './pdfScanFunc.js';
@@ -471,7 +475,7 @@ const crawlDomain = async ({
 
   // Bind Basic-auth credentials to the entry URL's origin so Playwright
   // won't auto-attach them after a cross-origin redirect (credential leak).
-  const { nonAuthHeaders, httpCredentials } = splitAuthHeaders(extraHTTPHeaders, url);
+  const { authHeader, nonAuthHeaders, httpCredentials } = splitAuthHeaders(extraHTTPHeaders, url);
 
   // Never send caller-supplied credentials to a server whose certificate
   // couldn't be validated (asgard-0004). Matches the crawlSitemap /
@@ -481,7 +485,11 @@ const crawlDomain = async ({
   // broken certs.
   // asgard-0008 (2026-10-09 scan): Cookie / API-key style headers are
   // credentials too, so they also keep TLS validation on.
-  const hasCredentials = !!httpCredentials || hasCredentialHeaders(extraHTTPHeaders);
+  // A cloned profile with copied cookies counts too (01a263a3-asgard-0002).
+  const hasCredentials =
+    !!httpCredentials ||
+    hasCredentialHeaders(extraHTTPHeaders) ||
+    clonedProfileHasCookies(userDataDirectory);
   const scopeOperatorHeaders = getOperatorHeaderScope() !== 'all';
   const scopedHeaderContexts = new WeakSet<BrowserContext>();
   const allowInsecureTls =
@@ -503,7 +511,7 @@ const crawlDomain = async ({
   //  - loopback / RFC1918 / CGNAT / ULA: refused only when the entry URL is
   //    itself public, i.e. a public site trying to pivot the browser inward.
   //    OOBEE_ALLOW_INTERNAL_TARGETS=1 still lifts the private-range part.
-  const entryIsInternal = await isInternalOrLoopbackUrl(url);
+  const entryIsInternal = await isEntryInternal(url);
   // One DNS lookup per host per page, shared by the before-load check and the
   // after-load hop checks of the same request (WeakMap on the Request, never
   // reused across pages).
@@ -521,6 +529,10 @@ const crawlDomain = async ({
     // Non-http(s) targets are rejected separately by ALLOWED_NAV_PROTOCOLS.
     return isRefusedHostKind(kind, entryIsInternal);
   };
+  // Fresh lookup, for checks after load: reusing the pre-navigation verdict
+  // would let a host that rebound to an internal address pass.
+  const isRefusedEgressUrlNow = async (target: string): Promise<boolean> =>
+    isRefusedHostKind(await classifyUrlHost(target), entryIsInternal);
   const isRefusedServerAddress = (remoteIp: string): boolean => {
     const kind = classifyServerAddress(remoteIp);
     return kind === 'metadata' || (kind === 'internal' && !entryIsInternal);
@@ -534,7 +546,7 @@ const crawlDomain = async ({
       httpClient,
       launchContext: {
         launcher: constants.launcher,
-        launchOptions: getPlaywrightLaunchOptions(browser),
+        launchOptions: await getEgressLaunchOptions(browser, entryIsInternal),
       },
       retryOnBlocked: false,
       // Crawlee's session pool treats 401/403/429 as "blocked" by default: it
@@ -571,24 +583,18 @@ const crawlDomain = async ({
       requestQueue,
       maxRequestRetries: 3,
       preNavigationHooks: [
-        // asgard-0008: preNavigationHooks copies its headers onto
-        // request.headers, which Crawlee applies page-wide. When scoping, give
-        // it only Authorization (already origin-gated) and attach the rest
-        // per request within the entry site.
-        ...preNavigationHooks(
-          scopeOperatorHeaders
-            ? Object.fromEntries(
-                Object.entries(extraHTTPHeaders || {}).filter(([k]) => k.toLowerCase() === 'authorization'),
-              )
-            : extraHTTPHeaders,
-          url,
-        ),
+        // asgard-0008: preNavigationHooks applies its headers page-wide, so
+        // when scoping it gets none. Authorization is attached per request for
+        // the exact entry origin only (01a23ead-asgard-0001), the other
+        // operator headers per request within the entry site.
+        ...preNavigationHooks(scopeOperatorHeaders ? {} : extraHTTPHeaders),
         async ({ page }) => {
-          if (!scopeOperatorHeaders || !nonAuthHeaders) return;
+          if (!authHeader && !(scopeOperatorHeaders && nonAuthHeaders)) return;
           const ctx = page.context();
           if (scopedHeaderContexts.has(ctx)) return;
           scopedHeaderContexts.add(ctx);
-          await addScopedHeaderRoute(ctx, url, nonAuthHeaders);
+          await addAuthRouteHandler(ctx, url, authHeader);
+          if (scopeOperatorHeaders) await addScopedHeaderRoute(ctx, url, nonAuthHeaders);
         },
         // Renderer crashes are almost always OOM; let the controller shed load.
         async ({ page, request }) => {
@@ -604,7 +610,7 @@ const crawlDomain = async ({
             const ctx = page.context();
             if (guardedContexts.has(ctx)) return;
             guardedContexts.add(ctx);
-            addUrlGuardScript(ctx, { fallbackUrl: url });
+            addUrlGuardScript(ctx, { fallbackUrl: url, refuseNavigation: isRefusedEgressUrlNow });
           };
         })(),
         async ({ request }) => {
@@ -757,7 +763,7 @@ const crawlDomain = async ({
           if (response) {
             let refusedAt: string | null = null;
             for (const hopUrl of getResponseHopUrls(response, actualUrl)) {
-              if (await isRefusedEgressUrl(hopUrl, request)) {
+              if (await isRefusedEgressUrlNow(hopUrl)) {
                 refusedAt = hopUrl;
                 break;
               }
@@ -805,6 +811,15 @@ const crawlDomain = async ({
 
           // Second-pass requests: only do click-discovery, skip scanning
           if (request.label?.startsWith('__clickpass__')) {
+            // The duration check below is never reached for click-pass requests
+            // (01a25b21-asgard-0003).
+            if (scanDuration > 0 && Date.now() - crawlStartTime > scanDuration * 1000) {
+              console.log(`Crawl duration of ${scanDuration}s exceeded. Aborting website crawl.`);
+              durationExceeded = true;
+              isAbortingScanNow = true;
+              activeCrawler.autoscaledPool.abort();
+              return;
+            }
             await enqueueProcess(page, enqueueLinks, browserContext);
             return;
           }
@@ -867,6 +882,10 @@ const crawlDomain = async ({
               });
               return;
             }
+            // PDFs spend from the same page budget as HTML pages. The slot is
+            // reserved now so concurrent downloads cannot overshoot, and given back
+            // if the download does not end up scanned.
+            if (!rateController.claimSlot()) return;
             const { pdfFileName, url: downloadedPdfUrl } = handlePdfDownload(
               randomToken,
               pdfDownloads,
@@ -875,6 +894,16 @@ const crawlDomain = async ({
               urlsCrawled,
               session,
               entryIsInternal,
+              {
+                onScanned: () => {
+                  if (rateController.isLimitReached()) {
+                    isAbortingScanNow = true;
+                    activeCrawler.autoscaledPool?.abort();
+                  }
+                },
+                onNotScanned: () => rateController.releaseSlot(),
+              },
+              allowInsecureTls,
             );
 
             uuidToPdfMapping[pdfFileName] = downloadedPdfUrl;
@@ -1051,6 +1080,24 @@ const crawlDomain = async ({
               return;
             }
 
+            // The page may have navigated itself during the scan; the route
+            // guard blocks refused hosts, this re-checks before reading content.
+            const refuseMovedPage = async (movedTo: string): Promise<boolean> => {
+              if (!movedTo || movedTo === actualUrl || !(await isRefusedEgressUrlNow(movedTo))) {
+                return false;
+              }
+              consoleLogger.warn(`Refusing content from internal address ${movedTo} (${request.url})`);
+              urlsCrawled.userExcluded.push({
+                url: request.url,
+                pageTitle: request.url,
+                actualUrl: request.url,
+                metadata: STATUS_CODE_METADATA[1],
+                httpStatusCode: 1,
+              });
+              return true;
+            };
+            if (await refuseMovedPage(page.url())) return;
+
             await capturePageData(page, actualUrl, randomToken);
 
             // Detect JS redirects that fire during/after axe scan.
@@ -1067,6 +1114,7 @@ const crawlDomain = async ({
               page.off('framenavigated', onFrameNavigated);
 
               const postScanUrl = navigatedToUrl || page.url();
+              if (await refuseMovedPage(postScanUrl)) return;
               if (postScanUrl && postScanUrl !== 'about:blank' && !isFollowStrategy(postScanUrl, request.url, strategy)) {
                 urlsCrawled.notScannedRedirects.push({
                   fromUrl: request.url,
@@ -1235,6 +1283,11 @@ const crawlDomain = async ({
           (error instanceof Error ? error.message : typeof error === 'string' ? error : '') ||
           request.errorMessages?.join('; ') ||
           response?.statusText() || '';
+        if (scanDuration > 0 && Date.now() - crawlStartTime > scanDuration * 1000) {
+          durationExceeded = true;
+          isAbortingScanNow = true;
+          crawler.autoscaledPool?.abort();
+        }
         if (isAbortingScanNow) {
           return;
         }
@@ -1395,9 +1448,25 @@ const crawlDomain = async ({
   // the container's SIGKILL lands mid-write and produces a corrupted results.zip.
   registerCrawler(crawler);
   const stopEnforcer = startConcurrencyEnforcer('domain', () => crawler.autoscaledPool, rateController);
+  // Real timer: the per-request check only runs after a successful navigation,
+  // so failing or hanging requests could keep the crawl past the cap
+  // (01a25a5c-asgard-0004).
+  const deadlineTimer =
+    scanDuration > 0
+      ? setTimeout(
+          () => {
+            console.log(`Crawl duration of ${scanDuration}s exceeded. Aborting website crawl.`);
+            durationExceeded = true;
+            isAbortingScanNow = true;
+            crawler.autoscaledPool?.abort();
+          },
+          Math.max(0, crawlStartTime + scanDuration * 1000 - Date.now()),
+        )
+      : null;
   try {
     await crawler.run();
   } finally {
+    if (deadlineTimer) clearTimeout(deadlineTimer);
     stopEnforcer();
     // Always unregister and clear the idle watchdog, even if crawler.run()
     // threw — otherwise the click-pass loop below could inherit a stale
@@ -1480,13 +1549,30 @@ const crawlDomain = async ({
       // during this pass can still abort the pool cleanly.
       registerCrawler(crawler);
       const stopClickPassEnforcer = startConcurrencyEnforcer('domain-clickpass', () => crawler.autoscaledPool, rateController);
+      // Real deadline timer for this pass: the first run's timer was cleared, and
+      // click-pass requests can run long without hitting a per-request check
+      // (01a25b21-asgard-0003).
+      const clickPassDeadlineTimer =
+        scanDuration > 0
+          ? setTimeout(
+              () => {
+                console.log(`Crawl duration of ${scanDuration}s exceeded. Aborting website crawl.`);
+                durationExceeded = true;
+                isAbortingScanNow = true;
+                crawler.autoscaledPool?.abort();
+              },
+              Math.max(0, crawlStartTime + scanDuration * 1000 - Date.now()),
+            )
+          : null;
       try {
         await crawler.run();
       } finally {
+        if (clickPassDeadlineTimer) clearTimeout(clickPassDeadlineTimer);
         stopClickPassEnforcer();
         unregisterCrawler(crawler);
         clearInterval(clickPassIdleCheck);
       }
+      if (durationExceeded) break;
       // Break out of the do/while explicitly on shutdown. Without the break,
       // the loop condition (`urlsCrawled.scanned.length > prevScannedCount`)
       // might still be true after a signal-triggered abort, and we'd start
@@ -1502,10 +1588,11 @@ const crawlDomain = async ({
 
   if (pdfDownloads.length > 0) {
     // wait for pdf downloads to complete
-    await Promise.all(pdfDownloads);
+    const pdfDeadlineMs = scanDuration > 0 ? crawlStartTime + scanDuration * 1000 : 0;
+    await waitForPdfDownloads(pdfDownloads, pdfDeadlineMs);
 
     // scan and process pdf documents
-    await runPdfScan(randomToken);
+    await runPdfScan(randomToken, pdfDeadlineMs);
 
     // transform result format
     const pdfResults = await mapPdfScanResults(randomToken, uuidToPdfMapping);

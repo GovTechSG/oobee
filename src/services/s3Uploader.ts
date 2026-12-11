@@ -114,7 +114,12 @@ export const uploadFileToS3 = async (
   // a Node Readable as Body and streams it to S3 without buffering the
   // whole file in process memory.
   const fileStream = fs.createReadStream(localFilePath);
-  const contentType = mime.lookup(localFilePath) || 'application/octet-stream';
+  const detectedType = mime.lookup(localFilePath) || 'application/octet-stream';
+  // Captured page DOMs are raw scanned-site markup; served as text/html from
+  // the report origin they would run the scanned site's scripts there.
+  const isCapturedMarkup =
+    /(^|\/)pageDOMs\//.test(s3Key) && /(html|xml|svg)/i.test(String(detectedType));
+  const contentType = isCapturedMarkup ? 'text/plain; charset=utf-8' : detectedType;
   const { size: contentLength } = fs.statSync(localFilePath);
 
   const uploadParams: PutObjectCommandInput = {
@@ -122,6 +127,7 @@ export const uploadFileToS3 = async (
     Key: s3Key,
     Body: fileStream,
     ContentType: contentType,
+    ...(isCapturedMarkup && { ContentDisposition: 'attachment' }),
     ContentLength: contentLength,
     ...(metadata && { Metadata: metadata }),
   };

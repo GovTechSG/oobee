@@ -266,6 +266,10 @@
     return t(`common.category.${category}`);
   }
 
+  function toSafeDomId(value) {
+    return String(value).replace(/[^a-zA-Z0-9_-]/g, '_');
+  }
+
   function escapeHtmlStringForArg(string) {
     // The output of this function is inlined verbatim into a single-quoted
     // JavaScript string literal that lives inside an HTML onClick attribute

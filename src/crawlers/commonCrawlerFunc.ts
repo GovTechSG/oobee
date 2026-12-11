@@ -16,7 +16,7 @@ import {
   resolveNodeTarget,
   takeScreenshotForHTMLElements,
 } from '../screenshotFunc/htmlScreenshotFunc.js';
-import { isFilePath, waitForMainThreadIdle } from '../constants/common.js';
+import { isFilePath, isInternalOrLoopbackUrl, waitForMainThreadIdle } from '../constants/common.js';
 import { extractAndGradeText } from './custom/extractAndGradeText.js';
 import { ItemsInfo } from '../mergeAxeResults.js';
 import { evaluateAltText } from './custom/evaluateAltText.js';
@@ -27,7 +27,7 @@ import { findElementByCssSelector } from './custom/findElementByCssSelector.js';
 import { getAxeConfiguration } from './custom/getAxeConfiguration.js';
 import { flagUnlabelledClickableElements } from './custom/flagUnlabelledClickableElements.js';
 import xPathToCss from './custom/xPathToCss.js';
-import type { Response as PlaywrightResponse } from 'playwright';
+import type { Response as PlaywrightResponse, Request as PlaywrightRequest } from 'playwright';
 import fs from 'fs';
 import { ensureAndInjectSafeBrowsing } from '../safeBrowsingProfile.js';
 import path from 'path';
@@ -827,6 +827,10 @@ const targetToXpath = (target: NodeResult['target']): string | null => {
     .join(' ');
 };
 
+const AXE_CONFORMANCE_TAG = /^(?:wcag\d+a{0,3}(?:-obsolete)?|best-practice)$/;
+
+const AXE_RULE_ID = /^[a-z0-9-]{1,100}$/i;
+
 export const filterAxeResults = (
   results: AxeResultsWithScreenshot,
   pageTitle: string,
@@ -845,7 +849,11 @@ export const filterAxeResults = (
 
     if (rule === 'frame-tested') return;
 
-    const conformance = tags.filter(tag => tag.startsWith('wcag') || tag === 'best-practice');
+    // Rule ids come back from the page realm and end up in report markup, so drop any odd shapes.
+    if (typeof rule !== 'string' || !AXE_RULE_ID.test(rule)) return;
+
+    // Tags come back from the page realm, so only real axe tag shapes are kept.
+    const conformance = tags.filter(tag => AXE_CONFORMANCE_TAG.test(tag));
 
     // handle rare cases where conformance level is not the first element
     const wcagRegex = /^wcag\d+a+$/;
@@ -863,8 +871,16 @@ export const filterAxeResults = (
     }
 
     const addTo = (category: ResultCategory, node: NodeResultWithScreenshot) => {
-      const { html, failureSummary, screenshotPath, target, impact: axeImpact, parentHtml } = node;
-      if (!(rule in category.rules)) {
+      const { html, failureSummary, target, impact: axeImpact, parentHtml } = node;
+      // The axe result comes from the scanned page's realm, so screenshotPath may
+      // be page-controlled. Accept only the generated element-screenshot name
+      // (01a25ace-asgard-0004).
+      const screenshotPath =
+        typeof node.screenshotPath === 'string' &&
+        /^elemScreenshots\/html\/[a-f0-9]{64}\.jpeg$/.test(node.screenshotPath)
+          ? node.screenshotPath
+          : undefined;
+      if (!Object.prototype.hasOwnProperty.call(category.rules, rule)) {
         category.rules[rule] = {
           description,
           axeImpact,
@@ -934,12 +950,14 @@ export const filterAxeResults = (
     const { id: rule, help: description, impact: axeImpact, helpUrl, tags, nodes } = item;
 
     if (rule === 'frame-tested') return;
+    if (typeof rule !== 'string' || !AXE_RULE_ID.test(rule)) return;
 
-    const conformance = tags.filter(tag => tag.startsWith('wcag') || tag === 'best-practice');
+    // Tags come back from the page realm, so only real axe tag shapes are kept.
+    const conformance = tags.filter(tag => AXE_CONFORMANCE_TAG.test(tag));
 
     nodes.forEach(node => {
       const { html, target } = node;
-      if (!(rule in passed.rules)) {
+      if (!Object.prototype.hasOwnProperty.call(passed.rules, rule)) {
         passed.rules[rule] = {
           description,
           axeImpact,
@@ -1753,58 +1771,18 @@ export const createCrawleeSubFolders = async (
   return { dataset, requestQueue };
 };
 
-export const preNavigationHooks = (
-  extraHTTPHeaders: Record<string, string>,
-  entryUrl?: string,
-) => {
-  // Resolve the entry origin once. splitAuthHeaders binds Basic credentials
-  // to this origin via Playwright's httpCredentials.origin so the browser
-  // refuses to auto-attach them after a cross-origin redirect. The
-  // Authorization header carries no such binding — if we attach it to
-  // ``request.headers`` unconditionally the crawler will send it to every
-  // navigation, including cross-origin redirects and off-scope subdomains,
-  // leaking the operator's bearer/basic token to attacker-controlled hosts.
-  // Compute the entry origin here so the per-request hook can drop the
-  // Authorization header whenever it would cross that boundary.
-  const entryOrigin = (() => {
-    if (!entryUrl) return undefined;
-    try {
-      return new URL(entryUrl).origin;
-    } catch {
-      return undefined;
-    }
-  })();
-
+export const preNavigationHooks = (extraHTTPHeaders: Record<string, string>) => {
+  // Crawlee applies request.headers with page.setExtraHTTPHeaders, i.e. to
+  // every request the page makes: third-party sub-resources and redirect hops
+  // included. Authorization therefore never goes through here; callers attach
+  // it per request with addAuthRouteHandler (exact entry origin).
+  const pageHeaders = Object.fromEntries(
+    Object.entries(extraHTTPHeaders || {}).filter(([k]) => k.toLowerCase() !== 'authorization'),
+  );
   return [
     async (crawlingContext: CrawlingContext, gotoOptions: PlaywrightGotoOptions) => {
-      if (extraHTTPHeaders && Object.keys(extraHTTPHeaders).length > 0) {
-        let headersForRequest = extraHTTPHeaders;
-        // Same-origin Authorization only. If the entry origin was unknown
-        // (older callers), fall through to defense-in-depth: drop
-        // Authorization entirely rather than leak it — the credential must
-        // instead flow via httpCredentials + addAuthRouteHandler which
-        // enforce their own same-origin bounds.
-        const hasAuthHeader = Object.keys(extraHTTPHeaders).some(
-          k => k.toLowerCase() === 'authorization',
-        );
-        if (hasAuthHeader) {
-          let sameOrigin = false;
-          if (entryOrigin) {
-            try {
-              sameOrigin = new URL(crawlingContext.request.url).origin === entryOrigin;
-            } catch {
-              sameOrigin = false;
-            }
-          }
-          if (!sameOrigin) {
-            const filtered: Record<string, string> = {};
-            for (const [k, v] of Object.entries(extraHTTPHeaders)) {
-              if (k.toLowerCase() !== 'authorization') filtered[k] = v;
-            }
-            headersForRequest = filtered;
-          }
-        }
-        crawlingContext.request.headers = headersForRequest;
+      if (Object.keys(pageHeaders).length > 0) {
+        crawlingContext.request.headers = pageHeaders;
       }
       // Use domcontentloaded — fires as soon as the DOM is parsed, before
       // images/stylesheets/network requests settle. This avoids indefinite
@@ -1825,23 +1803,28 @@ export const preNavigationHooks = (
  * Auth headers (Authorization) must only be sent to same-origin requests to avoid CORS preflight failures.
  * Non-auth headers are safe to set globally on the browser context.
  *
- * If `entryUrl` is provided, Basic credentials are bound to that entry URL's
- * origin via Playwright's httpCredentials.origin option so the browser will
- * refuse to auto-attach them on redirects to a different origin.
+ * Basic credentials are bound to the http(s) `entryUrl`'s origin via
+ * Playwright's httpCredentials.origin option so the browser will refuse to
+ * auto-attach them on redirects to a different origin; without one they are null.
  */
 export const splitAuthHeaders = (
   extraHTTPHeaders?: Record<string, string>,
   entryUrl?: string,
 ) => {
-  const { Authorization, ...nonAuthHeaders } = extraHTTPHeaders || {};
-  const credentialOrigin = (() => {
-    if (!entryUrl) return undefined;
-    try {
-      return new URL(entryUrl).origin;
-    } catch {
-      return undefined;
+  // Header names are case-insensitive; `-m "authorization Bearer x"` must not
+  // fall into nonAuthHeaders and get sent site-wide.
+  let Authorization: string | undefined;
+  const nonAuthHeaders: Record<string, string> = {};
+  for (const [k, v] of Object.entries(extraHTTPHeaders || {})) {
+    if (k.toLowerCase() === 'authorization') {
+      if (Authorization === undefined || k === 'Authorization') Authorization = v;
+    } else {
+      nonAuthHeaders[k] = v;
     }
-  })();
+  }
+  // Basic credentials without an http(s) origin (no entry URL, a local file
+  // path, file:) would be answered to any host's 401 challenge, so drop them.
+  const credentialOrigin = entryUrl ? isHttpOrigin(entryUrl) : null;
   return {
     authHeader: Authorization || null,
     nonAuthHeaders: Object.keys(nonAuthHeaders).length > 0 ? nonAuthHeaders : null,
@@ -1849,13 +1832,12 @@ export const splitAuthHeaders = (
       if (!Authorization?.startsWith('Basic ')) return null;
       const decoded = Buffer.from(Authorization.slice(6), 'base64').toString();
       const colonIdx = decoded.indexOf(':');
-      if (colonIdx <= 0) return null;
-      const creds: { username: string; password: string; origin?: string } = {
+      if (colonIdx <= 0 || !credentialOrigin) return null;
+      return {
         username: decoded.slice(0, colonIdx),
         password: decoded.slice(colonIdx + 1),
+        origin: credentialOrigin,
       };
-      if (credentialOrigin) creds.origin = credentialOrigin;
-      return creds;
     })(),
   };
 };
@@ -1883,10 +1865,14 @@ export const makeHeaderScopeMatcher = (
   scope: OperatorHeaderScope = getOperatorHeaderScope(),
 ): ((target: string) => boolean) => {
   if (scope === 'all') return () => true;
-  let entry: { origin: string; site: string } | null = null;
+  let entry: { origin: string; protocol: string; site: string } | null = null;
   try {
     const u = new URL(entryUrl);
-    entry = { origin: u.origin, site: getDomain(u.hostname, { allowPrivateDomains: true }) || u.hostname };
+    entry = {
+      origin: u.origin,
+      protocol: u.protocol,
+      site: getDomain(u.hostname, { allowPrivateDomains: true }) || u.hostname,
+    };
   } catch {
     entry = null;
   }
@@ -1896,6 +1882,8 @@ export const makeHeaderScopeMatcher = (
       const u = new URL(target);
       if (scope === 'origin') return u.origin === entry.origin;
       if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+      // An https scan must never send operator headers over cleartext http.
+      if (entry.protocol === 'https:' && u.protocol !== 'https:') return false;
       return (getDomain(u.hostname, { allowPrivateDomains: true }) || u.hostname) === entry.site;
     } catch {
       return false;
@@ -1903,37 +1891,196 @@ export const makeHeaderScopeMatcher = (
   };
 };
 
-// Header names that carry a credential. Their presence keeps TLS validation
-// on, exactly like an Authorization header.
-const CREDENTIAL_HEADER_RE = /^(authorization|proxy-authorization|cookie|x-api-key|api-key|apikey|x-auth-token|x-access-token|x-csrf-token|x-xsrf-token)$/i;
+// -m headers are documented as authentication headers, so any name outside this
+// small set of content-negotiation headers counts as a credential: it keeps TLS
+// validation on and blocks adopting a cross-site redirect target.
+const NON_CREDENTIAL_HEADER_RE = /^(accept|accept-language|accept-encoding|user-agent)$/i;
 export const hasCredentialHeaders = (headers?: Record<string, string> | null): boolean =>
-  Object.keys(headers || {}).some(k => CREDENTIAL_HEADER_RE.test(k) || /token|secret|session/i.test(k));
+  Object.keys(headers || {}).some(k => !NON_CREDENTIAL_HEADER_RE.test(k.trim()));
 
-// Attaches `headers` only to requests inside the entry URL's scope. Uses
-// route.fallback() so later-registered handlers (auth, URL guard) still run.
+// Chromium re-sends route.fallback({ headers }) overrides on every redirect
+// hop, so credentialed requests are fetched with maxRedirects: 0 and fulfilled;
+// the browser then follows any 3xx as a fresh, uncredentialed request.
+// A fulfilled request skips the remaining handlers, so all credential
+// contributors share one route per context, registered before the URL guard.
+type HeaderContributor = (url: string) => Record<string, string> | null;
+const headerContributors = new WeakMap<BrowserContext, HeaderContributor[]>();
+const CREDENTIAL_FETCH_TIMEOUT_MS = 60_000;
+
+// Pages opened by page script (window.open, target=_blank). Playwright's
+// Page.opener() returns null once the opener is closed, so a popup is recorded
+// when its opener emits 'popup' rather than inferred from opener() later.
+const popupPages = new WeakSet<Page>();
+const trackPopups = (context: BrowserContext): void => {
+  const track = (page: Page) => {
+    page.on('popup', popup => popupPages.add(popup));
+  };
+  for (const page of context.pages()) track(page);
+  context.on('page', page => {
+    track(page);
+    // opener() is set at creation; read it now, before script can close the opener.
+    page
+      .opener()
+      .then(opener => {
+        if (opener) popupPages.add(page);
+      })
+      .catch(() => {});
+  });
+};
+
+const mergeHeaders = (base: Record<string, string>, extra: Record<string, string>) => {
+  const merged: Record<string, string> = { ...base };
+  for (const [k, v] of Object.entries(extra)) {
+    for (const existing of Object.keys(merged)) {
+      if (existing.toLowerCase() === k.toLowerCase()) delete merged[existing];
+    }
+    merged[k] = v;
+  }
+  return merged;
+};
+
+const documentUrl = (start: Frame | null): string => {
+  // about:blank / srcdoc frames run with the origin of the frame that made them.
+  let frame = start;
+  while (frame && !/^https?:/i.test(frame.url())) frame = frame.parentFrame();
+  return frame?.url() ?? '';
+};
+
+// Documents that could have started the request; credentials are added only
+// when every one is in the contributor's scope. null only for a top-level
+// navigation of a blank page (the crawler's own page.goto). A top-level
+// navigation started from an already loaded document is attributed to that
+// document (01a25de4-asgard-0003), so page script cannot make the scanner
+// attach operator credentials. '' (never in scope) when the initiator is
+// unknown or opaque: a worker's request, a popup, or Origin: null.
+const requestInitiators = async (request: PlaywrightRequest): Promise<string[] | null> => {
+  let frame: Frame;
+  try {
+    frame = request.frame();
+  } catch {
+    return [''];
+  }
+  const parent = frame.parentFrame();
+  const navigation = request.isNavigationRequest();
+  if (navigation && !parent) {
+    // Any frame of the page (or of the opener, for a popup) may have started a
+    // top-level navigation (target=_top, window.open), and Playwright does not
+    // say which. Credit it to every document in that page, so a cross-origin
+    // iframe cannot borrow the main document's scope (01a25fba-asgard-0005).
+    const pageDocuments = (page: Page): string[] => page.frames().map(f => documentUrl(f));
+    const withOrigin = (urls: string[]): string[] => {
+      const { origin } = request.headers();
+      if (origin !== undefined) urls.push(origin === 'null' ? '' : origin);
+      return urls;
+    };
+    const current = frame.url();
+    if (/^https?:/i.test(current)) {
+      return withOrigin([...new Set([current, ...pageDocuments(frame.page())])]);
+    }
+    if (current !== '' && current !== 'about:blank') return [''];
+    // A blank top-level frame is either the crawler's fresh page or a popup
+    // whose opener's script may have started the navigation.
+    let opener: Page | null;
+    try {
+      opener = (await frame.page()?.opener()) ?? null;
+    } catch {
+      return [''];
+    }
+    if (!opener) {
+      // No live opener: either the crawler's own page, or a popup whose opener
+      // was closed by script. Only the former may be credited as the crawler's
+      // (01a263a3-asgard-0001). Page.opener() is null for both cases.
+      const { origin } = request.headers();
+      if (origin !== undefined) return [''];
+      return popupPages.has(frame.page()) ? [''] : null;
+    }
+    // A popup's opening frame is unknown, and so is its own opener chain.
+    if (await opener.opener().catch(() => null)) return [''];
+    return withOrigin([...new Set(pageDocuments(opener))]);
+  }
+  const initiators = [documentUrl(frame)];
+  // A sub-frame navigation is started by the frame itself or by its embedder.
+  if (navigation) initiators.push(documentUrl(parent));
+  const { origin } = request.headers();
+  if (origin !== undefined) initiators.push(origin === 'null' ? '' : origin);
+  return initiators;
+};
+
+const addCredentialHeaderContributor = async (
+  context: BrowserContext,
+  contributor: HeaderContributor,
+): Promise<void> => {
+  const existing = headerContributors.get(context);
+  if (existing) {
+    existing.push(contributor);
+    return;
+  }
+  const contributors: HeaderContributor[] = [contributor];
+  headerContributors.set(context, contributors);
+  trackPopups(context);
+  const lnaChecked = new Set<string>();
+  await context.route('**/*', async (route, request) => {
+    let headers: Record<string, string> = request.headers();
+    let attached = false;
+    try {
+      const initiators = await requestInitiators(request);
+      for (const contribute of contributors) {
+        if (initiators && !initiators.every(u => u && contribute(u))) continue;
+        const extra = contribute(request.url());
+        if (extra && Object.keys(extra).length > 0) {
+          headers = mergeHeaders(headers, extra);
+          attached = true;
+        }
+      }
+    } catch {
+      attached = false;
+    }
+    if (!attached) {
+      await route.fallback();
+      return;
+    }
+    try {
+      const response = await route.fetch({
+        headers,
+        maxRedirects: 0,
+        timeout: CREDENTIAL_FETCH_TIMEOUT_MS,
+      });
+      // Chromium gives a fulfilled document the public address space, so its
+      // requests to other intranet hosts would hit Local Network Access
+      // blocks. Grant the permission an internal origin would have natively.
+      if (request.resourceType() === 'document') {
+        const { origin } = new URL(request.url());
+        if (!lnaChecked.has(origin)) {
+          lnaChecked.add(origin);
+          if (await isInternalOrLoopbackUrl(origin)) {
+            await context.grantPermissions(['local-network-access'], { origin }).catch(() => {});
+          }
+        }
+      }
+      await route.fulfill({ response });
+    } catch {
+      // Abort rather than resend without credentials (a retried POST could
+      // repeat a side effect).
+      try { await route.abort('failed'); } catch { /* context closed */ }
+    }
+  });
+};
+
+// Attaches `headers` only to requests inside the entry URL's scope.
 export const addScopedHeaderRoute = async (
   context: BrowserContext,
   entryUrl: string,
   headers: Record<string, string> | null | undefined,
+  scope: OperatorHeaderScope = getOperatorHeaderScope(),
 ): Promise<void> => {
   if (!headers || Object.keys(headers).length === 0) return;
-  const inScope = makeHeaderScopeMatcher(entryUrl);
-  await context.route('**/*', async (route, request) => {
-    try {
-      if (inScope(request.url())) {
-        await route.fallback({ headers: { ...request.headers(), ...headers } });
-        return;
-      }
-    } catch {
-      // fall through to an unmodified request
-    }
-    await route.fallback();
-  });
+  const inScope = makeHeaderScopeMatcher(entryUrl, scope);
+  await addCredentialHeaderContributor(context, url => (inScope(url) ? headers : null));
 };
 
 /**
- * Adds a route handler to a BrowserContext that sends the Authorization header
- * only to same-origin requests, preventing CORS preflight failures on cross-origin CDN resources.
+ * Sends the Authorization header (and extraHeaders) only to same-origin
+ * requests, preventing CORS preflight failures on cross-origin CDN resources.
  */
 export const addAuthRouteHandler = async (
   context: BrowserContext,
@@ -1943,25 +2090,15 @@ export const addAuthRouteHandler = async (
 ) => {
   if (!authHeader && !extraHeaders) return;
 
-  const entryOrigin = new URL(entryUrl).origin;
-  await context.route('**/*', async (route, request) => {
-    try {
-      // fallback(), not continue(): lets other route handlers (scoped
-      // operator headers, URL guard) also run for the same request.
-      if (new URL(request.url()).origin === entryOrigin) {
-        await route.fallback({
-          headers: {
-            ...request.headers(),
-            ...(extraHeaders || {}),
-            ...(authHeader && { Authorization: authHeader }),
-          },
-        });
-      } else {
-        await route.fallback();
-      }
-    } catch {
-      await route.fallback();
-    }
+  // A local file entry has no origin to bind Authorization to.
+  const entryOrigin = isHttpOrigin(entryUrl);
+  if (!entryOrigin) return;
+  await addCredentialHeaderContributor(context, url => {
+    if (new URL(url).origin !== entryOrigin) return null;
+    return {
+      ...(extraHeaders || {}),
+      ...(authHeader && { Authorization: authHeader }),
+    };
   });
 };
 

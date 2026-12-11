@@ -87,7 +87,9 @@ export const oobeeAiHtmlETL = (htmlSnippet: string) => {
       const htmlElementRegex = /<[^> ]+/;
       const htmlElement = htmlTag.match(htmlElementRegex);
 
-      const htmlAttributeRegex = /[a-z-]+="[^"]*"/g;
+      // Start a match only at an attribute boundary (01a25a5c-asgard-0005);
+      // otherwise a long [a-z-] run without `=` backtracks in O(n^2).
+      const htmlAttributeRegex = /(?<=\s)[a-z-]+="[^"]*"/g;
       const allAttributes = htmlTag.match(htmlAttributeRegex);
 
       if (allAttributes) {
