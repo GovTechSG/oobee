@@ -535,7 +535,10 @@ export async function captureComputedStyles(page: Page): Promise<ComputedStylesC
           styles[prop] = value;
           size += prop.length + value.length;
         }
-        const outer = el.outerHTML || '';
+        // Serialise the element alone, not its subtree: el.outerHTML re-walks
+        // every descendant, which is quadratic on deeply nested pages
+        // (01a262bd-asgard-0002). Only the first 200 characters are kept.
+        const outer = (el.cloneNode(false) as Element).outerHTML || '';
         const selector = selectorFor(el);
         const outerHtmlPrefix = outer.length > 200 ? outer.slice(0, 200) : outer;
         // Document-relative, not viewport-relative: getBoundingClientRect is
