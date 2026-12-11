@@ -3,6 +3,10 @@ const ALLOWED_PROTOCOLS = new Set(['http:', 'https:']);
 // Sub-resource checks share one lookup per origin for a short window, so a
 // page with hundreds of assets does not issue hundreds of DNS lookups. Keep
 // it short: a longer memo would let a host rebind inward unnoticed.
+// This route guard is only a pre-filter: Chromium resolves the name again when
+// it connects. DNS rebinding is stopped by the egress proxy (egressProxy.ts),
+// which every browser that runs this guard is launched through
+// (01a26360-asgard-0001; pinned by tests/asgard01a26360.test.mjs).
 const SUBRESOURCE_MEMO_MS = 1000;
 export const createSubresourceGuard = (
   refuse: (url: string, opts: { subresource: true }) => boolean | Promise<boolean>,
