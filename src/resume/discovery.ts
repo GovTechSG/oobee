@@ -4,6 +4,17 @@ import path from 'node:path';
 import { Configuration, MemoryStorage, RequestQueue } from 'crawlee';
 import type { Request, RequestOptions } from 'crawlee';
 import type { PageProgress } from './progress.js';
+import { getPendingRequestIdsInQueueOrder } from './queueOrder.js';
+
+class ResumeMemoryStorage extends MemoryStorage {
+  override requestQueue(id: string, options: Parameters<MemoryStorage['requestQueue']>[1] = {}) {
+    // Keep foreground priority on the same native client that writes metadata.
+    // MemoryStorage otherwise returns a new client with a separate priority list.
+    return this.requestQueuesHandled.find(
+      queue => queue.id === id || queue.name === id
+    ) ?? super.requestQueue(id, options);
+  }
+}
 
 export type SitemapFetchSummary = {
   totalLinksFetchedFromSitemaps: number;
@@ -16,7 +27,7 @@ export type IntelligentCrawlState = {
 };
 
 export type DiscoveryQueueSnapshot = {
-  // Version of our JSON snapshot format; increment for incompatible structure changes.
+  // Version of our JSON snapshot format; keep v1 during development before release.
   // See README.md, "Resume POC: local page tracking", for compatibility guidance.
   schemaVersion: 1;
   scanId: string;
@@ -30,6 +41,8 @@ export type DiscoveryQueueSnapshot = {
     totalRequests: number;
     handledRequests: number;
     pendingRequests: number;
+    // Every pending request ID, in scheduling order.
+    pendingRequestIds: string[];
     requests: {
       state: 'handled' | 'pending';
       request: RequestOptions;
@@ -65,7 +78,7 @@ export class ScanDiscoveryQueue {
 
     const storageDirectory = path.join(workingDirectory, 'crawlee');
     await mkdir(storageDirectory, { recursive: true, mode: 0o700 });
-    const storage = new MemoryStorage({
+    const storage = new ResumeMemoryStorage({
       localDataDirectory: storageDirectory,
       persistStorage: true,
       writeMetadata: true,
@@ -110,12 +123,15 @@ export class ScanDiscoveryQueue {
       throw new Error('Discovery queue changed during export; capture it at a crawl boundary.');
     }
     const handledRequests = requests.filter(item => item.state === 'handled').length;
+    const pendingIds = new Set(requests.filter(item => item.state === 'pending').map(item => item.request.id!));
+    const pendingRequestIds = await getPendingRequestIdsInQueueOrder(queue, pendingIds);
     return {
       name,
       ...(role && { role }),
       totalRequests: requests.length,
       handledRequests,
       pendingRequests: requests.length - handledRequests,
+      pendingRequestIds,
       requests,
     };
   }
@@ -185,7 +201,23 @@ export class ScanDiscoveryQueue {
       const targetQueue = savedQueue.name === this.queueName ? this.queue
         : savedQueue.name === this.discoveryQueueName ? this.discoveryQueue : undefined;
       if (!targetQueue) throw new Error(`Missing restored queue: ${savedQueue.name}`);
-      for (const saved of savedQueue.requests) {
+      const requestsById = new Map(savedQueue.requests.map(item => [item.request.id, item]));
+      const orderedPending = savedQueue.pendingRequestIds.map(id => {
+        const saved = requestsById.get(id);
+
+        if (!saved || saved.state !== 'pending') {
+          throw new Error('Invalid pending discovery request order.');
+        }
+
+        return saved;
+      });
+      // Forefront metadata survives native disk reopen; insertion order alone does not.
+      // Insert in reverse because every forefront insertion goes to the beginning.
+      const requestsToRestore = [
+        ...savedQueue.requests.filter(item => item.state === 'handled'),
+        ...orderedPending.reverse(),
+      ];
+      for (const saved of requestsToRestore) {
         const options = structuredClone(saved.request) as RequestOptions & Partial<Pick<Request, 'retryCount' | 'loadedUrl'>>;
         const progress = progressByUrl.get(options.url);
         retainedUrls.add(options.url);
@@ -212,7 +244,9 @@ export class ScanDiscoveryQueue {
           options.userData.oobeeDiscoveryComplete = false;
         }
 
-        const added = await targetQueue.addRequest(options);
+        const added = await targetQueue.addRequest(options, {
+          forefront: saved.state === 'pending' && shouldRequeueRequestForResume,
+        });
         if (!shouldRequeueRequestForResume) {
           const request = await targetQueue.getRequest(added.requestId);
           if (!request) throw new Error(`Missing restored discovery request: ${added.requestId}`);

@@ -548,7 +548,32 @@ checkpoints/scan-001/
 
 `working/crawlee-queues.json` is a readable export refreshed during checkpoint publication: after the starting URL is queued, at periodic crawl boundaries and when the crawl ends. It includes queue counts and request records tagged `pending` or `handled`. These are Crawlee work states: a handled request can have failed its accessibility scan, and a pending request can already have saved findings while discovery is unfinished. Separate retry requests can share a URL, so queue counts can differ from SQLite's unique-URL counts.
 
-Its `schemaVersion: 1` identifies the first version of our exported JSON structure. Increment it when introducing an incompatible structure change. The restore reader requires version 1 and rejects unsupported formats with a clear error. This value is independent of the SQLite schema version, Crawlee version and Oobee version. Future incompatible formats require an explicit migration or rejection.
+Its `schemaVersion: 1` identifies our exported queue format, independently of the SQLite schema version, Crawlee version and Oobee version. During development, the format remains version 1 and requires saved pending-request order. Start fresh scans when the development format changes; backward compatibility is deferred until production release. Unsupported schema versions are rejected.
+
+Each queue must include `pendingRequestIds`. This array lists native
+request IDs in scheduling order, including Crawlee's prefetched buffer. Resume
+validates that it contains every pending request exactly once, then restores that
+priority through Crawlee's native forefront option so it survives disk reopening.
+Eligible handled failures and unfinished handled discovery reopen after the saved
+pending work in their queue. Intelligent scans still finish sitemap work before
+starting their separate discovery queue. Missing or invalid pending order is
+rejected before working state changes.
+
+This preserves the existing queue priority, not XML order or a new homepage-first
+policy. Concurrent completion, changed page outcomes and retries can still change
+which pages fill a successful-page limit.
+
+To compare uninterrupted and resumed page-limited scans with real CLI/axe results:
+
+```shell
+OOBEE_RESUME_TEST_BROWSER=chrome node --use-system-ca --test \
+  tests/resumeQueueOrder.browser.test.mjs
+```
+
+The fixture retains logs and reports, scans the first five of 40 sitemap URLs at
+concurrency 1, interrupts after three working successes with two checkpointed,
+then hands the published checkpoint to a fresh worker. Both finished reports must
+contain the same first five URLs and retain the earlier findings.
 
 `request.userData.oobeeDiscoveryComplete` records whether the request finished its discovery phase. A false value retains unfinished discovery even if Oobee catches the discovery error and Crawlee subsequently marks the request handled. Resume selection combines this information with SQLite outcomes to retain successful findings while continuing discovery.
 
@@ -784,7 +809,7 @@ contact details. Omit the source path and scan settings. The complete checkpoint
 retains the HTTP(S) URL list, fetch diagnostics, outcomes and accepted findings;
 a restored attempt does not reread or require the original XML/TXT file. A new
 scan still requires its source file before the first checkpoint is published.
-Direct local HTML/PDF resume is not included in this increment. Oobee consumes
+Direct local HTML/PDF resume is outside this POC. Oobee consumes
 local checkpoints; cloud upload/download and business-specific S3 paths belong to
 the caller or wrapper.
 

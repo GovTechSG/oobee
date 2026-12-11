@@ -216,6 +216,30 @@ test('initial checkpoint restores just the pending seed before any periodic publ
   );
 });
 
+test('missing or invalid pending order is rejected before working state changes', async t => {
+  const state = await fixture(t, { scanner: 'Sitemap' });
+  const loaded = await loadLocalCheckpoint('scan-001', state.directory);
+  const file = path.join(loaded.directory, 'crawlee-queues.json');
+  const original = await fs.readFile(file, 'utf8');
+  const snapshot = JSON.parse(original);
+  const pending = snapshot.queues[0].pendingRequestIds;
+  const handledId = snapshot.queues[0].requests.find(item => item.state === 'handled').request.id;
+  const databaseBefore = await fs.readFile(path.join(state.working, 'progress.sqlite'));
+
+  for (const invalid of [pending.slice(1), [pending[0], pending[0]], ['unknown', pending[1]],
+    [handledId, pending[1]], 'not-an-array', null, undefined]) {
+    snapshot.queues[0].pendingRequestIds = invalid;
+    await fs.writeFile(file, JSON.stringify(snapshot));
+    await assert.rejects(loadLocalCheckpoint('scan-001', state.directory), /pending discovery request order/);
+    assert.deepEqual(await fs.readFile(path.join(state.working, 'progress.sqlite')), databaseBefore);
+  }
+
+  await fs.writeFile(file, original);
+  const restored = await state.restore(await loadLocalCheckpoint('scan-001', state.directory));
+  assert.equal((await restored.discovery.queue.getInfo()).pendingRequestCount, 2);
+  assert.equal(restored.progress.getPages().filter(page => page.status === 'scanned').length, 2);
+});
+
 test('a relocated checkpoint restores without any surviving working files', async t => {
   const { directory } = await fixture(t);
   const fresh = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-restore-fresh-'));

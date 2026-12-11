@@ -27,7 +27,7 @@ test('discovery uses its own native directory and exports an empty queue', async
   assert.equal(snapshot.scanId, 'scan-001');
   assert.equal(snapshot.schemaVersion, 1);
   assert.deepEqual(snapshot.queues[0], {
-    name: 'custom-discovery', totalRequests: 0, handledRequests: 0, pendingRequests: 0, requests: [],
+    name: 'custom-discovery', totalRequests: 0, handledRequests: 0, pendingRequests: 0, pendingRequestIds: [], requests: [],
   });
   assert.deepEqual(JSON.parse(await fs.readFile(state.statePath, 'utf8')), snapshot);
 });

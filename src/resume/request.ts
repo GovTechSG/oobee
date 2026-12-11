@@ -129,7 +129,7 @@ export function buildResumeRequest(
       throw new Error('Intelligent checkpoints require an HTTP(S) entry URL.');
     }
     if (args.scanner === ScannerTypes.LOCALFILE && (!isFilePath(args.url) || !/\.(xml|txt)$/i.test(args.url))) {
-      throw new Error('Local-file checkpoints currently require a local XML or TXT sitemap. Direct HTML and PDF resume are not implemented yet.');
+      throw new Error('Local-file checkpoints require a local XML or TXT sitemap. Direct HTML and PDF resume are not supported.');
     }
     if (args.fileTypes && args.fileTypes !== 'html-only') {
       throw new Error('Progress tracking currently supports html-only website, sitemap, intelligent and local sitemap scans.');

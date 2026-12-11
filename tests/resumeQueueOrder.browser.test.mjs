@@ -1,0 +1,290 @@
+// Manual real CLI/Chrome/axe verification; excluded from npm test.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, execFileSync } from 'node:child_process';
+import { createServer } from 'node:http';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+
+const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const browser =
+  process.env.OOBEE_RESUME_TEST_BROWSER || (process.platform === 'linux' ? 'chromium' : 'chrome');
+
+function stopScanner(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  if (process.platform === 'win32') {
+    execFileSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+    return;
+  }
+  const processes = execFileSync('ps', ['-eo', 'pid=,ppid='], { encoding: 'utf8' })
+    .trim()
+    .split('\n')
+    .map(line => line.trim().split(/\s+/).map(Number));
+  const family = new Set([child.pid]);
+  let changed;
+  do {
+    changed = false;
+    for (const [pid, parent] of processes) {
+      if (family.has(parent) && !family.has(pid)) {
+        family.add(pid);
+        changed = true;
+      }
+    }
+  } while (changed);
+  for (const pid of family) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+    }
+  }
+}
+
+function readPages(file) {
+  const database = new DatabaseSync(file);
+  try {
+    return database.prepare('SELECT * FROM pages').all();
+  } finally {
+    database.close();
+  }
+}
+
+async function checkpoint(directory) {
+  const pointer = JSON.parse(await fs.readFile(path.join(directory, 'latest.json'), 'utf8'));
+  const folder = path.join(directory, pointer.checkpointDirectory);
+  return {
+    pointer,
+    folder,
+    pages: readPages(path.join(folder, 'progress.sqlite')),
+    discovery: JSON.parse(await fs.readFile(path.join(folder, 'crawlee-queues.json'), 'utf8')),
+  };
+}
+
+test(
+  'a page-limited local sitemap selects the same URLs after interruption and fresh-worker restore',
+  { timeout: 600_000 },
+  async t => {
+    const directory = process.env.OOBEE_RESUME_TEST_DIR
+      ? path.resolve(process.env.OOBEE_RESUME_TEST_DIR)
+      : await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-resume-order-browser-'));
+    if (process.env.OOBEE_RESUME_TEST_DIR) await fs.mkdir(directory);
+    const origin = 'https://order.example.test';
+    const urls = Array.from({ length: 40 }, (_, index) => `${origin}/page-${index + 1}`);
+    const expected = urls.slice(0, 5);
+    const source = path.join(directory, 'sitemap.txt');
+    await fs.writeFile(source, urls.join('\n'));
+    await fs.mkdir(path.join(directory, 'cli-work'));
+    let child;
+    let phase = 0;
+    const visits = [[], [], []];
+    const server = createServer((request, response) => {
+      visits[phase].push(request.url);
+      response.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' });
+      response.end(`<!doctype html><html lang="en"><title>${request.url}</title>
+        <main><h1>${request.url}</h1><button></button></main></html>`);
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(async () => {
+      stopScanner(child);
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+    });
+    const preload = path.join(directory, 'routing.mjs');
+    await fs.writeFile(
+      preload,
+      `
+      import dns from 'node:dns/promises';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { chromium } from ${JSON.stringify(import.meta.resolve('playwright'))};
+      const lookup = dns.lookup;
+      dns.lookup = (host, options) => host === 'order.example.test'
+        ? Promise.resolve(options?.all ? [{ address: '93.184.216.34', family: 4 }] : { address: '93.184.216.34', family: 4 })
+        : lookup(host, options);
+      syncBuiltinESMExports();
+      const launch = chromium.launchPersistentContext.bind(chromium);
+      chromium.launchPersistentContext = async (...args) => {
+        const context = await launch(...args);
+        await context.route('**/*', async route => {
+          const url = new URL(route.request().url());
+          if (url.protocol === 'file:') return route.continue();
+          if (url.hostname !== 'order.example.test') return route.abort();
+          const response = await fetch('http://127.0.0.1:${server.address().port}' + url.pathname);
+          await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers),
+            body: Buffer.from(await response.arrayBuffer()) });
+        });
+        return context;
+      };
+    `,
+    );
+    const env = {
+      ...process.env,
+      OOBEE_DISABLE_TELEMETRY: '1',
+      OOBEE_VERBOSE: 'true',
+      OOBEE_LOGS_PATH: path.join(directory, 'logs'),
+      RUNNING_FROM_PH_GUI: '',
+      OOBEE_CONSECUTIVE_MAX_RETRIES: '0',
+      OOBEE_MAX_RATCHET_CYCLES: '0',
+      OOBEE_MAX_IDLE_MINUTES: '0',
+    };
+    for (const key of [
+      'HTTP_PROXY',
+      'HTTPS_PROXY',
+      'ALL_PROXY',
+      'CF_WORKER_PROXY',
+      'FAMILY_DNS',
+      'CF_FAMILY_DNS',
+      'GOOGLE_SAFE_BROWSING',
+      'OOBEE_VALIDATE_URL',
+      'S3_BUCKET_NAME',
+    ])
+      delete env[key];
+    let resumedDirectory = path.join(directory, 'interrupted');
+    let retained;
+    console.log(`[resume-order] Artifacts: ${directory}`);
+    for (phase = 0; phase < 3; phase++) {
+      const scanDirectory = phase === 0 ? path.join(directory, 'uninterrupted') : resumedDirectory;
+      const reports = path.join(directory, `reports-${phase}`);
+      await fs.mkdir(reports);
+      const args = [
+        '--use-system-ca',
+        '--import',
+        preload,
+        path.join(repository, 'dist/cli.js'),
+        '-k',
+        'GovTech Accessibility:accessibility@tech.gov.sg',
+        '--checkpoint-dir',
+        scanDirectory,
+        '-e',
+        reports,
+      ];
+      if (phase < 2)
+        args.push(
+          '-c',
+          'localfile',
+          '-u',
+          source,
+          '-p',
+          '5',
+          '-t',
+          '1',
+          '-b',
+          browser,
+          '-h',
+          'yes',
+          '-d',
+          'Desktop',
+          '-a',
+          'none',
+          '-g',
+          'yes',
+          '-f',
+          'yes',
+          '--checkpoint-every-outcomes',
+          '2',
+        );
+      else args.push('-c', 'resume');
+      let log = '';
+      let interrupted = false;
+      let checking = false;
+      child = spawn(process.execPath, args, {
+        cwd: path.join(directory, 'cli-work'),
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      child.stdout.on('data', chunk => {
+        log += chunk;
+      });
+      child.stderr.on('data', chunk => {
+        log += chunk;
+      });
+      const watchdog = setTimeout(() => stopScanner(child), 150_000);
+      const monitor =
+        phase === 1
+          ? setInterval(async () => {
+              if (checking || interrupted) return;
+              checking = true;
+              try {
+                if (
+                  readPages(path.join(scanDirectory, 'working/progress.sqlite')).filter(
+                    page => page.status === 'scanned',
+                  ).length >= 3
+                ) {
+                  interrupted = true;
+                  stopScanner(child);
+                }
+              } catch {
+                /* database not ready */
+              } finally {
+                checking = false;
+              }
+            }, 25)
+          : undefined;
+      let code;
+      try {
+        code = await new Promise((resolve, reject) => {
+          child.once('error', reject);
+          child.once('close', resolve);
+        });
+      } finally {
+        clearTimeout(watchdog);
+        clearInterval(monitor);
+        await fs.writeFile(path.join(directory, `attempt-${phase}.log`), log);
+      }
+      child = undefined;
+      const saved = await checkpoint(scanDirectory);
+      if (phase === 1) {
+        assert.ok(interrupted, log);
+        assert.notEqual(code, 0);
+        assert.equal(saved.pages.filter(page => page.status === 'scanned').length, 2);
+        const byId = new Map(
+          saved.discovery.queues[0].requests.map(item => [item.request.id, item.request.url]),
+        );
+        assert.deepEqual(
+          saved.discovery.queues[0].pendingRequestIds.map(id => byId.get(id)),
+          urls.slice(2),
+        );
+        retained = saved;
+        resumedDirectory = path.join(directory, 'restored');
+        await fs.mkdir(resumedDirectory);
+        await fs.copyFile(
+          path.join(scanDirectory, 'latest.json'),
+          path.join(resumedDirectory, 'latest.json'),
+        );
+        await fs.cp(saved.folder, path.join(resumedDirectory, saved.pointer.checkpointDirectory), {
+          recursive: true,
+        });
+      } else {
+        assert.equal(code, 0, log);
+        const folders = await fs.readdir(reports);
+        assert.equal(folders.length, 1);
+        const report = JSON.parse(
+          await fs.readFile(path.join(reports, folders[0], 'scanData.json'), 'utf8'),
+        );
+        assert.equal(report.totalPagesScanned, 5);
+        assert.deepEqual(report.pagesScanned.map(page => page.url).sort(), [...expected].sort());
+        if (phase === 2) {
+          assert.deepEqual(
+            visits[phase].filter(url => /^\/page-\d+$/.test(url)),
+            ['/page-3', '/page-4', '/page-5'],
+          );
+          for (const page of retained.pages.filter(page => page.status === 'scanned')) {
+            const kept = saved.pages.find(row => row.url === page.url);
+            assert.equal(kept.attempts, page.attempts);
+            assert.equal(kept.findings_file, page.findings_file);
+            assert.deepEqual(
+              await fs.readFile(path.join(saved.folder, kept.findings_file)),
+              await fs.readFile(path.join(retained.folder, page.findings_file)),
+            );
+          }
+        }
+      }
+      await fs.writeFile(path.join(directory, 'visits.json'), JSON.stringify(visits, null, 2));
+      console.log(
+        `[resume-order] Attempt ${phase}: ${phase === 1 ? 'interrupted after C2' : 'first five URLs verified'}`,
+      );
+    }
+  },
+);

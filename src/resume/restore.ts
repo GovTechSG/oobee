@@ -177,6 +177,15 @@ export async function loadLocalCheckpoint(
       }
       keys.add(item.request.uniqueKey);
     }
+
+    const pendingIds = new Set(queue.requests.filter(item => item.state === 'pending').map(item => item.request.id));
+
+    if (!Array.isArray(queue.pendingRequestIds) ||
+      queue.pendingRequestIds.length !== queue.pendingRequests ||
+      new Set(queue.pendingRequestIds).size !== queue.pendingRequestIds.length ||
+      queue.pendingRequestIds.some(id => typeof id !== 'string' || !pendingIds.has(id))) {
+      throw new Error('Invalid pending discovery request order.');
+    }
   }
 
   const database = new DatabaseSync(
