@@ -9,14 +9,15 @@ import { ScanDiscoveryQueue } from '../dist/resume/discovery.js';
 import { ScanProgressTracker } from '../dist/resume/progress.js';
 import { loadLocalCheckpoint, restoreLocalCheckpoint } from '../dist/resume/restore.js';
 
-async function fixture(t, { unfinishedDiscovery = false, initial = false, scanner = 'Website' } = {}) {
+async function fixture(t, { unfinishedDiscovery = false, initial = false, scanner = 'Website', fallback = false } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-restore-'));
   const working = path.join(directory, 'working');
   let progress = await ScanProgressTracker.open('scan-001', working);
-  const queueName = scanner === 'LocalFile' ? 'crawlLocalFile' : scanner === 'Sitemap' ? 'crawlSitemap' : 'crawlDomain';
-  let discovery = await ScanDiscoveryQueue.open('scan-001', working, queueName);
+  const queueName = scanner === 'Intelligent' ? 'crawlIntelligent-sitemap' : scanner === 'LocalFile' ? 'crawlLocalFile' : scanner === 'Sitemap' ? 'crawlSitemap' : 'crawlDomain';
+  const discoveryQueueName = scanner === 'Intelligent' ? 'crawlIntelligent-discovery' : undefined;
+  let discovery = await ScanDiscoveryQueue.open('scan-001', working, queueName, discoveryQueueName);
 
-  if (scanner === 'Sitemap' || scanner === 'LocalFile') {
+  if (!fallback && (scanner === 'Sitemap' || scanner === 'LocalFile' || scanner === 'Intelligent')) {
     discovery.sitemapFetchSummary = {
       totalLinksFetchedFromSitemaps: initial ? 1 : 4,
       fetchedSitemaps: [
@@ -26,6 +27,11 @@ async function fixture(t, { unfinishedDiscovery = false, initial = false, scanne
         }
       ],
     };
+  }
+
+  if (scanner === 'Intelligent') {
+    discovery.intelligentCrawl = fallback ? { phase: 'domain', sitemapUrls: [] }
+      : { phase: 'sitemap', sitemapUrls: ['https://example.com/sitemap.xml'] };
   }
 
   t.after(async () => {
@@ -51,7 +57,8 @@ async function fixture(t, { unfinishedDiscovery = false, initial = false, scanne
   };
   for (let number = 1; number <= (initial ? 1 : 4); number++) {
     const url = `https://example.com/page-${number}`;
-    const added = await discovery.queue.addRequest({
+    const targetQueue = fallback ? discovery.discoveryQueue : discovery.queue;
+    const added = await targetQueue.addRequest({
       url,
       label: url,
       retryCount: number === 3 ? 2 : 0,
@@ -68,9 +75,9 @@ async function fixture(t, { unfinishedDiscovery = false, initial = false, scanne
           passed: {},
         }),
       );
-      const request = await discovery.queue.getRequest(added.requestId);
+      const request = await targetQueue.getRequest(added.requestId);
       discovery.setDiscoveryComplete(request, !(unfinishedDiscovery && number === 2));
-      await discovery.queue.markRequestHandled(request);
+      await targetQueue.markRequestHandled(request);
     }
   }
   const checkpoint = new ScanCheckpointCoordinator(configuration, progress, discovery);
@@ -86,11 +93,12 @@ async function fixture(t, { unfinishedDiscovery = false, initial = false, scanne
     progress.close();
     await restoreLocalCheckpoint(loaded);
     progress = await ScanProgressTracker.open('scan-001', working);
-    discovery = await ScanDiscoveryQueue.open('scan-001', working, queueName);
+    discovery = await ScanDiscoveryQueue.open('scan-001', working, queueName, discoveryQueueName);
     discovery.sitemapFetchSummary = loaded.discovery.sitemapFetchSummary;
+    discovery.intelligentCrawl = loaded.discovery.intelligentCrawl;
     return { progress, discovery };
   }
-  return { directory, working, progress, discovery, restore };
+  return { directory, working, progress, discovery, restore, checkpoint };
 }
 
 test('restore uses the published state, retains findings and recovers pending native requests', async t => {
@@ -307,7 +315,7 @@ test('local sitemap restore rejects a missing retained work-list summary', async
 });
 
 test('resume infers the saved identity and restores every supported scanner', async t => {
-  for (const scanner of ['Website', 'Sitemap', 'LocalFile']) {
+  for (const scanner of ['Website', 'Sitemap', 'LocalFile', 'Intelligent']) {
     const state = await fixture(t, { scanner });
     const before = await fs.readFile(
       path.join(state.directory, 'latest.json'),
@@ -361,4 +369,77 @@ test('inferred identity refuses malformed or absent IDs in the published pointer
   }
 
   await fs.writeFile(file, original);
+});
+
+test('intelligent restore preserves the phase and sitemap plan, including domain-only fallback', async t => {
+  const state = await fixture(t, { scanner: 'Intelligent' });
+  const loaded = await loadLocalCheckpoint(undefined, state.directory);
+  assert.equal(loaded.discovery.intelligentCrawl.phase, 'sitemap');
+  assert.deepEqual(loaded.discovery.intelligentCrawl.sitemapUrls, ['https://example.com/sitemap.xml']);
+  const restored = await state.restore(loaded);
+  assert.deepEqual((await restored.discovery.saveState()).intelligentCrawl, loaded.discovery.intelligentCrawl);
+  assert.deepEqual(loaded.discovery.queues.map(queue => queue.role), ['sitemap', 'discovery']);
+  const fallbackState = await fixture(t, { scanner: 'Intelligent', fallback: true });
+  const fallback = await loadLocalCheckpoint(undefined, fallbackState.directory);
+  assert.equal(fallback.discovery.intelligentCrawl.phase, 'domain');
+  assert.equal(fallback.discovery.queues[0].totalRequests, 0);
+  assert.equal(fallback.discovery.sitemapFetchSummary, undefined);
+  const file = path.join(fallback.directory, 'crawlee-queues.json');
+  const snapshot = JSON.parse(await fs.readFile(file, 'utf8'));
+  snapshot.intelligentCrawl.sitemapUrls = ['https://example.com/sitemap.xml'];
+  await fs.writeFile(file, JSON.stringify(snapshot));
+  await assert.rejects(loadLocalCheckpoint(undefined, fallbackState.directory), /Invalid retained intelligent/);
+});
+
+test('missing and invalid intelligent phase metadata is rejected before replacing working files', async t => {
+  const state = await fixture(t, { scanner: 'Intelligent' });
+  const loaded = await loadLocalCheckpoint(undefined, state.directory);
+  const file = path.join(loaded.directory, 'crawlee-queues.json');
+  const original = JSON.parse(await fs.readFile(file, 'utf8'));
+  for (const intelligentCrawl of [undefined, null, { phase: 'other', sitemapUrls: [] },
+    { phase: 'sitemap', sitemapUrls: [] }, { phase: 'domain', sitemapUrls: ['file:///tmp/local.xml'] }]) {
+    await fs.writeFile(file, JSON.stringify({ ...original, intelligentCrawl }));
+    await assert.rejects(loadLocalCheckpoint(undefined, state.directory), /intelligent|Intelligent/);
+  }
+});
+
+test('intelligent restore reopens sitemap failures in their own queue before discovered work', async t => {
+  const state = await fixture(t, { scanner: 'Intelligent' });
+  const { progress, discovery, checkpoint } = state;
+  const failedUrl = 'https://example.com/page-3';
+  const excludedUrl = 'https://example.com/page-4';
+  const childUrl = 'https://example.com/discovered';
+  progress.recordFailure(failedUrl, 403, 'Forbidden');
+  progress.recordExclusion(excludedUrl, 410, 'Gone');
+  const snapshot = await discovery.saveState();
+  for (const item of snapshot.queues[0].requests.filter(item => item.state === 'pending')) {
+    const request = await discovery.queue.getRequest(item.request.id);
+    await discovery.queue.markRequestHandled(request);
+  }
+  await discovery.discoveryQueue.addRequest({ url: childUrl });
+  progress.discover(childUrl);
+  discovery.intelligentCrawl.phase = 'domain';
+  await checkpoint.finish();
+  const loaded = await loadLocalCheckpoint(undefined, state.directory);
+  assert.equal(loaded.discovery.queues[0].pendingRequests, 0);
+  assert.equal(loaded.discovery.queues[1].pendingRequests, 1);
+  const restored = await state.restore(loaded);
+  const sitemapRequest = await restored.discovery.queue.fetchNextRequest();
+  assert.equal(sitemapRequest.url, failedUrl);
+  const discoveredRequest = await restored.discovery.discoveryQueue.fetchNextRequest();
+  assert.equal(discoveredRequest.url, childUrl);
+  assert.equal(restored.progress.getPage(excludedUrl).status, 'excluded');
+});
+
+test('intelligent snapshots require two distinct queue names and correctly assigned roles', async t => {
+  const state = await fixture(t, { scanner: 'Intelligent' });
+  const loaded = await loadLocalCheckpoint(undefined, state.directory);
+  const file = path.join(loaded.directory, 'crawlee-queues.json');
+  const original = JSON.parse(await fs.readFile(file, 'utf8'));
+  for (const queues of [original.queues.slice(0, 1),
+    original.queues.map(queue => ({ ...queue, role: 'discovery' })),
+    original.queues.map(queue => ({ ...queue, name: 'same-name' }))]) {
+    await fs.writeFile(file, JSON.stringify({ ...original, queues }));
+    await assert.rejects(loadLocalCheckpoint(undefined, state.directory), /queue/);
+  }
 });

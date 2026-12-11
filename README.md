@@ -596,7 +596,7 @@ Each checkpoint contains all three stores together: a SQLite backup, exported Cr
 
 Publication writes into a temporary directory, flushes its files and renames it to its final snapshot name. Only then is a temporary latest pointer written and renamed to `latest.json`. A failed publication leaves the previous complete pointer available and stops the tracked scan. A complete snapshot whose pointer update failed may remain unreferenced; it does not replace the previous checkpoint. Earlier snapshots remain available. Working files and checkpoints require retained disk storage. For cloud use, the wrapper owns uploading/downloading complete checkpoints; Oobee restores the downloaded local files.
 
-The POC supports HTML-only Website, remote Sitemap and local XML/TXT sitemap scans with local checkpoint restore. Reusing an existing checkpoint directory for a new scan is refused. `--resume-preview` remains read-only; the direct S3 option and other scanner types support previews only when opting into this POC. Cloud wrappers transfer the local checkpoint bundle themselves. Retained findings are loaded into the existing report dataset alongside new results. The shared report writer, independent result-pair merger and `generateReports()` entry point are described under Development and Testing Helpers.
+The POC supports HTML-only Website, remote Sitemap, Intelligent and local XML/TXT sitemap scans with local checkpoint restore. Reusing an existing checkpoint directory for a new scan is refused. `--resume-preview` remains read-only; the direct S3 option and other scanner types support previews only when opting into this POC. Cloud wrappers transfer the local checkpoint bundle themselves. Retained findings are loaded into the existing report dataset alongside new results. The shared report writer, independent result-pair merger and `generateReports()` entry point are described under Development and Testing Helpers.
 
 ### Resume POC: sitemap scans
 
@@ -636,8 +636,8 @@ retries; they do not discover ordinary page links as Website scans do.
 Findings persistence, cumulative page limits, eligible failure retries, HTTP 410
 exclusion, checkpoint publication and report generation follow the Website
 resume rules. Ordinary scans without checkpoint options keep their existing
-RequestList/queue behaviour. Intelligent and LocalFile integration follow in
-separate changes; the cloud wrapper's existing `crawlDomain` mode is unchanged.
+RequestList/queue behaviour. Intelligent and local XML/TXT sitemap support are
+described below; the cloud wrapper's existing `crawlDomain` mode is unchanged.
 
 Manual verification with real CLI, Chrome and axe:
 
@@ -794,6 +794,86 @@ XML before restoring into a fresh directory):
 ```shell
 OOBEE_RESUME_TEST_BROWSER=chrome node --use-system-ca --test \
   --test-name-pattern='local sitemap resume' tests/resumeSitemap.browser.test.mjs
+```
+
+### Resume an intelligent scan
+
+Intelligent scans keep the same sitemap-first and supplementary domain-crawl
+workflow. Enable checkpoints through the existing CLI:
+
+```shell
+npm run build && npm run cli -- -c intelligent \
+  -u https://www.tech.gov.sg \
+  -k "GovTech Accessibility:accessibility@tech.gov.sg" \
+  -b chrome -d Desktop -p 5 -t 1 -g yes \
+  --checkpoint-dir ./checkpoints/intelligent-001 \
+  --checkpoint-every-outcomes 2
+```
+
+Resume using the same local checkpoint location (or a complete bundle downloaded
+there by your wrapper):
+
+```shell
+npm run cli -- -c resume \
+  -k "GovTech Accessibility:accessibility@tech.gov.sg" \
+  --checkpoint-dir ./checkpoints/intelligent-001
+```
+
+On the first attempt, Oobee discovers sitemaps from robots.txt or its existing path
+probes and queues their accepted URLs before the seed checkpoint. If no sitemap
+is found, it starts domain crawling. Initial sitemap discovery/loading before that
+first checkpoint is not resumable.
+
+Checkpoint-enabled intelligent scans use two native queues: `crawlIntelligent-sitemap`
+for the original sitemap URLs, and `crawlIntelligent-discovery` for additional links.
+Sitemap handlers save newly discovered URLs in the second queue without scanning
+them yet. Discovery workers start only after the sitemap queue finishes its work
+for that invocation, and only if the successful-page budget allows more scans.
+
+The existing v1 queue export captures both queues and the crawl phase together
+(request records and counts are omitted here):
+
+```json
+{
+  "intelligentCrawl": {
+    "phase": "domain",
+    "sitemapUrls": ["https://www.example.com/sitemap.xml"]
+  },
+  "queues": [
+    { "name": "crawlIntelligent-sitemap", "role": "sitemap" },
+    { "name": "crawlIntelligent-discovery", "role": "discovery" }
+  ]
+}
+```
+
+A restored attempt rebuilds both published queues rather than fetching changed
+sitemap lists. Eligible sitemap failures return to the sitemap queue and receive
+priority over discovery work, even if the previous attempt reached the domain
+phase. A failed URL can be retried by the existing retry policy; it does not block
+the discovery phase indefinitely once its queue work is handled for this attempt.
+Known sitemap URLs stay in the sitemap queue when rediscovered as links.
+
+For example, if the sitemap lists 100 URLs and the limit is 50 successful pages,
+50 successful sitemap evaluations fill the budget; discovered URLs remain queued.
+Concurrency can change completion order within a queue. This separation does not
+guarantee identical first-N URL selection across interruptions.
+
+Both phases share SQLite, retained findings, checkpoint outcome counts and the
+original successful-page budget. Accepted child URLs are recorded before the
+parent finishes; unfinished discovery can reopen with saved findings, skipping
+axe. The orchestrator writes one final checkpoint after its phase crawlers have
+drained. Standalone Sitemap, Website and local-file scans retain their existing
+single-queue behavior, as do intelligent scans without checkpoint options. S3
+transfer remains the wrapper's responsibility.
+
+Manual verification uses a real five-page CLI/Chrome/axe fixture, two sitemap
+sources, interruptions in both phases, fresh-directory handoffs, failure recovery,
+changed sitemap lists, sitemap priority on resume, buffered discovered links and
+repeated report generation after the budget is reached:
+
+```shell
+OOBEE_RESUME_TEST_BROWSER=chrome node --use-system-ca --test \
+  tests/resumeIntelligent.browser.test.mjs
 ```
 
 ### Resume POC: verify failure retries and repeated resumes

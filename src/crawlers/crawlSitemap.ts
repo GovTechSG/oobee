@@ -80,6 +80,8 @@ const crawlSitemap = async ({
   crawledFromLocalFile = false,
   ruleset = [],
   requestQueueName,
+  discoveredPageRequestQueue,
+  sitemapPageUrls,
   scanProgress,
   scanDiscovery,
   scanCheckpoint,
@@ -107,6 +109,8 @@ const crawlSitemap = async ({
   crawledFromLocalFile?: boolean;
   ruleset?: RuleFlags[];
   requestQueueName?: string;
+  discoveredPageRequestQueue?: crawlee.RequestQueue;
+  sitemapPageUrls?: Set<string>;
   scanProgress?: ScanProgressTracker;
   scanDiscovery?: ScanDiscoveryQueue;
   scanCheckpoint?: ScanCheckpointCoordinator;
@@ -623,6 +627,74 @@ const crawlSitemap = async ({
         const invalidBeforeRequest = urlsCrawled.invalid.length;
         const redirectsBeforeRequest = urlsCrawled.notScannedRedirects.length;
         if (scanDiscovery) scanDiscovery.setDiscoveryComplete(request, false);
+        const enqueueIntelligentLinks = async () => {
+          if (!fromCrawlIntelligentSitemap) {
+            return;
+          }
+
+          try {
+            // Checkpoint-enabled intelligent scans keep discovered pages in a separate queue.
+            // For resume restoring a shared queue could put discovered pages ahead of pending sitemap URLs.
+            const targetQueue = discoveredPageRequestQueue ?? requestQueue;
+
+            const { processedRequests } = await enqueueLinks({
+              selector: `a:not(${disallowedSelectorPatterns})`,
+              strategy,
+              requestQueue: targetQueue,
+              waitForAllRequestsToBeAdded: Boolean(scanProgress),
+              transformRequestFunction: (req) => {
+                try {
+                  req.url = req.url.replace(/(?<=&|\?)utm_.*?(&|$)/gim, '');
+                } catch {
+
+                }
+
+                if (isDisallowedInRobotsTxt(req.url)) {
+                  recordUserExcluded(urlsCrawled, req.url, 4);
+                  return null;
+                }
+
+                // Crawlee's context wrapper treats null as "keep the request";
+                // false explicitly rejects sitemap URLs from the discovery queue.
+                if (sitemapPageUrls?.has(normUrl(req.url))) {
+                  return false;
+                }
+
+                if (scannedUrlSet?.has(normUrl(req.url))) {
+                  return null;
+                }
+
+                if (isUrlPdf(req.url)) {
+                  req.skipNavigation = true;
+                }
+
+                req.label = req.url;
+                return req;
+              },
+            });
+
+            if (scanProgress) {
+              for (const accepted of processedRequests) {
+                if (accepted.wasAlreadyPresent) {
+                  continue;
+                }
+
+                const queued = await targetQueue.getRequest(accepted.requestId);
+
+                if (queued) {
+                  scanProgress.discover(queued.url);
+                }
+              }
+            }
+
+            scanDiscovery?.setDiscoveryComplete(request, true);
+          } catch (error) {
+            // Keep unfinished discovery retryable, but never swallow a storage failure.
+            if (scanProgress?.failure) {
+              throw error;
+            }
+          }
+        };
         // asgard-0004: refused before navigation (internal/metadata target).
         if (request.userData?.isRefusedEgress) {
           recordRefusedEgress(request, pageStatusCode);
@@ -694,6 +766,7 @@ const crawlSitemap = async ({
           // waitForPageLoaded so every loaded page still stabilizes the browser
           // context before we return.
           if (scannedUrlSet?.has(normUrl(request.url))) {
+            if (scanProgress && pageStatusCode !== undefined && pageStatusCode < 400) await enqueueIntelligentLinks();
             return;
           }
 
@@ -990,39 +1063,8 @@ const crawlSitemap = async ({
 
               await dataset.pushData(results);
 
-              // Discover <a> links from this page for the intelligent sitemap flow.
-              // This eliminates the need for a separate crawlDomain supplement phase
-              // that would re-visit all these pages just to extract links.
-              if (fromCrawlIntelligentSitemap) {
-                try {
-                  await enqueueLinks({
-                    selector: `a:not(${disallowedSelectorPatterns})`,
-                    strategy,
-                    requestQueue,
-                    transformRequestFunction: (req) => {
-                      try {
-                        req.url = req.url.replace(/(?<=&|\?)utm_.*?(&|$)/gim, '');
-                      } catch {}
-                      if (isDisallowedInRobotsTxt(req.url)) {
-                        recordUserExcluded(urlsCrawled, req.url, 4);
-                        return null;
-                      }
-                      // Drop URLs already scanned in this or a previous phase —
-                      // no point enqueuing them at all.
-                      if (scannedUrlSet?.has(normUrl(req.url))) {
-                        return null;
-                      }
-                      if (isUrlPdf(req.url)) {
-                        req.skipNavigation = true;
-                      }
-                      req.label = req.url;
-                      return req;
-                    },
-                  });
-                } catch {
-                  // Best-effort link discovery; don't fail the scan
-                }
-              }
+              // Intelligent scans retain accepted child URLs before acknowledging the parent.
+              await enqueueIntelligentLinks();
             }
           } else {
             guiInfoLog(guiInfoStatusTypes.SKIPPED, {
@@ -1099,7 +1141,7 @@ const crawlSitemap = async ({
                 excluded?.metadata || 'Redirect target already scanned', excluded?.actualUrl || redirected?.toUrl || request.url);
             }
 
-            if (scanProgress.getPage(request.url)?.status === 'scanned') {
+            if (!fromCrawlIntelligentSitemap && scanProgress.getPage(request.url)?.status === 'scanned') {
               scanDiscovery?.setDiscoveryComplete(request, true);
             }
 
@@ -1309,6 +1351,9 @@ const crawlSitemap = async ({
     unregisterCrawler(crawler);
     clearInterval(idleCheckInterval);
     await scanCheckpoint?.waitForPublication();
+    if (fromCrawlIntelligentSitemap && scanCheckpoint && crawler.autoscaledPool) {
+      await scanCheckpoint.waitForIdle(crawler.autoscaledPool);
+    }
   }
   // If we got here because of SIGTERM/SIGINT (not a natural finish), route
   // into the same partial-report finalization path that idle-abort and
@@ -1319,7 +1364,9 @@ const crawlSitemap = async ({
 
   await requestList?.isFinished();
   if (scanCheckpoint) {
-    await scanCheckpoint.finish(crawler.autoscaledPool);
+    if (!fromCrawlIntelligentSitemap) {
+      await scanCheckpoint.finish(crawler.autoscaledPool);
+    }
   } else if (scanDiscovery) {
     await scanDiscovery.saveState();
   }

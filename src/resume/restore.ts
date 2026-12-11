@@ -78,11 +78,11 @@ export async function loadLocalCheckpoint(
   );
 
   if (
-    ![ScannerTypes.WEBSITE, ScannerTypes.SITEMAP, ScannerTypes.LOCALFILE].includes(configuration.scanOptions?.scanner) ||
+    ![ScannerTypes.WEBSITE, ScannerTypes.SITEMAP, ScannerTypes.LOCALFILE, ScannerTypes.INTELLIGENT].includes(configuration.scanOptions?.scanner) ||
     (configuration.scanOptions.fileTypes &&
       configuration.scanOptions.fileTypes !== FileTypes.HtmlOnly)
   ) {
-    throw new Error('Local restore currently supports html-only website, sitemap and local sitemap scans.');
+    throw new Error('Local restore currently supports html-only website, sitemap, intelligent and local sitemap scans.');
   }
 
   const entryUrl = new URL(configuration.entryUrl);
@@ -123,33 +123,60 @@ export async function loadLocalCheckpoint(
     throw new Error('Invalid retained sitemap fetch summary.');
   }
 
-  if (!Array.isArray(discovery.queues) || discovery.queues.length !== 1) {
-    throw new Error('Expected one retained discovery queue.');
+  const intelligent = discovery.intelligentCrawl;
+
+  if (configuration.scanOptions.scanner === ScannerTypes.INTELLIGENT && !intelligent) {
+    throw new Error('Intelligent restore requires its saved crawl phase and sitemap plan.');
   }
 
-  const queue = discovery.queues[0];
-  if (
-    !/^[a-zA-Z0-9_-]+$/.test(queue.name) ||
-    !Array.isArray(queue.requests) ||
-    queue.totalRequests !== queue.requests.length ||
-    queue.handledRequests !== queue.requests.filter(item => item.state === 'handled').length ||
-    queue.pendingRequests !== queue.requests.filter(item => item.state === 'pending').length ||
-    queue.totalRequests !== queue.handledRequests + queue.pendingRequests
-  ) {
-    throw new Error('Invalid discovery queue snapshot.');
+  if (intelligent !== undefined && (
+    !['sitemap', 'domain'].includes(intelligent?.phase) ||
+    !Array.isArray(intelligent.sitemapUrls) ||
+    intelligent.sitemapUrls.some(url => typeof url !== 'string' || !URL.canParse(url) ||
+      !['http:', 'https:'].includes(new URL(url).protocol)) ||
+    (intelligent.phase === 'sitemap' && !intelligent.sitemapUrls.length) ||
+    (intelligent.sitemapUrls.length > 0 && !sitemapSummary)
+  )) {
+    throw new Error('Invalid retained intelligent crawl state.');
   }
 
-  const keys = new Set<string>();
-  for (const item of queue.requests) {
+  const isIntelligent = configuration.scanOptions.scanner === ScannerTypes.INTELLIGENT;
+  if (!Array.isArray(discovery.queues) || discovery.queues.length !== (isIntelligent ? 2 : 1)) {
+    throw new Error(isIntelligent ? 'Expected separate sitemap and discovery queues.' : 'Expected one retained discovery queue.');
+  }
+  if (isIntelligent && (discovery.queues[0].role !== 'sitemap' || discovery.queues[1].role !== 'discovery')) {
+    throw new Error('Invalid intelligent queue roles.');
+  }
+
+  if (isIntelligent && intelligent && !intelligent.sitemapUrls.length && discovery.queues[0].totalRequests > 0) {
+    throw new Error('Sitemap work requires a retained sitemap source plan.');
+  }
+
+  const names = new Set<string>();
+
+  for (const queue of discovery.queues) {
     if (
-      !item.request ||
-      !['http:', 'https:'].includes(new URL(item.request.url).protocol) ||
-      typeof item.request.uniqueKey !== 'string' ||
-      keys.has(item.request.uniqueKey)
+      !queue || !/^[a-zA-Z0-9_-]+$/.test(queue.name) || names.has(queue.name) ||
+      !Array.isArray(queue.requests) ||
+      queue.totalRequests !== queue.requests.length ||
+      queue.handledRequests !== queue.requests.filter(item => item.state === 'handled').length ||
+      queue.pendingRequests !== queue.requests.filter(item => item.state === 'pending').length ||
+      queue.totalRequests !== queue.handledRequests + queue.pendingRequests
     ) {
-      throw new Error('Invalid or duplicate discovery request.');
+      throw new Error('Invalid discovery queue snapshot.');
     }
-    keys.add(item.request.uniqueKey);
+    names.add(queue.name);
+    const keys = new Set<string>();
+    for (const item of queue.requests) {
+      if (
+        !item.request ||
+        !['http:', 'https:'].includes(new URL(item.request.url).protocol) ||
+        typeof item.request.uniqueKey !== 'string' || keys.has(item.request.uniqueKey)
+      ) {
+        throw new Error('Invalid or duplicate discovery request.');
+      }
+      keys.add(item.request.uniqueKey);
+    }
   }
 
   const database = new DatabaseSync(
@@ -256,6 +283,7 @@ export async function restoreLocalCheckpoint(checkpoint: LocalCheckpoint): Promi
       configuration.scanId,
       staging,
       discovery.queues[0].name,
+      discovery.queues[1]?.name,
     );
 
     await queue.restore(discovery, pages);

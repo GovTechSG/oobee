@@ -61,7 +61,6 @@ test('local website starts work without a preview flag and retain default limits
 test('unsupported execution remains blocked while previews are accepted', () => {
   for (const args of [
     { ...startArgs, 'checkpoint-dir': undefined, 'checkpoint-s3': 's3://bucket/scan-001' },
-    { ...startArgs, scanner: ScannerTypes.INTELLIGENT },
   ]) {
     assert.throws(() => buildResumeRequest(args), /not implemented|website, sitemap and local sitemap scans only/);
     assert.ok(buildResumeRequest({ ...args, 'resume-preview': true }));
@@ -277,4 +276,13 @@ test('concurrent starts reserve the directory for exactly one caller', async t =
   assert.match(results.find(result => result.status === 'rejected').reason.message, /already exists/);
   const saved = JSON.parse(await fs.readFile(path.join(request.checkpoint.directory, 'scan-config.json'), 'utf8'));
   assert.equal(saved.scanId, request.scanId);
+});
+
+test('intelligent scans opt into checkpoints with an HTTP(S) entry and HTML-only findings', () => {
+  const request = buildResumeRequest({ ...startArgs, scanner: ScannerTypes.INTELLIGENT });
+  assert.equal(request.scan.scanner, ScannerTypes.INTELLIGENT);
+  for (const url of ['./local.xml', 'file:///tmp/local.xml']) {
+    assert.throws(() => buildResumeRequest({ ...startArgs, scanner: ScannerTypes.INTELLIGENT, url }), /HTTP\(S\) entry URL/);
+  }
+  assert.throws(() => buildResumeRequest({ ...startArgs, scanner: ScannerTypes.INTELLIGENT, fileTypes: 'all' }), /html-only/);
 });

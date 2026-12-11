@@ -10,6 +10,11 @@ export type SitemapFetchSummary = {
   fetchedSitemaps: { url: string; fetchedLinks: number }[];
 };
 
+export type IntelligentCrawlState = {
+  phase: 'sitemap' | 'domain';
+  sitemapUrls: string[];
+};
+
 export type DiscoveryQueueSnapshot = {
   // Version of our JSON snapshot format; increment for incompatible structure changes.
   // See README.md, "Resume POC: local page tracking", for compatibility guidance.
@@ -18,8 +23,10 @@ export type DiscoveryQueueSnapshot = {
   capturedAt: string;
   // Optional reporting metadata; restore must not refetch a changed sitemap to rebuild its work list.
   sitemapFetchSummary?: SitemapFetchSummary;
+  intelligentCrawl?: IntelligentCrawlState;
   queues: {
     name: string;
+    role?: 'sitemap' | 'discovery';
     totalRequests: number;
     handledRequests: number;
     pendingRequests: number;
@@ -35,6 +42,7 @@ export class ScanDiscoveryQueue {
   readonly statePath: string;
   readonly storageDirectory: string;
   sitemapFetchSummary?: SitemapFetchSummary;
+  intelligentCrawl?: IntelligentCrawlState;
 
   private constructor(
     readonly queue: RequestQueue,
@@ -42,12 +50,19 @@ export class ScanDiscoveryQueue {
     private readonly scanId: string,
     private readonly queueName: string,
     workingDirectory: string,
+    readonly discoveryQueue?: RequestQueue,
+    private readonly discoveryQueueName?: string,
   ) {
     this.storageDirectory = path.join(workingDirectory, 'crawlee');
     this.statePath = path.join(workingDirectory, 'crawlee-queues.json');
   }
 
-  static async open(scanId: string, workingDirectory: string, queueName: string): Promise<ScanDiscoveryQueue> {
+  static async open(scanId: string, workingDirectory: string, queueName: string,
+    discoveryQueueName?: string): Promise<ScanDiscoveryQueue> {
+    if (discoveryQueueName === queueName) {
+      throw new Error('Intelligent queues must have distinct names.');
+    }
+
     const storageDirectory = path.join(workingDirectory, 'crawlee');
     await mkdir(storageDirectory, { recursive: true, mode: 0o700 });
     const storage = new MemoryStorage({
@@ -59,45 +74,80 @@ export class ScanDiscoveryQueue {
     // A named queue avoids purging the default queue, even if the caller's env
     // enables CRAWLEE_PURGE_ON_START. Dataset/report storage remains unchanged.
     const queue = await RequestQueue.open(queueName, { config });
-    return new ScanDiscoveryQueue(queue, storage, scanId, queueName, workingDirectory);
+    const discoveryQueue = discoveryQueueName ?
+      await RequestQueue.open(discoveryQueueName, { config }) :
+      undefined;
+
+    return new ScanDiscoveryQueue(
+      queue,
+      storage,
+      scanId,
+      queueName,
+      workingDirectory,
+      discoveryQueue,
+      discoveryQueueName
+    );
   }
 
-  /** Call at a crawl boundary; this is not a combined SQLite/findings checkpoint. */
-  async saveState(): Promise<DiscoveryQueueSnapshot> {
-    await this.storage.teardown();
-    const queueDirectory = path.join(this.storage.requestQueuesDirectory, this.queueName);
+  private async exportQueue(queue: RequestQueue, name: string,
+    role?: 'sitemap' | 'discovery'): Promise<DiscoveryQueueSnapshot['queues'][number]> {
+    const queueDirectory = path.join(this.storage.requestQueuesDirectory, name);
     const files = await readdir(queueDirectory);
     const requests: DiscoveryQueueSnapshot['queues'][number]['requests'] = [];
     for (const file of files.sort()) {
       if (!file.endsWith('.json') || file.startsWith('__')) continue;
       // Use the public API to serialize each real request. Filenames identify
       // records; their internal on-disk representation stays Crawlee's concern.
-      const request = await this.queue.getRequest(file.slice(0, -'.json'.length));
+      const request = await queue.getRequest(file.slice(0, -'.json'.length));
       if (!request) throw new Error(`Missing retained discovery request: ${file}`);
       requests.push({
         state: request.handledAt ? 'handled' : 'pending',
         request: JSON.parse(JSON.stringify(request)),
       });
     }
-    const info = await this.queue.getInfo();
+    const info = await queue.getInfo();
     if (!info || info.totalRequestCount !== requests.length) {
       throw new Error('Discovery queue changed during export; capture it at a crawl boundary.');
     }
     const handledRequests = requests.filter(item => item.state === 'handled').length;
+    return {
+      name,
+      ...(role && { role }),
+      totalRequests: requests.length,
+      handledRequests,
+      pendingRequests: requests.length - handledRequests,
+      requests,
+    };
+  }
+
+  /** Call at a crawl boundary; both intelligent queues are captured together. */
+  async saveState(): Promise<DiscoveryQueueSnapshot> {
+    await this.storage.teardown();
+
+    const queues = [
+      await this.exportQueue(
+        this.queue, this.queueName,
+        this.discoveryQueue ? 'sitemap' : undefined
+      )
+    ];
+
+    if (this.discoveryQueue && this.discoveryQueueName) {
+      queues.push(
+        await this.exportQueue(
+          this.discoveryQueue,
+          this.discoveryQueueName,
+          'discovery'
+        )
+      );
+    }
+
     const snapshot: DiscoveryQueueSnapshot = {
       schemaVersion: 1,
       scanId: this.scanId,
       capturedAt: new Date().toISOString(),
       ...(this.sitemapFetchSummary && { sitemapFetchSummary: this.sitemapFetchSummary }),
-      queues: [
-        {
-          name: this.queueName,
-          totalRequests: requests.length,
-          handledRequests,
-          pendingRequests: requests.length - handledRequests,
-          requests,
-        },
-      ],
+      ...(this.intelligentCrawl && { intelligentCrawl: this.intelligentCrawl }),
+      queues,
     };
 
     const temporaryPath = `${this.statePath}.${randomUUID()}.tmp`;
@@ -125,49 +175,55 @@ export class ScanDiscoveryQueue {
   /** Rebuild a fresh native queue through Crawlee's public API; no old locks survive. */
   async restore(snapshot: DiscoveryQueueSnapshot, pages: PageProgress[]): Promise<void> {
     this.sitemapFetchSummary = snapshot.sitemapFetchSummary && structuredClone(snapshot.sitemapFetchSummary);
+    this.intelligentCrawl = snapshot.intelligentCrawl && structuredClone(snapshot.intelligentCrawl);
     const progressByUrl = new Map(
       pages.map(page => [page.url, page])
     );
     const retainedUrls = new Set<string>();
 
-    for (const saved of snapshot.queues[0].requests) {
-      const options = structuredClone(saved.request) as RequestOptions & Partial<Pick<Request, 'retryCount' | 'loadedUrl'>>;
-      const progress = progressByUrl.get(options.url);
-      retainedUrls.add(options.url);
+    for (const savedQueue of snapshot.queues) {
+      const targetQueue = savedQueue.name === this.queueName ? this.queue
+        : savedQueue.name === this.discoveryQueueName ? this.discoveryQueue : undefined;
+      if (!targetQueue) throw new Error(`Missing restored queue: ${savedQueue.name}`);
+      for (const saved of savedQueue.requests) {
+        const options = structuredClone(saved.request) as RequestOptions & Partial<Pick<Request, 'retryCount' | 'loadedUrl'>>;
+        const progress = progressByUrl.get(options.url);
+        retainedUrls.add(options.url);
 
-      // Resume unfinished/failed scans or pending discovery; excluded pages (including 410) stay handled.
-      // Previously scanned pages retain their findings and skip axe when revisited for discovery.
-      const shouldRequeueRequestForResume = progress?.status !== 'excluded' && (
-        progress?.status !== 'scanned' || saved.state === 'pending' ||
-        options.userData?.oobeeDiscoveryComplete === false
-      );
+        // Resume unfinished/failed scans or pending discovery; excluded pages (including 410) stay handled.
+        // Previously scanned pages retain their findings and skip axe when revisited for discovery.
+        const shouldRequeueRequestForResume = progress?.status !== 'excluded' && (
+          progress?.status !== 'scanned' || saved.state === 'pending' ||
+          options.userData?.oobeeDiscoveryComplete === false
+        );
 
-      delete options.id;
-      delete options.handledAt;
-      options.userData ??= {};
-      options.userData.label ??= options.url;
+        delete options.id;
+        delete options.handledAt;
+        options.userData ??= {};
+        options.userData.label ??= options.url;
 
-      if (shouldRequeueRequestForResume) {
-        options.retryCount = 0;
-        options.noRetry = false;
-        delete options.loadedUrl;
-        delete options.userData.rateLimitRetried;
-        delete options.userData.serverErrorRetried;
-        delete options.userData.__crawlee;
-        options.userData.oobeeDiscoveryComplete = false;
-      }
+        if (shouldRequeueRequestForResume) {
+          options.retryCount = 0;
+          options.noRetry = false;
+          delete options.loadedUrl;
+          delete options.userData.rateLimitRetried;
+          delete options.userData.serverErrorRetried;
+          delete options.userData.__crawlee;
+          options.userData.oobeeDiscoveryComplete = false;
+        }
 
-      const added = await this.queue.addRequest(options);
-      if (!shouldRequeueRequestForResume) {
-        const request = await this.queue.getRequest(added.requestId);
-        if (!request) throw new Error(`Missing restored discovery request: ${added.requestId}`);
-        await this.queue.markRequestHandled(request);
+        const added = await targetQueue.addRequest(options);
+        if (!shouldRequeueRequestForResume) {
+          const request = await targetQueue.getRequest(added.requestId);
+          if (!request) throw new Error(`Missing restored discovery request: ${added.requestId}`);
+          await targetQueue.markRequestHandled(request);
+        }
       }
     }
     // SQLite can know an unfinished URL even if its original queue record is absent.
     for (const page of pages) {
       if (!retainedUrls.has(page.url) && page.status !== 'scanned' && page.status !== 'excluded') {
-        await this.queue.addRequest({ url: page.url, label: page.url });
+        await (this.discoveryQueue ?? this.queue).addRequest({ url: page.url, label: page.url });
       }
     }
     await this.saveState();

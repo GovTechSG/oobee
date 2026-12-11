@@ -59,12 +59,15 @@ export class ScanCheckpointCoordinator {
   }
 
   private readonly restored: boolean;
+  private initialized = false;
 
   async initialize(): Promise<void> {
+    if (this.initialized) return;
     // Keep the published restore point until new outcomes or finalization.
     if (!this.restored) {
       await this.publishCheckpoint('initial');
     }
+    this.initialized = true;
   }
 
   /** Do not await from a handler: pause must let that handler return to Crawlee. */
@@ -117,7 +120,8 @@ export class ScanCheckpointCoordinator {
     await this.publishCheckpoint('final');
   }
 
-  private async waitForIdle(pool: CheckpointPool): Promise<void> {
+  /** Drain an intelligent crawl phase before its orchestrator starts the next one. */
+  async waitForIdle(pool: CheckpointPool): Promise<void> {
     // abort() can resolve crawler.run() before active request handlers finish.
     const deadline = Date.now() + 120_000;
     while (pool.currentConcurrency > 0) {

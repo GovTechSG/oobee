@@ -10,11 +10,11 @@ import { ScanDiscoveryQueue } from '../dist/resume/discovery.js';
 import { ScanProgressTracker } from '../dist/resume/progress.js';
 import { consoleLogger } from '../dist/logs.js';
 
-async function fixture(t, interval = 2) {
+async function fixture(t, interval = 2, intelligent = false) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-checkpoint-'));
   const working = path.join(directory, 'working');
   const progress = await ScanProgressTracker.open('scan-001', working);
-  const discovery = await ScanDiscoveryQueue.open('scan-001', working, 'crawlDomain');
+  const discovery = await ScanDiscoveryQueue.open('scan-001', working, intelligent ? 'sitemap' : 'crawlDomain', intelligent ? 'discovery' : undefined);
   const configuration = {
     schemaVersion: 1,
     scanId: 'scan-001',
@@ -27,7 +27,7 @@ async function fixture(t, interval = 2) {
     checkpointEveryOutcomes: interval,
     entryUrl: 'https://example.com/page-1',
     initialRunToken: 'test-run',
-    scanOptions: { scanner: 'Website', maxpages: 5 },
+    scanOptions: { scanner: intelligent ? 'Intelligent' : 'Website', maxpages: 5 },
   };
   const checkpoint = new ScanCheckpointCoordinator(configuration, progress, discovery);
   const pool = {
@@ -281,4 +281,28 @@ test('stopping the crawler publishes remaining outcomes without resuming work', 
   assert.equal(saved.manifest.pages.scanned, 1);
   assert.equal(pool.pauses, 0);
   assert.equal(pool.resumes, 0);
+});
+
+test('initialization stays idempotent across intelligent phases and retains cumulative outcomes', async t => {
+  const { directory, checkpoint, discovery, progress, pool, add } = await fixture(t, 2, true);
+  discovery.intelligentCrawl = { phase: 'sitemap', sitemapUrls: ['https://example.com/sitemap.xml'] };
+  discovery.sitemapFetchSummary = { totalLinksFetchedFromSitemaps: 2, fetchedSitemaps: [] };
+  await checkpoint.initialize();
+  const initial = await fs.readFile(path.join(directory, 'latest.json'), 'utf8');
+  await add(1);
+  checkpoint.recordOutcome(pool, () => true);
+  await discovery.discoveryQueue.addRequest({ url: 'https://example.com/discovered' });
+  progress.discover('https://example.com/discovered');
+  discovery.intelligentCrawl.phase = 'domain';
+  await checkpoint.initialize();
+  assert.equal(await fs.readFile(path.join(directory, 'latest.json'), 'utf8'), initial);
+  await add(2);
+  checkpoint.recordOutcome(pool, () => true);
+  await checkpoint.waitForPublication();
+  const saved = await latest(directory);
+  assert.equal(saved.manifest.outcomeCount, 2);
+  assert.equal(saved.queue.intelligentCrawl.phase, 'domain');
+  assert.deepEqual(saved.queue.queues.map(queue => queue.role), ['sitemap', 'discovery']);
+  assert.equal(saved.queue.queues[1].pendingRequests, 1);
+  assert.equal(saved.manifest.findingsCount, 2);
 });

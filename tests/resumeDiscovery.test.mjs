@@ -132,3 +132,18 @@ test('two scans keep independent queues even though both use the name crawlDomai
   assert.deepEqual(firstSnapshot.queues[0].requests.map(item => item.request.url), ['https://first.example/page']);
   assert.deepEqual(secondSnapshot.queues[0].requests.map(item => item.request.url), ['https://second.example/page']);
 });
+
+test('intelligent queues persist independently and export together without changing single-queue scans', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-intelligent-queues-'));
+  const state = await ScanDiscoveryQueue.open('scan-001', directory, 'sitemap', 'discovery');
+  let reopened;
+  t.after(async () => { await reopened?.close(); await state.close(); await fs.rm(directory, { recursive: true, force: true }); });
+  await state.queue.addRequest({ url: 'https://example.com/from-sitemap' });
+  await state.discoveryQueue.addRequest({ url: 'https://example.com/discovered' });
+  const saved = await state.saveState();
+  assert.deepEqual(saved.queues.map(queue => [queue.role, queue.pendingRequests]), [['sitemap', 1], ['discovery', 1]]);
+  await state.close();
+  reopened = await ScanDiscoveryQueue.open('scan-001', directory, 'sitemap', 'discovery');
+  assert.equal((await reopened.queue.fetchNextRequest()).url, 'https://example.com/from-sitemap');
+  assert.equal((await reopened.discoveryQueue.fetchNextRequest()).url, 'https://example.com/discovered');
+});

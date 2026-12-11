@@ -101,6 +101,9 @@ const crawlDomain = async ({
   urlsCrawledFromIntelligent = null,
   ruleset = [],
   requestQueueName,
+  requestQueueOverride,
+  seedEntryUrl = true,
+  sitemapPageUrls,
   scanProgress,
   scanDiscovery,
   scanCheckpoint,
@@ -126,6 +129,9 @@ const crawlDomain = async ({
   urlsCrawledFromIntelligent?: UrlsCrawled;
   ruleset?: RuleFlags[];
   requestQueueName?: string;
+  requestQueueOverride?: crawlee.RequestQueue;
+  seedEntryUrl?: boolean;
+  sitemapPageUrls?: Set<string>;
   scanProgress?: ScanProgressTracker;
   scanDiscovery?: ScanDiscoveryQueue;
   scanCheckpoint?: ScanCheckpointCoordinator;
@@ -134,20 +140,23 @@ const crawlDomain = async ({
   let dataset: crawlee.Dataset;
   let urlsCrawled: UrlsCrawled;
   const { requestQueue }: { requestQueue: crawlee.RequestQueue } =
-    await createCrawleeSubFolders(randomToken, requestQueueName, scanDiscovery?.queue);
+    await createCrawleeSubFolders(randomToken, requestQueueName, requestQueueOverride ?? scanDiscovery?.queue);
   let durationExceeded = false;
 
   if (fromCrawlIntelligentSitemap) {
     dataset = datasetFromIntelligent;
     urlsCrawled = urlsCrawledFromIntelligent;
   } else {
-    ({ dataset } = await createCrawleeSubFolders(randomToken, requestQueueName, scanDiscovery?.queue));
+    ({ dataset } = await createCrawleeSubFolders(randomToken, requestQueueName, requestQueueOverride ?? scanDiscovery?.queue));
     urlsCrawled = { ...constants.urlsCrawledObj };
   }
 
   const retainedSuccessfulUrls = new Set<string>();
   if (scanProgress) {
+    const loadedSuccessfulUrls = new Set(urlsCrawled.scanned.map(page => page.url));
     for (const saved of scanProgress.getPages().filter(page => page.status === 'scanned')) {
+      retainedSuccessfulUrls.add(saved.url);
+      if (loadedSuccessfulUrls.has(saved.url)) continue;
       const findings = await scanProgress.readFindings(saved);
       await dataset.pushData({
         ...findings,
@@ -159,7 +168,7 @@ const crawlDomain = async ({
         actualUrl: saved.actual_url || saved.url,
         pageTitle: findings.pageTitle,
       });
-      retainedSuccessfulUrls.add(saved.url);
+      loadedSuccessfulUrls.add(saved.url);
       console.log(`[resume-poc] Retained findings; skip axe: ${saved.url}`);
     }
   }
@@ -205,6 +214,7 @@ const crawlDomain = async ({
   };
 
   const isExcludedFromEnqueue = (candidateUrl: string): boolean => {
+    if (sitemapPageUrls?.has(normUrl(candidateUrl))) return true;
     if (scannedUrlSet.has(normUrl(candidateUrl))) return true;
     if (isBlacklisted(candidateUrl, blacklistedPatterns)) return true;
     if (!isFollowStrategy(candidateUrl, url, strategy)) return true;
@@ -215,11 +225,13 @@ const crawlDomain = async ({
     return false;
   };
 
-  await enqueueUniqueRequest({
-    url,
-    skipNavigation: isUrlPdf(url),
-    label: url,
-  });
+  if (seedEntryUrl) {
+    await enqueueUniqueRequest({
+      url,
+      skipNavigation: isUrlPdf(url),
+      label: url,
+    });
+  }
   if (scanCheckpoint) await scanCheckpoint.initialize();
   else if (scanDiscovery) await scanDiscovery.saveState();
 
@@ -232,6 +244,7 @@ const crawlDomain = async ({
     const selectedElementsString = cssQuerySelectors.join(', ');
 
     const isExcluded = (newPageUrl: string): boolean => {
+      if (sitemapPageUrls?.has(normUrl(newPageUrl))) return true;
       const isAlreadyScanned: boolean = scannedUrlSet.has(normUrl(newPageUrl));
       const isBlacklistedUrl: boolean = isBlacklisted(newPageUrl, blacklistedPatterns);
       const isNotFollowStrategy: boolean = !isFollowStrategy(newPageUrl, initialPageUrl, strategy);
@@ -445,13 +458,15 @@ const crawlDomain = async ({
         requestQueue,
         // Tracking needs the accepted URLs from every batch, after scope filters.
         waitForAllRequestsToBeAdded: Boolean(scanProgress),
-        transformRequestFunction: (req: RequestOptions): RequestOptions | null => {
+        transformRequestFunction: (req: RequestOptions): RequestOptions | null | false => {
           if (isIpv6Host && !isFollowStrategy(req.url, url, strategy)) return null;
           try {
             req.url = req.url.replace(/(?<=&|\?)utm_.*?(&|$)/gim, '');
           } catch (e) {
             consoleLogger.error(e);
           }
+          // Intelligent source URLs stay in the sitemap queue, including failures.
+          if (sitemapPageUrls?.has(normUrl(req.url))) return false;
           if (scannedUrlSet.has(normUrl(req.url))) {
             req.skipNavigation = true;
           }
@@ -1570,6 +1585,9 @@ const crawlDomain = async ({
     unregisterCrawler(crawler);
     clearInterval(idleCheckInterval);
     await scanCheckpoint?.waitForPublication();
+    if (fromCrawlIntelligentSitemap && scanCheckpoint && crawler.autoscaledPool) {
+      await scanCheckpoint.waitForIdle(crawler.autoscaledPool);
+    }
   }
   // If we got here because of SIGTERM/SIGINT (not a natural finish), route
   // into the same partial-report finalization path that idle-abort and
