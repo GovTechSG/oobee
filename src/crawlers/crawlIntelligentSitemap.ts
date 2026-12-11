@@ -8,7 +8,7 @@ import crawlDomain from './crawlDomain.js';
 import crawlSitemap from './crawlSitemap.js';
 import { ViewportSettingsClass } from '../combine.js';
 import {
-  getPlaywrightLaunchOptions,
+  getEgressLaunchOptions,
   getSitemapsFromRobotsTxt,
   initModifiedUserAgent,
   launchPersistentSafeContext,
@@ -16,7 +16,6 @@ import {
   isRefusedNavigation,
   isEntryInternal,
 } from '../constants/common.js';
-import { withEgressProxy } from './guards/egressProxy.js';
 import { addUrlGuardScript } from './guards/urlGuard.js';
 import { register } from '../utils.js';
 
@@ -71,7 +70,7 @@ const crawlIntelligentSitemap = async (
     // The probe only needs a status code, so run with JavaScript off and route
     // through the egress proxy and URL guard like the robots.txt fetch does.
     const entryIsInternal = await isEntryInternal(url);
-    const launchOptions = await withEgressProxy(getPlaywrightLaunchOptions(browser), entryIsInternal);
+    const launchOptions = await getEgressLaunchOptions(browser, entryIsInternal);
     const { authHeader, nonAuthHeaders, httpCredentials } = splitAuthHeaders(extraHTTPHeaders, link);
     let context;
     let browserInstance;

@@ -43,9 +43,13 @@ describe('01a26360-asgard-0001: a browser that runs the URL guard is launched th
     assert.ok(guarded.length >= 7, `found ${guarded.map(rel).join(', ')}`);
   });
 
-  test('every file that calls addUrlGuardScript also launches through withEgressProxy', () => {
+  test('every file that calls addUrlGuardScript also launches through the egress proxy', () => {
     for (const f of guarded) {
-      assert.match(code(f), /\bwithEgressProxy\(/, `${rel(f)} uses the URL guard but not the egress proxy`);
+      assert.match(
+        code(f),
+        /\b(withEgressProxy|getEgressLaunchOptions)\(/,
+        `${rel(f)} uses the URL guard but not the egress proxy`,
+      );
     }
   });
 
@@ -53,7 +57,7 @@ describe('01a26360-asgard-0001: a browser that runs the URL guard is launched th
     const plainLaunch = files.filter(
       f =>
         /getPlaywrightLaunchOptions\(/.test(code(f)) &&
-        !/withEgressProxy\(/.test(code(f)) &&
+        !/\b(withEgressProxy|getEgressLaunchOptions)\(/.test(code(f)) &&
         !f.endsWith(path.join('constants', 'common.ts')),
     );
     for (const f of plainLaunch) {

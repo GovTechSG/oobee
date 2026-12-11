@@ -416,8 +416,8 @@ export const checkUrlConnectivityWithBrowser = async (
   // goes through the DNS-checking egress proxy, as for the robots/sitemap
   // fetches and the crawlers.
   const entryIsInternal = /^https?:/i.test(url) && (await isEntryInternal(url));
-  const { withEgressProxy, egressProxyNetError } = await import('../crawlers/guards/egressProxy.js');
-  const launchOptions = await withEgressProxy(getPlaywrightLaunchOptions(browserToRun), entryIsInternal);
+  const { egressProxyNetError } = await import('../crawlers/guards/egressProxy.js');
+  const launchOptions = await getEgressLaunchOptions(browserToRun, entryIsInternal);
 
   const { authHeader, nonAuthHeaders, httpCredentials } = splitAuthHeaders(localHeaders, url);
 
@@ -1165,8 +1165,7 @@ const getRobotsTxtViaPlaywright = async (
     }
     const originIsInternal = await isEntryInternal(robotsUrl);
     // Redirect hops and anything the response loads go through the egress proxy and guard.
-    const { withEgressProxy } = await import('../crawlers/guards/egressProxy.js');
-    const robotsLaunchOptions = await withEgressProxy(getPlaywrightLaunchOptions(browser), originIsInternal);
+    const robotsLaunchOptions = await getEgressLaunchOptions(browser, originIsInternal);
     if (process.env.CRAWLEE_HEADLESS === '1') {
       browserContext = await launchPersistentSafeContext(robotsDataDir, {
         ...robotsLaunchOptions,
@@ -2032,8 +2031,7 @@ export const getLinksFromSitemap = async (
 
       try {
         // Only public sitemap URLs reach here, so every internal destination is refused.
-        const { withEgressProxy } = await import('../crawlers/guards/egressProxy.js');
-        const sitemapLaunchOptions = await withEgressProxy(getPlaywrightLaunchOptions(browser), false);
+        const sitemapLaunchOptions = await getEgressLaunchOptions(browser, false);
         if (process.env.CRAWLEE_HEADLESS === '1') {
           browserContext = await launchPersistentSafeContext(
             finalUserDataDirectory,
@@ -3656,3 +3654,16 @@ export function convertToFilePath(fileUrl: string) {
   // Return the file path without the 'file://' prefix
   return filePath;
 }
+
+// Chromium launch options for a browser that scans untrusted pages: the guarded
+// egress proxy sits in front of whatever proxy the operator configured. Every
+// browser that runs addUrlGuardScript must be launched through this (or
+// withEgressProxy directly); tests/asgard01a26360.test.mjs enforces it.
+// egressProxy.ts imports from here, so it is loaded lazily.
+export const getEgressLaunchOptions = async (
+  browser: string | undefined,
+  entryIsInternal: boolean,
+): Promise<LaunchOptions> => {
+  const { withEgressProxy } = await import('../crawlers/guards/egressProxy.js');
+  return withEgressProxy(getPlaywrightLaunchOptions(browser), entryIsInternal);
+};

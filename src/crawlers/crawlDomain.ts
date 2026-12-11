@@ -30,7 +30,7 @@ import constants, {
   FileTypes,
 } from '../constants/constants.js';
 import {
-  getPlaywrightLaunchOptions,
+  getEgressLaunchOptions,
   isBlacklistedFileExtensions,
   isSkippedUrl,
   isDisallowedInRobotsTxt,
@@ -59,7 +59,6 @@ import { ViewportSettingsClass } from '../combine.js';
 import { capturePageData } from './pageCapture.js';
 import { registerCrawler, unregisterCrawler, isShutdownRequested } from '../shutdownController.js';
 import { addUrlGuardScript } from './guards/urlGuard.js';
-import { withEgressProxy } from './guards/egressProxy.js';
 
 const ALLOWED_NAV_PROTOCOLS = new Set(['http:', 'https:']);
 
@@ -542,7 +541,7 @@ const crawlDomain = async ({
       httpClient,
       launchContext: {
         launcher: constants.launcher,
-        launchOptions: await withEgressProxy(getPlaywrightLaunchOptions(browser), entryIsInternal),
+        launchOptions: await getEgressLaunchOptions(browser, entryIsInternal),
       },
       retryOnBlocked: false,
       // Crawlee's session pool treats 401/403/429 as "blocked" by default: it
