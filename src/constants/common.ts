@@ -447,8 +447,12 @@ export const checkUrlConnectivityWithBrowser = async (
   // whenever the context carries credentials of any kind; credential-less
   // scans only get the permissive default if the operator explicitly opts
   // in via OOBEE_ALLOW_INSECURE_TLS.
+  // A cloned profile with copied cookies counts too (01a263a3-asgard-0002).
   const hasCredentials =
-    !!authHeader || !!httpCredentials || hasCredentialHeaders(nonAuthHeaders);
+    !!authHeader ||
+    !!httpCredentials ||
+    hasCredentialHeaders(nonAuthHeaders) ||
+    clonedProfileHasCookies(clonedDataDir);
   const ignoreHTTPSErrors =
     !hasCredentials &&
     ['1', 'true', 'yes'].includes(String(process.env.OOBEE_ALLOW_INSECURE_TLS || '').toLowerCase());
@@ -2123,6 +2127,26 @@ export const getBrowserToRun = (
  * overridden after each browser session - i.e. logs user out
  * after checkingUrl and unable to utilise same cookie for scan
  * */
+/**
+ * True when a cloned browser profile holds a copied Cookies database, i.e. the
+ * scan browser carries the user's real session cookies (01a263a3-asgard-0002).
+ * An empty or freshly created profile (Chromium, or Chrome with nothing to
+ * clone) has none, so it does not count as a credential.
+ */
+export const clonedProfileHasCookies = (dir?: string | null): boolean => {
+  if (!dir) return false;
+  try {
+    const hasCookieFile = (d: string) =>
+      fs.existsSync(path.join(d, 'Cookies')) || fs.existsSync(path.join(d, 'Network', 'Cookies'));
+    if (hasCookieFile(dir)) return true;
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .some(e => e.isDirectory() && hasCookieFile(path.join(dir, e.name)));
+  } catch {
+    return false;
+  }
+};
+
 export const getClonedProfilesWithRandomToken = (browser: string, randomToken: string): string => {
   // In Docker, redirect browser temp files away from /tmp to avoid ENOSPC.
   // Keep the path short — Chrome creates Unix sockets inside TMPDIR-based paths,

@@ -27,6 +27,7 @@ import {
   isEntryInternal,
   isRefusedHostKind,
   launchPersistentSafeContext,
+  clonedProfileHasCookies,
 } from '../constants/common.js';
 import { BrowserTypes } from '../constants/constants.js';
 import type { CustomFlowOverlayScope } from '../types/scanCustomFlow.js';
@@ -170,8 +171,12 @@ const runCustom = async (
     // whenever the context carries credentials AND require the operator
     // to explicitly opt into insecure TLS via OOBEE_ALLOW_INSECURE_TLS
     // — silent disable of TLS validation is what the scanner flagged.
+    // A cloned profile with copied cookies counts too (01a263a3-asgard-0002).
     const hasCredentials =
-      !!authHeader || !!httpCredentials || hasCredentialHeaders(nonAuthHeaders);
+      !!authHeader ||
+      !!httpCredentials ||
+      hasCredentialHeaders(nonAuthHeaders) ||
+      clonedProfileHasCookies(userDataDirectory);
     const allowInsecureTls =
       !hasCredentials &&
       ['1', 'true', 'yes'].includes(

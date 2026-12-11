@@ -45,6 +45,7 @@ import {
   classifyServerAddress,
   getDirectServerAddr,
   getResponseHopUrls,
+  clonedProfileHasCookies,
 } from '../constants/common.js';
 import { areLinksEqual, isFollowStrategy, isSameHostname, normUrl, register } from '../utils.js';
 import {
@@ -484,7 +485,11 @@ const crawlDomain = async ({
   // broken certs.
   // asgard-0008 (2026-10-09 scan): Cookie / API-key style headers are
   // credentials too, so they also keep TLS validation on.
-  const hasCredentials = !!httpCredentials || hasCredentialHeaders(extraHTTPHeaders);
+  // A cloned profile with copied cookies counts too (01a263a3-asgard-0002).
+  const hasCredentials =
+    !!httpCredentials ||
+    hasCredentialHeaders(extraHTTPHeaders) ||
+    clonedProfileHasCookies(userDataDirectory);
   const scopeOperatorHeaders = getOperatorHeaderScope() !== 'all';
   const scopedHeaderContexts = new WeakSet<BrowserContext>();
   const allowInsecureTls =

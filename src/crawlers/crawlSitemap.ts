@@ -41,6 +41,7 @@ import {
   classifyServerAddress,
   getDirectServerAddr,
   getResponseHopUrls,
+  clonedProfileHasCookies,
 } from '../constants/common.js';
 import { areLinksEqual, isFollowStrategy, isWhitelistedContentType, normUrl, register } from '../utils.js';
 import {
@@ -217,7 +218,11 @@ const crawlSitemap = async ({
   // credential-less scans that legitimately need to reach hosts with broken
   // certs.
   // asgard-0008: Cookie / API-key style headers count as credentials too.
-  const hasCredentials = !!httpCredentials || hasCredentialHeaders(extraHTTPHeaders);
+  // A cloned profile with copied cookies counts too (01a263a3-asgard-0002).
+  const hasCredentials =
+    !!httpCredentials ||
+    hasCredentialHeaders(extraHTTPHeaders) ||
+    clonedProfileHasCookies(userDataDirectory);
   const allowInsecureTls =
     !hasCredentials &&
     ['1', 'true', 'yes'].includes(

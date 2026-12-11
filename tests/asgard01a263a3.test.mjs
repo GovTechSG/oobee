@@ -116,3 +116,47 @@ describe('01a263a3-asgard-0001: a popup whose opener was closed gets no operator
   });
 });
 
+
+describe('01a263a3-asgard-0002: a cloned profile with cookies keeps TLS validation on', () => {
+  let dir;
+  before(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'a263a3-'));
+  });
+  after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  test('clonedProfileHasCookies sees a copied Cookies database (mac and Windows layouts)', async () => {
+    const { clonedProfileHasCookies } = await load('constants/common.js');
+    const mac = path.join(dir, 'mac');
+    fs.mkdirSync(path.join(mac, 'Default'), { recursive: true });
+    fs.writeFileSync(path.join(mac, 'Default', 'Cookies'), 'x');
+    assert.equal(clonedProfileHasCookies(mac), true);
+    const win = path.join(dir, 'win');
+    fs.mkdirSync(path.join(win, 'Profile 1', 'Network'), { recursive: true });
+    fs.writeFileSync(path.join(win, 'Profile 1', 'Network', 'Cookies'), 'x');
+    assert.equal(clonedProfileHasCookies(win), true);
+  });
+
+  test('an empty, missing or unset profile is not a credential', async () => {
+    const { clonedProfileHasCookies } = await load('constants/common.js');
+    const empty = path.join(dir, 'empty');
+    fs.mkdirSync(path.join(empty, 'Default'), { recursive: true });
+    assert.equal(clonedProfileHasCookies(empty), false);
+    assert.equal(clonedProfileHasCookies(path.join(dir, 'nope')), false);
+    assert.equal(clonedProfileHasCookies(''), false);
+    assert.equal(clonedProfileHasCookies(undefined), false);
+    assert.equal(clonedProfileHasCookies(null), false);
+  });
+
+  test('every browser launcher counts a cookie-bearing profile as credentials', () => {
+    const uses = {
+      'constants/common.js': /clonedProfileHasCookies\(clonedDataDir\)/,
+      'crawlers/crawlDomain.js': /clonedProfileHasCookies\(userDataDirectory\)/,
+      'crawlers/crawlSitemap.js': /clonedProfileHasCookies\(userDataDirectory\)/,
+      'crawlers/runCustom.js': /clonedProfileHasCookies\(userDataDirectory\)/,
+    };
+    for (const [file, re] of Object.entries(uses)) {
+      assert.match(readDist(file), re, file);
+    }
+  });
+});
+
