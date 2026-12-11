@@ -1715,9 +1715,13 @@ export async function isEntryInternal(candidate: string): Promise<boolean> {
   }
 }
 
-// Carries the operator's entry verdict onto a redirect-adopted seed: the target
-// hostname inherits the ORIGINAL entry's verdict, so a later fresh DNS lookup
-// (rebinding) cannot flip the scan to internal mode (01a26056-asgard-0002).
+// Carries the operator's entry verdict onto a redirect-adopted seed, so a later
+// fresh DNS lookup (rebinding) cannot flip the scan to internal mode
+// (01a26056-asgard-0002). It never escalates (01a26089-asgard-0002): a public
+// verdict is pinned freely, but an internal entry's verdict is NOT copied onto
+// the target. The target is classified on its own DNS answer (every address
+// must be internal), so a public host reached from an internal entry cannot
+// unlock loopback/RFC1918 egress.
 // IP literals and localhost are classified without DNS and need no pin.
 export async function pinRedirectTargetVerdict(entryUrl: string, target: string): Promise<void> {
   let host: string;
@@ -1728,7 +1732,12 @@ export async function pinRedirectTargetVerdict(entryUrl: string, target: string)
   }
   if (!host || host === 'localhost' || host.endsWith('.localhost')) return;
   if (isIpv4Literal(host) || host.includes(':')) return;
-  entryInternalVerdicts.set(host, await isEntryInternal(entryUrl));
+  if (!(await isEntryInternal(entryUrl))) {
+    entryInternalVerdicts.set(host, false);
+    return;
+  }
+  // isEntryInternal pins the target's own DNS-derived verdict.
+  await isEntryInternal(target);
 }
 
 export const getLinksFromSitemap = async (
