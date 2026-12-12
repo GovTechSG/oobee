@@ -1443,10 +1443,9 @@ A successful command prints a `reports.generated` JSON event with the input path
 output paths and merge metadata. Argument, input, merge or generation errors exit
 with code 1. The command generates report files; it does not perform a crawl.
 
-This replaces `dev/runGenerateJustHtmlReport.ts` and
-`src/runGenerateJustHtmlReport.ts`. The existing `generateHtmlReport()` helper is
-retained for the deferred codebase refactoring review. No `tsx` installation is
-needed for the new compiled runner.
+The previous HTML-only runners and unused `generateHtmlReport()` helper have
+been removed. Use the common commands above for full report generation or
+HTML-only template previews. No `tsx` installation is needed for the compiled runner.
 
 After building, run `node --use-system-ca --test tests/runGenerateReports.test.mjs`
 for command tests. They run real child processes and writers with a mocked PDF
