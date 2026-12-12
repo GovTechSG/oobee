@@ -20,7 +20,7 @@ type CheckpointLocation =
 export type NewScanRequest = {
   mode: 'start';
   scanId: string;
-  checkpoint: CheckpointLocation;
+  checkpoint: CheckpointLocation | { kind: 'scan-results' };
   scan: {
     scanner: ScannerTypes;
     entryUrl: string;
@@ -71,10 +71,12 @@ export function buildResumeRequest(
     throw new Error('Provide exactly one of --checkpoint-dir or --checkpoint-s3.');
   }
 
-  let checkpoint: CheckpointLocation;
+  let checkpoint: NewScanRequest['checkpoint'];
   if (local !== undefined) {
     if (!local.trim()) throw new Error('--checkpoint-dir must not be empty.');
-    checkpoint = { kind: 'local', directory: path.resolve(cwd, local) };
+    checkpoint = local === 'auto'
+      ? { kind: 'scan-results' }
+      : { kind: 'local', directory: path.resolve(cwd, local) };
   } else {
     const match = /^s3:\/\/([a-z0-9][a-z0-9.-]*)\/([^?#\s\\]+)$/.exec(remote ?? '');
     if (!match || match[2].split('/').some(part => part === '.' || part === '..')) {
@@ -88,6 +90,9 @@ export function buildResumeRequest(
   }
 
   if (args.scanner === 'resume') {
+    if (checkpoint.kind === 'scan-results') {
+      throw new Error('Resume requires the saved checkpoint directory; auto is only available for new scans.');
+    }
     if (!args['resume-preview'] && checkpoint.kind === 's3') {
       throw new Error(
         'S3 checkpoints are not implemented yet. Add --resume-preview to inspect the request.',

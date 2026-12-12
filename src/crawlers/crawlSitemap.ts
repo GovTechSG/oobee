@@ -145,14 +145,6 @@ const crawlSitemap = async ({
     for (const saved of scanProgress.getPages().filter(page => page.status === 'scanned')) {
       const findings = await scanProgress.readFindings(saved);
 
-      await dataset.pushData(
-        {
-          ...findings,
-          url: saved.url,
-          actualUrl: saved.actual_url || saved.url
-        }
-      );
-
       urlsCrawled.scanned.push(
         {
           url: saved.url,
@@ -1061,7 +1053,9 @@ const crawlSitemap = async ({
               results.url = request.url;
               results.actualUrl = actualUrl;
 
-              await dataset.pushData(results);
+              if (!scanProgress) {
+                await dataset.pushData(results);
+              }
 
               // Intelligent scans retain accepted child URLs before acknowledging the parent.
               await enqueueIntelligentLinks();

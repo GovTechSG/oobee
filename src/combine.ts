@@ -359,6 +359,7 @@ const combineRun = async (details: Data, deviceToScan: string) => {
         zip,
         generateJsonFiles,
         browser,
+        envDetails.scanProgress,
       );
       // Upload results to S3 if environment variables are set
       if (isS3UploadEnabled()) {

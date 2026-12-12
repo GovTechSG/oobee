@@ -16,7 +16,7 @@ const { values } = parseArgs({
   options: {
     'run-dir': {
       type: 'string',
-      default: `./checkpoints/interruption-demo-${Date.now()}`,
+      default: `./results/interruption-demo-${Date.now()}`,
     },
     browser: {
       type: 'string',

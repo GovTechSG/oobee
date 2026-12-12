@@ -8,7 +8,7 @@ process.env.OOBEE_DISABLE_TELEMETRY = '1';
 
 const { buildResumeRequest } = await import('../dist/resume/request.js');
 const { initializeScanState } = await import('../dist/resume/scanState.js');
-const { ScannerTypes } = await import('../dist/constants/constants.js');
+const { default: constants, ScannerTypes } = await import('../dist/constants/constants.js');
 
 const startArgs = {
   scanner: ScannerTypes.WEBSITE,
@@ -57,6 +57,36 @@ test('local website starts work without a preview flag and retain default limits
   assert.equal(request.scan.checkpointEveryOutcomes, 20);
   assert.equal(request.checkpoint.directory, path.resolve(os.tmpdir(), startArgs['checkpoint-dir']));
 });
+
+for (const customOutput of [false, true]) {
+  test(`auto checkpoints are grouped inside the generated report folder; custom output=${customOutput}`, async t => {
+    const { directory, answers, data } = await fixture(t);
+    const previousExportDirectory = constants.exportDirectory;
+    t.after(() => {
+      constants.exportDirectory = previousExportDirectory;
+    });
+    t.mock.method(process, 'cwd', () => directory);
+    const reportDirectory = customOutput
+      ? path.join(directory, 'custom-output', '20261211_165351_mom.gov.sg_289')
+      : path.join(directory, 'results', data.randomToken);
+    constants.exportDirectory = customOutput ? reportDirectory : undefined;
+    await fs.mkdir(reportDirectory, { recursive: true });
+    await fs.writeFile(path.join(reportDirectory, 'existing-report.txt'), 'keep');
+    const args = { ...startArgs, 'checkpoint-dir': 'auto' };
+    const request = buildResumeRequest(args, directory);
+    assert.deepEqual(request.checkpoint, { kind: 'scan-results' });
+    const state = await initializeScanState(request, answers, data, 'test');
+    const checkpointDirectory = path.join(reportDirectory, 'checkpoints');
+    assert.deepEqual(state.configuration.checkpoint, { kind: 'local', directory: checkpointDirectory });
+    assert.equal(state.configurationPath, path.join(checkpointDirectory, 'scan-config.json'));
+    assert.equal(state.workingDirectory, path.join(checkpointDirectory, 'working'));
+    assert.equal(await fs.readFile(path.join(reportDirectory, 'existing-report.txt'), 'utf8'), 'keep');
+    await assert.rejects(initializeScanState(request, answers, data, 'test'), /already exists/);
+    assert.deepEqual(buildResumeRequest({ ...args, 'resume-preview': true }, directory).checkpoint, { kind: 'scan-results' });
+    assert.throws(() => buildResumeRequest({ ...args, scanner: 'resume', url: undefined }), /auto is only available for new scans/);
+    assert.equal(buildResumeRequest({ scanner: 'resume', 'checkpoint-dir': checkpointDirectory }).checkpoint.directory, checkpointDirectory);
+  });
+}
 
 test('unsupported execution remains blocked while previews are accepted', () => {
   for (const args of [

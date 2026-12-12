@@ -158,11 +158,6 @@ const crawlDomain = async ({
       retainedSuccessfulUrls.add(saved.url);
       if (loadedSuccessfulUrls.has(saved.url)) continue;
       const findings = await scanProgress.readFindings(saved);
-      await dataset.pushData({
-        ...findings,
-        url: saved.url,
-        actualUrl: saved.actual_url || saved.url,
-      });
       urlsCrawled.scanned.push({
         url: saved.url,
         actualUrl: saved.actual_url || saved.url,
@@ -1275,7 +1270,9 @@ const crawlDomain = async ({
 
                 results.url = request.url;
                 results.actualUrl = actualUrl;
-                await dataset.pushData(results);
+                if (!scanProgress) {
+                  await dataset.pushData(results);
+                }
               }
             } else if (rateController.claimSlot()) {
               if (savedFindings) scanProgress?.markScanned(savedFindings);
@@ -1298,7 +1295,9 @@ const crawlDomain = async ({
               }
               scannedUrlSet.add(normUrl(request.url));
               scannedResolvedUrlSet.add(normUrl(request.url));
-              await dataset.pushData(results);
+              if (!scanProgress) {
+                await dataset.pushData(results);
+              }
             }
           } else {
             recordUserExcluded(urlsCrawled, request.url, 0, actualUrl);

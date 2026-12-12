@@ -2,6 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Answers, Data } from '../index.js';
 import type { NewScanRequest } from './request.js';
+import { getStoragePath } from '../utils.js';
 
 type SavedScanOptions = Omit<
   Answers,
@@ -27,11 +28,17 @@ export async function initializeScanState(
   preparedScanData: Data,
   oobeeVersion: string,
 ) {
-  if (request.checkpoint.kind !== 'local') {
+  if (request.checkpoint.kind === 's3') {
     throw new Error('Scan state initialization currently supports local checkpoints only.');
   }
 
-  const scanDirectory = request.checkpoint.directory;
+  const checkpoint: SavedScanConfiguration['checkpoint'] = {
+    kind: 'local',
+    directory: request.checkpoint.kind === 'scan-results'
+      ? path.join(getStoragePath(preparedScanData.randomToken), 'checkpoints')
+      : request.checkpoint.directory,
+  };
+  const scanDirectory = checkpoint.directory;
   const configurationPath = path.join(scanDirectory, 'scan-config.json');
   const workingDirectory = path.join(scanDirectory, 'working');
 
@@ -63,7 +70,7 @@ export async function initializeScanState(
     scanId: request.scanId,
     createdAt: new Date().toISOString(),
     oobeeVersion,
-    checkpoint: request.checkpoint,
+    checkpoint,
     checkpointEveryOutcomes: request.scan.checkpointEveryOutcomes,
     entryUrl: preparedScanData.entryUrl,
     initialRunToken: preparedScanData.randomToken,

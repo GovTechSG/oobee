@@ -505,37 +505,53 @@ For a new website scan, supply a fresh local checkpoint directory. `--scan-id` i
 optional: Oobee generates a UUID when omitted and saves it in the scan configuration
 and checkpoint metadata. Supply an explicit ID if your wrapper already manages one.
 
+Use `--checkpoint-dir auto` on a new scan to group its checkpoints inside the
+generated results folder: `results/<timestamped-scan-folder>/checkpoints/`.
+The resolved path is printed in the scan initialization event. Resume uses that
+actual path, rather than `auto`; checkpoints remain in the original scan folder
+while each resumed attempt produces a new report folder. An explicit path still
+works unchanged, including a wrapper-managed temporary directory. Report ZIPs
+exclude the retained checkpoint store. Existing folders are not moved automatically.
+
 ```shell
 npm run cli -- -c 2 -u https://example.com -p 5 \
   -k "GovTech Accessibility:accessibility@tech.gov.sg" \
-  --checkpoint-dir ./checkpoints/scan-001 \
+  --checkpoint-dir auto \
   --checkpoint-every-outcomes 2
 ```
 
-After URL validation succeeds, Oobee creates:
+After URL validation succeeds, Oobee creates this layout (the timestamped folder
+name is generated for your scan; report files appear when generation finishes):
 
 ```text
-checkpoints/scan-001/
-  scan-config.json
-  latest.json
-  checkpoint.snapshots/
-    C<outcome-count>-<uuid>/
-      checkpoint.json
-      scan-config.json
+results/20261211_165351_example.com_289/
+  checkpoints/
+    scan-config.json
+    latest.json
+    checkpoint.snapshots/
+      C<outcome-count>-<uuid>/
+        checkpoint.json
+        scan-config.json
+        progress.sqlite
+        crawlee-queues.json
+        findings/
+          <hash>.json
+    working/
       progress.sqlite
       crawlee-queues.json
+      crawlee/
+        request_queues/
+          crawlDomain/
+            __metadata__.json
+            <request-id>.json
       findings/
         <hash>.json
-  working/
-    progress.sqlite
-    crawlee-queues.json
-    crawlee/
-      request_queues/
-        crawlDomain/
-          __metadata__.json
-          <request-id>.json
-    findings/
-      <hash>.json
+  report.html
+  summary.pdf
+  report.csv
+  scanData.json
+  scanItems.json
+  results.zip
 ```
 
 `scan-config.json` records the scan ID, creation time, original scanner and CLI settings, effective browser and page limit, resolved entry URL, initial run token and checkpoint location/interval. The existing scan and report generation continue normally; reports still use their existing results directory.
@@ -543,6 +559,13 @@ checkpoints/scan-001/
 `working/progress.sqlite` tracks known URLs as `pending`, `in_progress`, `scanned`, `failed` or `excluded`, including navigation attempt counts, actual HTTP status, reason and findings reference. Domain discovery adds URLs as they become known; it does not know every URL at startup. HTTP failures such as 403, 404, 429 and 500 are recorded as failed; HTTP 410 is excluded. Policy exclusions, such as unsupported content, remain separate from HTTP failures.
 
 `working/findings/<hash>.json` retains one page's axe result payload, including passed results, with its scan ID, URL, resolved URL and scan time. Oobee finishes writing the JSON before SQLite marks the page scanned. SQLite references identify the accepted findings; files without a reference are not accepted page results. Failed pages have no successful findings reference.
+
+For checkpoint-enabled scans, these accepted findings are also the input to
+`generateArtifacts()`. New successes and retained results are not copied into
+Crawlee's report dataset. Reports read only files referenced by scanned SQLite
+rows, including passed findings; missing accepted files stop report generation.
+Ordinary scans continue writing and reading their existing Crawlee dataset.
+Crawlee may still create empty dataset/metadata folders during setup.
 
 `working/crawlee/` contains Crawlee's native discovery queue, persisted as requests are added and processed. The caller supplies the queue name: Website uses `crawlDomain`, and Sitemap uses `crawlSitemap`. It is separate from the existing report dataset, so normal results-folder cleanup does not remove this queue. Each request retains its URL, unique key, label/user data, retries and handled marker.
 
@@ -582,7 +605,7 @@ To inspect the exported queue after a scan:
 ```shell
 node --input-type=module -e "
   import { readFileSync } from 'node:fs';
-  const state = JSON.parse(readFileSync('./checkpoints/scan-001/working/crawlee-queues.json', 'utf8'));
+  const state = JSON.parse(readFileSync('./results/20261211_165351_example.com_289/checkpoints/working/crawlee-queues.json', 'utf8'));
   console.table(state.queues.flatMap(queue => queue.requests.map(item => ({
     url: item.request.url,
     queueState: item.state,
@@ -596,7 +619,7 @@ To inspect progress after a scan (no separate SQLite CLI installation needed):
 ```shell
 node --input-type=module -e "
   import { DatabaseSync } from 'node:sqlite';
-  const db = new DatabaseSync('./checkpoints/scan-001/working/progress.sqlite', { readOnly: true });
+  const db = new DatabaseSync('./results/20261211_165351_example.com_289/checkpoints/working/progress.sqlite', { readOnly: true });
   console.table(db.prepare('SELECT url, status, attempts, http_status, findings_file FROM pages').all());
   db.close();
 "
@@ -621,7 +644,7 @@ Each checkpoint contains all three stores together: a SQLite backup, exported Cr
 
 Publication writes into a temporary directory, flushes its files and renames it to its final snapshot name. Only then is a temporary latest pointer written and renamed to `latest.json`. A failed publication leaves the previous complete pointer available and stops the tracked scan. A complete snapshot whose pointer update failed may remain unreferenced; it does not replace the previous checkpoint. Earlier snapshots remain available. Working files and checkpoints require retained disk storage. For cloud use, the wrapper owns uploading/downloading complete checkpoints; Oobee restores the downloaded local files.
 
-The POC supports HTML-only Website, remote Sitemap, Intelligent and local XML/TXT sitemap scans with local checkpoint restore. Reusing an existing checkpoint directory for a new scan is refused. `--resume-preview` remains read-only; the direct S3 option and other scanner types support previews only when opting into this POC. Cloud wrappers transfer the local checkpoint bundle themselves. Retained findings are loaded into the existing report dataset alongside new results. The shared report writer, independent result-pair merger and `generateReports()` entry point are described under Development and Testing Helpers.
+The POC supports HTML-only Website, remote Sitemap, Intelligent and local XML/TXT sitemap scans with local checkpoint restore. Reusing an existing checkpoint directory for a new scan is refused. `--resume-preview` remains read-only; the direct S3 option and other scanner types support previews only when opting into this POC. Cloud wrappers transfer the local checkpoint bundle themselves. Reports read retained and new accepted findings directly from the files referenced by SQLite. The shared report writer, independent result-pair merger and `generateReports()` entry point are described under Development and Testing Helpers.
 
 ### Resume POC: sitemap scans
 
@@ -632,7 +655,7 @@ Start a new remote sitemap scan with its own scan ID and checkpoint directory
 npm run cli -- -c sitemap -u https://example.com/sitemap.xml -p 5 -t 1 \
   -k "GovTech Accessibility:accessibility@tech.gov.sg" \
   --scan-id sitemap-001 \
-  --checkpoint-dir ./checkpoints/sitemap-001 \
+  --checkpoint-dir auto \
   --checkpoint-every-outcomes 2
 ```
 
@@ -642,7 +665,7 @@ After interruption or completion, use the same resume action as Website scans:
 npm run cli -- -c resume \
   -k "GovTech Accessibility:accessibility@tech.gov.sg" \
   --scan-id sitemap-001 \
-  --checkpoint-dir ./checkpoints/sitemap-001
+  --checkpoint-dir ./results/20261211_165351_example.com_289/checkpoints
 ```
 
 The first scan reads the sitemap/index through the existing parser, places all
@@ -686,7 +709,7 @@ Run a real five-page CLI scan, deliberately terminate it after three successful 
 
 ```shell
 npm run build && npm run demo:resume-interruption -- \
-  --run-dir ./checkpoints/interruption-demo-001 \
+  --run-dir ./results/interruption-demo-001 \
   --browser chrome \
   --crash-after-pages 3 \
   --checkpoint-every-outcomes 2
@@ -707,7 +730,7 @@ At the third successful SQLite commit, the runner forcefully terminates its scan
 For the default settings, expect three scanned pages in working SQLite and two in the latest published checkpoint. That checkpoint retains pending requests for Pages 3 and 4; Page 5 has not yet been discovered in the published state. Working files can already contain newer discovery or an interrupted next page. Recovery from the published checkpoint processes Page 3 again and discovers Page 5, as shown below.
 
 ```text
-checkpoints/interruption-demo-001/
+results/interruption-demo-001/
   fixture.json          # Fixture URL, port, link graph and demonstration settings
   scan.log              # Scanner stdout/stderr up to termination
   inspection.json       # Working/checkpoint rows, pointer, manifest and exported queue
@@ -727,12 +750,13 @@ For later resume testing, the fixture can be restarted with `npm run demo:resume
 
 ### Resume POC: restore a local checkpoint
 
-For a real website, run:
+For a real website, use the checkpoint path printed by the original scan
+(replace the example generated folder with yours):
 
 ```shell
 npm run build && npm run cli -- -c resume \
   -k "GovTech Accessibility:accessibility@tech.gov.sg" \
-  --checkpoint-dir ./checkpoints/scan-001
+  --checkpoint-dir ./results/20261211_165351_example.com_289/checkpoints
 ```
 
 When `--scan-id` is omitted on resume, Oobee reads it from the published
@@ -742,7 +766,7 @@ name does not need to match the ID, and existing checkpoints need no migration.
 A read-only `--resume-preview` without an ID leaves it unresolved because the
 preview does not read checkpoint files. Direct S3 transfer remains wrapper-owned.
 
-For the interruption demonstration above, first start the test website in another terminal, using the port saved in `checkpoints/interruption-demo-001/fixture.json`:
+For the interruption demonstration above, first start the test website in another terminal, using the port saved in `results/interruption-demo-001/fixture.json`:
 
 ```shell
 node scripts/resume-fixture.mjs --port PORT
@@ -754,7 +778,7 @@ Keep that terminal running, then resume its scan:
 npm run cli -- -c resume \
   -k "GovTech Accessibility:accessibility@tech.gov.sg" \
   --scan-id interruption-demo \
-  --checkpoint-dir ./checkpoints/interruption-demo-001/scan
+  --checkpoint-dir ./results/interruption-demo-001/scan
 ```
 
 `-c 6` is equivalent to `-c resume`. Omit `-u`, `-p` and the checkpoint interval: the published checkpoint supplies the original Website scanner, entry URL, browser/device, page limit and scan settings. Contact details are supplied again. Optionally use `-e /path/to/reports` to choose the report destination. Resume creates a fresh report run and uses the existing browser/profile setup and connectivity validation.
@@ -763,7 +787,7 @@ The flow is:
 
 1. Read `latest.json` and validate the referenced checkpoint's identity, supported schema versions, SQLite integrity, queue/count consistency and each referenced findings file's content hash.
 2. Prepare a fresh working directory from that checkpoint. Rebuild the native Crawlee queue through its public API, without restoring stale request locks. Only replace `working/` after preparation succeeds. Existing snapshots and the latest pointer stay unchanged during restoration.
-3. Load successful findings into the normal report dataset and skip their axe scans. Continue pending/interrupted requests and eligible failed URLs. Excluded URLs, including HTTP 410, stay excluded. A successful page with unfinished discovery can be visited to discover links without repeating axe.
+3. Load successful page summaries and skip their axe scans; reports read the saved findings directly. Continue pending/interrupted requests and eligible failed URLs. Excluded URLs, including HTTP 410, stay excluded. A successful page with unfinished discovery can be visited to discover links without repeating axe.
 4. Enforce the original successful-page limit across retained and new successes. Continue checkpoint outcome counts from the restored checkpoint; discovery-only visits do not add outcomes. New periodic/final checkpoints retain all accepted findings.
 5. Generate reports through the existing pipeline, including retained and newly successful pages.
 
@@ -800,7 +824,7 @@ npm run build && npm run cli -- -c localfile \
   -k "GovTech Accessibility:accessibility@tech.gov.sg" \
   -b chrome -d Desktop -p 10 -t 1 -g yes \
   --scan-id local-sitemap-001 \
-  --checkpoint-dir ./checkpoints/local-sitemap-001 \
+  --checkpoint-dir auto \
   --checkpoint-every-outcomes 2
 ```
 
@@ -831,7 +855,7 @@ npm run build && npm run cli -- -c intelligent \
   -u https://www.tech.gov.sg \
   -k "GovTech Accessibility:accessibility@tech.gov.sg" \
   -b chrome -d Desktop -p 5 -t 1 -g yes \
-  --checkpoint-dir ./checkpoints/intelligent-001 \
+  --checkpoint-dir auto \
   --checkpoint-every-outcomes 2
 ```
 
@@ -841,7 +865,7 @@ there by your wrapper):
 ```shell
 npm run cli -- -c resume \
   -k "GovTech Accessibility:accessibility@tech.gov.sg" \
-  --checkpoint-dir ./checkpoints/intelligent-001
+  --checkpoint-dir ./results/20261211_165351_example.com_289/checkpoints
 ```
 
 On the first attempt, Oobee discovers sitemaps from robots.txt or its existing path
@@ -907,7 +931,7 @@ Run the real CLI and axe against a six-page loopback fixture, starting once and 
 
 ```shell
 npm run build && OOBEE_RESUME_TEST_BROWSER=chrome \
-  OOBEE_RESUME_TEST_DIR=./checkpoints/retry-demo-001 \
+  OOBEE_RESUME_TEST_DIR=./results/retry-demo-001 \
   node --use-system-ca --test tests/resumeRetries.browser.test.mjs
 ```
 
@@ -1222,7 +1246,8 @@ Useful helpers for Oobee developers
 
 ### Shared report writer (resume milestone 9)
 
-`generateArtifacts()` still reads and aggregates the scan dataset. It now calls
+`generateArtifacts()` aggregates the scan dataset for ordinary scans, or the
+SQLite-referenced findings files for checkpoint-enabled scans. It calls
 `writeReportArtifacts()` in `src/mergeAxeResults/reportArtifacts.ts` with prepared
 summaries and the disk-backed `ItemsStore` to write HTML, PDF, CSV, JSON and the
 sitemap. JSON retention, streamed output and the existing report formats are
@@ -1354,7 +1379,7 @@ For a real PDF and interactive HTML verification with synthetic 1,005-page findi
 
 ```sh
 OOBEE_REPORT_TEST_BROWSER=chrome \
-  OOBEE_REPORT_TEST_DIR=./checkpoints/report-generation-001 \
+  OOBEE_REPORT_TEST_DIR=./results/report-generation-001 \
   node --use-system-ca --test tests/generateReports.browser.test.mjs
 ```
 

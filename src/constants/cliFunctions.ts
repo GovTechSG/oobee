@@ -386,7 +386,7 @@ To obtain the JSON files, you need to base64-decode the file followed by gunzip.
   'checkpoint-dir': {
     type: 'string',
     requiresArg: true,
-    describe: 'Local checkpoint location for the scan',
+    describe: 'Local checkpoint location; auto saves inside a new scan\'s generated results folder',
   },
   'checkpoint-s3': {
     type: 'string',

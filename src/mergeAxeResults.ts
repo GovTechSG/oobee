@@ -41,6 +41,7 @@ import { writeHTML, writeReportArtifacts } from './mergeAxeResults/reportArtifac
 import populateScanPagesDetail from './mergeAxeResults/scanPages.js';
 import sendWcagBreakdownToSentry from './mergeAxeResults/sentryTelemetry.js';
 import type { AllIssues, PageInfo, RuleInfo } from './mergeAxeResults/types.js';
+import type { ScanProgressTracker } from './resume/progress.js';
 
 export type {
   AllIssues,
@@ -453,6 +454,7 @@ const generateArtifacts = async (
   zip: string = undefined, // optional
   generateJsonFiles = false,
   preferredBrowser?: string,
+  scanProgress?: ScanProgressTracker,
 ) => {
   consoleLogger.info('Generating report artifacts');
 
@@ -569,19 +571,42 @@ const generateArtifacts = async (
     },
   };
 
-  const allFiles = await extractFileNames(intermediateDatasetsPath);
   const itemsStore = new ItemsStore(storagePath);
 
-  for (const file of allFiles) {
+  if (scanProgress) {
+    // Accepted checkpoint findings are also the report input; avoid a second
+    // per-page copy in Crawlee's dataset. Never include unreferenced findings.
     try {
-      const pageResults = await parseContentToJson(`${intermediateDatasetsPath}/${file}`);
-      if (pageResults) {
-        await pushResults(pageResults, allIssues, isCustomFlow, itemsStore);
+      for (const page of scanProgress.getPages().filter(page => page.status === 'scanned')) {
+        const findings = await scanProgress.readFindings(page);
+        await pushResults(
+          {
+            ...findings,
+            url: page.url,
+            actualUrl: page.actual_url || page.url,
+          },
+          allIssues,
+          isCustomFlow,
+          itemsStore,
+        );
       }
-    } catch (flattenIssuesError: any) {
-      consoleLogger.error(
-        `[generateArtifacts] Error processing ${file}: ${flattenIssuesError?.stack || flattenIssuesError}`,
-      );
+    } catch (error) {
+      await itemsStore.cleanup();
+      throw error;
+    }
+  } else {
+    const allFiles = await extractFileNames(intermediateDatasetsPath);
+    for (const file of allFiles) {
+      try {
+        const pageResults = await parseContentToJson(`${intermediateDatasetsPath}/${file}`);
+        if (pageResults) {
+          await pushResults(pageResults, allIssues, isCustomFlow, itemsStore);
+        }
+      } catch (flattenIssuesError: any) {
+        consoleLogger.error(
+          `[generateArtifacts] Error processing ${file}: ${flattenIssuesError?.stack || flattenIssuesError}`,
+        );
+      }
     }
   }
 
@@ -777,7 +802,8 @@ const generateArtifacts = async (
   try {
     await fs.ensureDir(storagePath);
 
-    await zipResults(constants.cliZipFileName, storagePath);
+    await zipResults(constants.cliZipFileName, storagePath,
+      scanProgress ? path.dirname(scanProgress.workingDirectory) : undefined);
 
     const messageToDisplay = [
       `Report of this run is at ${constants.cliZipFileName}`,

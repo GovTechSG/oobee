@@ -1140,7 +1140,7 @@ const assertReplaceableZipTarget = (zipFilePath: string): void => {
   }
 };
 
-export const zipResults = async (zipName: string, resultsPath: string): Promise<void> => {
+export const zipResults = async (zipName: string, resultsPath: string, checkpointDirectory?: string): Promise<void> => {
   const zipFilePath = resolveZipOutputPath(zipName, resultsPath);
   assertReplaceableZipTarget(zipFilePath);
 
@@ -1160,6 +1160,10 @@ export const zipResults = async (zipName: string, resultsPath: string): Promise<
     for (const item of items) {
       if (isRoot && (item === 'datasets' || item === 'request_queues' || item === 'key_value_stores')) continue;
       const fullPath = path.join(folderPath, item);
+      // Retained scan state lives beside reports when --checkpoint-dir auto is used.
+      if (checkpointDirectory && path.resolve(fullPath) === path.resolve(checkpointDirectory)) {
+        continue;
+      }
       const stats = await fs.stat(fullPath);
       if (stats.isDirectory()) {
         const folder = zipFolder.folder(item);

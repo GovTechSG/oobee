@@ -52,6 +52,14 @@ function readPages(file) {
   }
 }
 
+async function generatedCheckpointDirectory(reports) {
+  const folders = (await fs.readdir(reports, { withFileTypes: true })).filter(item =>
+    item.isDirectory(),
+  );
+  assert.equal(folders.length, 1, 'Expected one generated scan folder');
+  return path.join(reports, folders[0].name, 'checkpoints');
+}
+
 async function checkpoint(directory) {
   const pointer = JSON.parse(await fs.readFile(path.join(directory, 'latest.json'), 'utf8'));
   const folder = path.join(directory, pointer.checkpointDirectory);
@@ -145,7 +153,7 @@ test(
     let retained;
     console.log(`[resume-order] Artifacts: ${directory}`);
     for (phase = 0; phase < 3; phase++) {
-      const scanDirectory = phase === 0 ? path.join(directory, 'uninterrupted') : resumedDirectory;
+      let scanDirectory = phase < 2 ? undefined : resumedDirectory;
       const reports = path.join(directory, `reports-${phase}`);
       await fs.mkdir(reports);
       const args = [
@@ -156,7 +164,7 @@ test(
         '-k',
         'GovTech Accessibility:accessibility@tech.gov.sg',
         '--checkpoint-dir',
-        scanDirectory,
+        phase < 2 ? 'auto' : scanDirectory,
         '-e',
         reports,
       ];
@@ -207,6 +215,7 @@ test(
               if (checking || interrupted) return;
               checking = true;
               try {
+                scanDirectory ??= await generatedCheckpointDirectory(reports);
                 if (
                   readPages(path.join(scanDirectory, 'working/progress.sqlite')).filter(
                     page => page.status === 'scanned',
@@ -234,10 +243,21 @@ test(
         await fs.writeFile(path.join(directory, `attempt-${phase}.log`), log);
       }
       child = undefined;
+      scanDirectory ??= await generatedCheckpointDirectory(reports);
       const saved = await checkpoint(scanDirectory);
       if (phase === 1) {
         assert.ok(interrupted, log);
         assert.notEqual(code, 0);
+        const reportFiles = await fs.readdir(reports, { recursive: true });
+        assert.deepEqual(
+          reportFiles.filter(
+            file =>
+              file.includes(path.join('datasets', 'crawlee')) &&
+              /^\d+\.json$/.test(path.basename(file)),
+          ),
+          [],
+          'Tracked handlers must not write a duplicate per-page report dataset',
+        );
         assert.equal(saved.pages.filter(page => page.status === 'scanned').length, 2);
         const byId = new Map(
           saved.discovery.queues[0].requests.map(item => [item.request.id, item.request.url]),

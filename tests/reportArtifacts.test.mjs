@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { Script } from 'node:vm';
 import { chromium, webkit } from 'playwright';
+import JSZip from 'jszip';
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-report-artifacts-'));
 process.env.OOBEE_DISABLE_TELEMETRY = '1';
@@ -20,6 +21,7 @@ const { default: constants, ScannerTypes } = await import('../dist/constants/con
 const { filterAxeResults } = await import('../dist/crawlers/commonCrawlerFunc.js');
 const { mergeScanResults } = await import('../dist/mergeAxeResults/mergeScanResults.js');
 const { generateReports } = await import('../dist/mergeAxeResults/generateReports.js');
+const { ScanProgressTracker } = await import('../dist/resume/progress.js');
 
 function decodePayload(html, id) {
   const match = html.match(new RegExp(`<script type="text/plain" id="${id}">([^<]*)</script>`));
@@ -27,12 +29,14 @@ function decodePayload(html, id) {
   return JSON.parse(gunzipSync(Buffer.from(match[1], 'base64')).toString('utf8'));
 }
 
-for (const [scanType, generateJsonFiles] of [
+for (const [scanType, generateJsonFiles, trackProgress = false] of [
   [ScannerTypes.WEBSITE, true],
   [ScannerTypes.CUSTOM, true],
   [ScannerTypes.WEBSITE, false],
+  [ScannerTypes.WEBSITE, true, true],
+  [ScannerTypes.WEBSITE, false, true],
 ]) {
-  test(`${scanType} reports preserve findings; retain JSON=${generateJsonFiles}`, async t => {
+  test(`${scanType} reports preserve findings; retain JSON=${generateJsonFiles}; tracked=${trackProgress}`, async t => {
     const directory = await fs.mkdtemp(path.join(root, 'report-'));
     const previous = {
       exportDirectory: constants.exportDirectory,
@@ -83,7 +87,12 @@ for (const [scanType, generateJsonFiles] of [
       },
     ];
     const dataset = path.join(directory, 'datasets', 'crawlee');
-    await fs.mkdir(dataset, { recursive: true });
+    const working = path.join(directory, 'checkpoints', 'working');
+    let progress = trackProgress
+      ? await ScanProgressTracker.open('report-fixture', working)
+      : undefined;
+    t.after(() => progress?.close());
+    if (!trackProgress) await fs.mkdir(dataset, { recursive: true });
     for (const [index, page] of pages.entries()) {
       const node = {
         html: '<img src="test.png">',
@@ -116,36 +125,59 @@ for (const [scanType, generateJsonFiles] of [
         },
         page.pageTitle,
       );
-      await fs.writeFile(
-        path.join(dataset, `${index + 1}.json`),
-        JSON.stringify({ ...result, ...page }),
-      );
+      if (progress) {
+        const saved = await progress.saveFindings(page.url, page.actualUrl, 200, result);
+        progress.markScanned(saved);
+      } else {
+        await fs.writeFile(
+          path.join(dataset, `${index + 1}.json`),
+          JSON.stringify({ ...result, ...page }),
+        );
+      }
     }
 
-    const ruleIds = await generateArtifacts(
-      'report-fixture',
-      pages[0].url,
-      scanType,
-      'Desktop',
-      pages,
-      notScanned,
-      'Report fixture',
-      { viewport: { width: 1280, height: 720 } },
-      {
-        startTime: new Date('2026-01-01T00:00:00Z'),
-        endTime: new Date('2026-01-01T00:01:00Z'),
-        deviceChosen: 'Desktop',
-        isIncludeScreenshots: false,
-        isAllowSubdomains: 'same-domain',
-        isEnableCustomChecks: ['default'],
-        isEnableWcagAaa: [],
-        isSlowScanMode: 0,
-        isAdhereRobots: false,
-      },
-      undefined,
-      generateJsonFiles,
-      'chromium',
-    );
+    if (progress) {
+      // Unreferenced findings and failed/pending URLs are not accepted results.
+      await progress.saveFindings(
+        'https://example.test/orphan',
+        'https://example.test/orphan',
+        200,
+        {},
+      );
+      progress.recordFailure(notScanned[0].url, 403, 'Forbidden');
+      progress.discover('https://example.test/pending');
+      progress.close();
+      progress = await ScanProgressTracker.open('report-fixture', working);
+      assert.equal(await fs.stat(dataset).catch(() => null), null, 'No report dataset is required');
+    }
+
+    const generate = () =>
+      generateArtifacts(
+        'report-fixture',
+        pages[0].url,
+        scanType,
+        'Desktop',
+        pages,
+        notScanned,
+        'Report fixture',
+        { viewport: { width: 1280, height: 720 } },
+        {
+          startTime: new Date('2026-01-01T00:00:00Z'),
+          endTime: new Date('2026-01-01T00:01:00Z'),
+          deviceChosen: 'Desktop',
+          isIncludeScreenshots: false,
+          isAllowSubdomains: 'same-domain',
+          isEnableCustomChecks: ['default'],
+          isEnableWcagAaa: [],
+          isSlowScanMode: 0,
+          isAdhereRobots: false,
+        },
+        undefined,
+        generateJsonFiles,
+        'chromium',
+        progress,
+      );
+    const ruleIds = await generate();
 
     assert.equal(ruleIds.mustFix['image-alt'].occurrences, 2);
     assert.equal(pdfCalls, 1);
@@ -177,6 +209,13 @@ for (const [scanType, generateJsonFiles] of [
     );
     assert.ok((await fs.stat(path.join(directory, 'scanDetails.csv'))).size > 0);
     assert.ok((await fs.stat(path.join(directory, 'results.zip'))).size > 0);
+    if (progress) {
+      const archive = await JSZip.loadAsync(await fs.readFile(path.join(directory, 'results.zip')));
+      assert.ok(
+        !Object.keys(archive.files).some(file => file.startsWith('checkpoints/')),
+        'Report ZIP must not contain the retained checkpoint store',
+      );
+    }
     const files = await fs.readdir(directory);
     assert.ok(!files.includes('tmp-items'));
     assert.ok(!files.includes('summary.html'));
@@ -212,6 +251,21 @@ for (const [scanType, generateJsonFiles] of [
         );
     } else {
       assert.ok(!files.some(file => /\.json(?:\.gz\.b64)?$/.test(file)));
+    }
+
+    if (progress) {
+      const saved = progress.getPages().filter(page => page.status === 'scanned');
+      for (const page of saved) {
+        assert.equal(
+          (await progress.readFindings(page)).pageTitle,
+          pages.find(item => item.url === page.url).pageTitle,
+        );
+      }
+      // A missing accepted file must stop reports, rather than silently omit a page.
+      await fs.unlink(path.join(working, saved[1].findings_file));
+      await assert.rejects(generate(), /ENOENT/);
+      assert.equal(await fs.readFile(path.join(directory, 'report.html'), 'utf8'), html);
+      assert.equal(await fs.stat(path.join(directory, 'tmp-items')).catch(() => null), null);
     }
   });
 }
