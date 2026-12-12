@@ -345,14 +345,14 @@ The help text and CLI messages are shown in Japanese when your terminal or OS la
 ```shell
 Oobee version: <version>
 Usage: npm run cli -- -c <crawler> -d <device> -w <viewport> -u <url> OPTIONS
+Resume: npm run cli -- -c resume --checkpoint-dir <path> [--scan-id <id>]
 
 Options:
       --help                         Show help                         [boolean]
   -c, --scanner                      Type of scan, 1) sitemap, 2) website crawl,
-                                     3) custom flow, 4) intelligent 5) local
-                                     file                             [required]
-  -u, --url                          Website URL you want to scan
-                                                             [string] [required]
+                                     3) custom flow, 4) intelligent, 5) local
+                                     file, 6) resume                  [required]
+  -u, --url                          Website URL you want to scan       [string]
   -d, --customDevice                 Device you want to scan            [string]
   -w, --viewportWidth                Viewport width (in pixels) you want to scan
                                                                         [number]
@@ -468,6 +468,18 @@ Options:
   -z, --websiteTag                   Tag to identify the website in telemetry.
                                      Overrides OOBEE_TAGGED_WEBSITE env var.
                                                                         [string]
+      --resume-preview               Print a resume/start request without
+                                     browser setup or scanning (POC)   [boolean]
+      --scan-id                      Optional scan identity; generated for new
+                                     scans or read from the checkpoint on resume
+                                                                        [string]
+      --checkpoint-dir               Local checkpoint location; auto saves
+                                     inside a new scan's generated results
+                                     folder                             [string]
+      --checkpoint-s3                S3 checkpoint URI including bucket and
+                                     prefix                             [string]
+      --checkpoint-every-outcomes    New scan checkpoint interval in page
+                                     outcomes (default: 20)             [number]
 
 Examples:
   To scan sitemap of website:

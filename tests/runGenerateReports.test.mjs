@@ -135,6 +135,25 @@ test('HTML-only template previews accept compact saved reports without launching
   }
 });
 
+test('HTML previews preserve the saved Japanese report language and current reference maps', async t => {
+  const { root, run } = await fixture(t, true);
+  const pair = createReportResults().results[0];
+  pair.scanData.lang = 'ja';
+  pair.scanData.a11yRuleShortDescriptionMap = { 'image-alt': 'stale reference' };
+  const input = path.join(root, 'japanese.json');
+  await fs.writeFile(input, JSON.stringify(pair));
+  const output = generated(run([input, '-o', 'japanese-preview', '--html-only']));
+  const html = await fs.readFile(output.htmlPath, 'utf8');
+  assert.match(html, /<html[^>]*lang="ja"/);
+  const encoded = html.match(/<script type="text\/plain" id="scanDataRaw">([^<]*)<\/script>/)[1];
+  const data = JSON.parse(gunzipSync(Buffer.from(encoded, 'base64')).toString('utf8'));
+  const { getRuleTexts, getWcagClauses } = await import('../dist/i18n/index.js');
+  assert.equal(data.lang, 'ja');
+  assert.deepEqual(data.a11yRuleShortDescriptionMap, getRuleTexts('ja').shortDescriptionMap);
+  assert.deepEqual(data.wcagClauses, getWcagClauses('ja'));
+  assert.equal(await fs.readFile(input, 'utf8'), JSON.stringify(pair));
+});
+
 test('HTML-only previews reject multiple pairs instead of merging incomplete findings', async t => {
   const { root, run } = await fixture(t, true);
   const file = path.join(root, 'pairs.json');

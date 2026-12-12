@@ -1,5 +1,5 @@
 {
-  "usage": "Oobee version: {{version}}\nUsage: npm run cli -- -c <crawler> -d <device> -w <viewport> -u <url> OPTIONS",
+  "usage": "Oobee version: {{version}}\nUsage: npm run cli -- -c <crawler> -d <device> -w <viewport> -u <url> OPTIONS\nResume: npm run cli -- -c resume --checkpoint-dir <path> [--scan-id <id>]",
   "examples": {
     "title": "Examples:",
     "sitemap": "To scan sitemap of website",
@@ -7,7 +7,7 @@
     "custom": "To start a custom flow scan"
   },
   "options": {
-    "c": "Type of scan, 1) sitemap, 2) website crawl, 3) custom flow, 4) intelligent 5) local file",
+    "c": "Type of scan, 1) sitemap, 2) website crawl, 3) custom flow, 4) intelligent, 5) local file, 6) resume",
     "u": "Website URL you want to scan",
     "d": "Device you want to scan",
     "w": "Viewport width (in pixels) you want to scan",
@@ -31,7 +31,12 @@
     "g": "Generate two gzipped and base64-encoded JSON files containing the results of the accessibility scan:\n\n1. scanData.json.gz.b64: Provides an overview of the scan, including:\n   - WCAG compliance score\n   - Violated WCAG clauses\n   - Metadata (e.g., scan start and end times)\n   - Pages scanned and skipped\n2. scanItems.json.gz.b64: Contains detailed information about detected accessibility issues, including:\n   - Severity levels\n   - Issue descriptions\n   - Related WCAG guidelines\n   - URL of the pages violated the WCAG clauses\nUseful for in-depth analysis or integration with external reporting tools.\n\nTo obtain the JSON files, you need to base64-decode the file followed by gunzip. For example:\n\n(macOS) base64 -D -i scanData.json.gz.b64 | gunzip > scanData.json\n\n(linux) base64 -d scanData.json.gz.b64 | gunzip > scanData.json\n\n",
     "l": "Maximum scan duration in seconds (0 means unlimited)",
     "n": "ISO 639-1 language code for the report and axe-core issue text (e.g. en, ja). Defaults to OOBEE_LANG env var, or en. Also sets the language of this help and CLI messages, which otherwise follow the terminal/OS language.",
-    "z": "Tag to identify the website in telemetry. Overrides OOBEE_TAGGED_WEBSITE env var."
+    "z": "Tag to identify the website in telemetry. Overrides OOBEE_TAGGED_WEBSITE env var.",
+    "resume-preview": "Print a resume/start request without browser setup or scanning (POC)",
+    "scan-id": "Optional scan identity; generated for new scans or read from the checkpoint on resume",
+    "checkpoint-dir": "Local checkpoint location; auto saves inside a new scan's generated results folder",
+    "checkpoint-s3": "S3 checkpoint URI including bucket and prefix",
+    "checkpoint-every-outcomes": "New scan checkpoint interval in page outcomes (default: 20)"
   },
   "messages": {
     "invalidOption": "Invalid option: {{option}}",
@@ -60,7 +65,9 @@
     "invalidScanDuration": "Invalid scan duration. Please provide a positive number of seconds.",
     "labelForbiddenChars": "Invalid label. Cannot contain {{chars}}",
     "labelTooLong": "Invalid label. Cannot exceed 80 characters.",
-    "labelReservedKeywords": "Invalid label. Cannot have '.' appended to {{keywords}} as they are reserved keywords."
+    "labelReservedKeywords": "Invalid label. Cannot have '.' appended to {{keywords}} as they are reserved keywords.",
+    "missingRequiredArgument": "Missing required argument: {{arguments}}",
+    "missingRequiredArguments": "Missing required arguments: {{arguments}}"
   },
   "urlCheck": {
     "invalidUrl": "Invalid URL. Please check and try again.",

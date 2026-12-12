@@ -330,6 +330,7 @@ CLI モードは、継続的インテグレーション（CI）環境での実�
 Oobee バージョン: <version>
 使い方: npm run cli -- -c <クローラー> -d <デバイス> -w <ビューポート> -u <url>
 オプション
+再開: npm run cli -- -c resume --checkpoint-dir <path> [--scan-id <id>]
 
 オプション:
       --help                         ヘルプを表示                         [真偽]
@@ -338,9 +339,9 @@ Oobee バージョン: <version>
                                      website（ウェブサイトのクロール）、3)
                                      custom（カスタムフロー）、4)
                                      intelligent（インテリジェント）、5)
-                                     localfile（ローカルファイル）        [必須]
-  -u, --url                          スキャンするウェブサイトの URL
-                                                                 [文字列] [必須]
+                                     localfile（ローカルファイル）、6)
+                                     resume（再開）                       [必須]
+  -u, --url                          スキャンするウェブサイトの URL     [文字列]
   -d, --customDevice                 スキャンに使用するデバイス         [文字列]
   -w, --viewportWidth                スキャンに使用するビューポートの幅（ピクセ
                                      ル）                                 [数値]
@@ -460,6 +461,18 @@ Oobee バージョン: <version>
   -z, --websiteTag                   テレメトリーでウェブサイトを識別するための
                                      タグ。環境変数 OOBEE_TAGGED_WEBSITE
                                      より優先されます。                 [文字列]
+      --resume-preview               ブラウザーの準備やスキャンを行わずに、再開
+                                     ／開始リクエストを表示します（POC）  [真偽]
+      --scan-id                      任意のスキャン識別子。新規スキャンでは生成
+                                     され、再開時はチェックポイントから読み込ま
+                                     れます                             [文字列]
+      --checkpoint-dir               ローカルのチェックポイント保存先。auto は新
+                                     規スキャンの結果フォルダー内に保存します
+                                                                        [文字列]
+      --checkpoint-s3                バケットとプレフィックスを含む S3
+                                     チェックポイントの URI             [文字列]
+      --checkpoint-every-outcomes    新規スキャンでチェックポイントを作成するペ
+                                     ージ処理結果の間隔（既定: 20）       [数値]
 
 例:
   ウェブサイトのサイトマップをスキャンする:

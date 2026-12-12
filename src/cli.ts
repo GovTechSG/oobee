@@ -35,7 +35,6 @@ import { buildResumeRequest, type ResumeCliArgs, type ResumeRequest } from './re
 import { initializeScanState } from './resume/scanState.js';
 import type { LocalCheckpoint } from './resume/restore.js';
 
-type ParsedCliOptions = Answers & Pick<ResumeCliArgs, 'resume-preview'>;
 import { getLanguage, setLanguage } from './i18n/index.js';
 import {
   initCliLanguage,
@@ -45,6 +44,8 @@ import {
   getCliExamplesEpilogue,
   getYargsLocale,
 } from './i18n/cli.js';
+
+type ParsedCliOptions = Answers & Pick<ResumeCliArgs, 'resume-preview'>;
 
 const appVersion = getVersion();
 const rawArgv = hideBin(process.argv);
@@ -81,7 +82,10 @@ const options = yargs
         argvs[optionName] === undefined)
       .map(([optionName]) => optionName);
     if (missingRequiredCliOptions.length) {
-      throw new Error(`Missing required argument${missingRequiredCliOptions.length > 1 ? 's' : ''}: ${missingRequiredCliOptions.join(', ')}`);
+      throw new Error(tc(
+        missingRequiredCliOptions.length > 1 ? 'messages.missingRequiredArguments' : 'messages.missingRequiredArgument',
+        { arguments: missingRequiredCliOptions.join(', ') },
+      ));
     }
     return true;
   })
@@ -240,6 +244,8 @@ if (options.websiteTag) {
 
 const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): Promise<string | undefined> => {
   const updatedArgvs = { ...argvs };
+  // Resume restores the original report/axe language with the saved scan settings.
+  setLanguage(updatedArgvs.lang ?? process.env.OOBEE_LANG);
 
   // Cannot use data.browser and data.isHeadless as the connectivity check comes first before prepareData
   setHeadlessMode(updatedArgvs.browserToRun, updatedArgvs.headless);

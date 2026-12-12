@@ -3,11 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import constants, {
   ScannerTypes,
-  WCAGclauses,
-  a11yRuleShortDescriptionMap,
   disabilityBadgesMap,
-  a11yRuleLongDescriptionMap,
-  a11yRuleStepByStepGuide,
 } from '../constants/constants.js';
 import { oobeeAiHtmlETL, oobeeAiRules } from '../constants/oobeeAi.js';
 import { formatInspectPresetScanDate } from '../inspectPresetScan.js';
@@ -20,6 +16,7 @@ import type { MergeMetadata, MergedScanResults, ScanResultPair } from './mergeSc
 import { writeHTML, writeReportArtifacts } from './reportArtifacts.js';
 import itemTypeDescription from '../constants/itemTypeDescription.js';
 import type { AllIssues, PageInfo, RuleInfo } from './types.js';
+import { getLanguage, getWcagClauses, getRuleTexts } from '../i18n/index.js';
 
 export type GenerateReportsOptions = {
   results: readonly ScanResultPair[];
@@ -63,11 +60,14 @@ type ReportInput = {
 function prepareReport(merged: ReportInput, storagePath: string): AllIssues {
   const { startTime, endTime: savedEndTime, ...savedMetadata } = merged.scanData;
   const metadata = savedMetadata as Partial<AllIssues>;
+  const lang = metadata.lang || getLanguage();
+  const ruleTexts = getRuleTexts(lang);
   const { oobeeAppVersion: _version, ...items } = merged.scanItems;
   const endTime = new Date(savedEndTime);
 
   return {
     ...metadata,
+    lang,
     storagePath,
     oobeeAi: { htmlETL: oobeeAiHtmlETL, rules: oobeeAiRules },
     siteName: sanitizeReportTitle(metadata.siteName ?? ''),
@@ -103,12 +103,12 @@ function prepareReport(merged: ReportInput, storagePath: string): AllIssues {
       pagesNotScannedCount: 0,
     },
     wcagLinks: constants.wcagLinks,
-    wcagClauses: WCAGclauses,
+    wcagClauses: getWcagClauses(lang),
     wcagCriteriaLabels: constants.wcagCriteriaLabels,
-    a11yRuleShortDescriptionMap,
+    a11yRuleShortDescriptionMap: ruleTexts.shortDescriptionMap,
     disabilityBadgesMap,
-    a11yRuleLongDescriptionMap,
-    a11yRuleStepByStepGuide,
+    a11yRuleLongDescriptionMap: ruleTexts.longDescriptionMap,
+    a11yRuleStepByStepGuide: ruleTexts.stepByStepGuide,
   };
 }
 
@@ -280,7 +280,9 @@ export async function generateHtmlPreview({
       | { pagesAffected?: unknown[]; pagesNotAffected?: unknown[] }
       | undefined;
     const byRule = new Map<string, RuleInfo>();
-    const descriptions: Readonly<Record<string, string>> = a11yRuleShortDescriptionMap;
+    const descriptions: Readonly<Record<string, string>> = getRuleTexts(
+      typeof data.lang === 'string' ? data.lang : getLanguage(),
+    ).shortDescriptionMap;
     for (const [key, summary] of entries([
       ...(detail?.pagesAffected ?? []),
       ...(detail?.pagesNotAffected ?? []),

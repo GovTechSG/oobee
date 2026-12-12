@@ -105,10 +105,27 @@ describe('dist/cli.js --help', () => {
     assert.match(run({ LANG: 'ja_JP.UTF-8' }, ['--lang', 'en', '--help']).stdout, /^Oobee version: /);
   });
 
+  test('ordinary scans require a URL with a localised error; resume previews omit it', () => {
+    for (const [lang, message] of [
+      ['en', /Missing required argument: u/],
+      ['ja', /必須の引数が見つかりません: u/],
+    ]) {
+      const missing = run({}, ['--lang', lang, '-c', 'website']);
+      assert.notEqual(missing.status, 0);
+      assert.match(missing.stderr, message);
+      const resume = run({}, [
+        '--lang', lang, '-c', 'resume', '--resume-preview', '--checkpoint-dir', './unused-preview',
+      ]);
+      assert.equal(resume.status, 0, resume.stderr);
+      assert.match(resume.stdout, /"event": "resume.preview"/);
+    }
+  });
+
   test('yargs built-in errors are localised too', () => {
     const r = run({ LANG: 'ja_JP.UTF-8' }, []);
     assert.notEqual(r.status, 0);
-    assert.match(r.stderr, /必須の引数が見つかりません: c, u/);
+    // URL validation is conditional on the selected scanner for resume.
+    assert.match(r.stderr, /必須の引数が見つかりません: c(?:\n|$)/);
   });
 });
 

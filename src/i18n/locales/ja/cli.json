@@ -1,5 +1,5 @@
 {
-  "usage": "Oobee バージョン: {{version}}\n使い方: npm run cli -- -c <クローラー> -d <デバイス> -w <ビューポート> -u <url> オプション",
+  "usage": "Oobee バージョン: {{version}}\n使い方: npm run cli -- -c <クローラー> -d <デバイス> -w <ビューポート> -u <url> オプション\n再開: npm run cli -- -c resume --checkpoint-dir <path> [--scan-id <id>]",
   "examples": {
     "title": "例:",
     "sitemap": "ウェブサイトのサイトマップをスキャンする",
@@ -7,7 +7,7 @@
     "custom": "カスタムフロースキャンを開始する"
   },
   "options": {
-    "c": "スキャンの種類。1) sitemap（サイトマップ）、2) website（ウェブサイトのクロール）、3) custom（カスタムフロー）、4) intelligent（インテリジェント）、5) localfile（ローカルファイル）",
+    "c": "スキャンの種類。1) sitemap（サイトマップ）、2) website（ウェブサイトのクロール）、3) custom（カスタムフロー）、4) intelligent（インテリジェント）、5) localfile（ローカルファイル）、6) resume（再開）",
     "u": "スキャンするウェブサイトの URL",
     "d": "スキャンに使用するデバイス",
     "w": "スキャンに使用するビューポートの幅（ピクセル）",
@@ -31,7 +31,12 @@
     "g": "アクセシビリティスキャンの結果を含む、gzip 圧縮および base64 エンコードされた JSON ファイルを 2 つ生成します:\n\n1. scanData.json.gz.b64: スキャンの概要。以下を含みます:\n   - WCAG 適合スコア\n   - 違反している WCAG 達成基準\n   - メタデータ（スキャンの開始時刻・終了時刻など）\n   - スキャンしたページとスキップしたページ\n2. scanItems.json.gz.b64: 検出されたアクセシビリティの問題の詳細。以下を含みます:\n   - 重大度\n   - 問題の説明\n   - 関連する WCAG ガイドライン\n   - WCAG 達成基準に違反したページの URL\n詳細な分析や外部のレポートツールとの連携に役立ちます。\n\nJSON ファイルを取り出すには、ファイルを base64 デコードしてから gunzip で展開します。例:\n\n(macOS) base64 -D -i scanData.json.gz.b64 | gunzip > scanData.json\n\n(linux) base64 -d scanData.json.gz.b64 | gunzip > scanData.json\n\n",
     "l": "スキャンの最大実行時間（秒）。0 は無制限です",
     "n": "レポートおよび axe-core の問題テキストに使用する ISO 639-1 言語コード（例: en、ja）。既定は環境変数 OOBEE_LANG、未設定の場合は en です。このヘルプと CLI メッセージの言語も切り替わります（指定しない場合はターミナル／OS の言語に従います）。",
-    "z": "テレメトリーでウェブサイトを識別するためのタグ。環境変数 OOBEE_TAGGED_WEBSITE より優先されます。"
+    "z": "テレメトリーでウェブサイトを識別するためのタグ。環境変数 OOBEE_TAGGED_WEBSITE より優先されます。",
+    "resume-preview": "ブラウザーの準備やスキャンを行わずに、再開／開始リクエストを表示します（POC）",
+    "scan-id": "任意のスキャン識別子。新規スキャンでは生成され、再開時はチェックポイントから読み込まれます",
+    "checkpoint-dir": "ローカルのチェックポイント保存先。auto は新規スキャンの結果フォルダー内に保存します",
+    "checkpoint-s3": "バケットとプレフィックスを含む S3 チェックポイントの URI",
+    "checkpoint-every-outcomes": "新規スキャンでチェックポイントを作成するページ処理結果の間隔（既定: 20）"
   },
   "messages": {
     "invalidOption": "無効なオプションです: {{option}}",
@@ -60,7 +65,9 @@
     "invalidScanDuration": "スキャン時間が無効です。正の秒数を指定してください。",
     "labelForbiddenChars": "ラベルが無効です。次の文字は使用できません: {{chars}}",
     "labelTooLong": "ラベルが無効です。80 文字以内で入力してください。",
-    "labelReservedKeywords": "ラベルが無効です。{{keywords}} は予約語のため、後ろに「.」を付けることはできません。"
+    "labelReservedKeywords": "ラベルが無効です。{{keywords}} は予約語のため、後ろに「.」を付けることはできません。",
+    "missingRequiredArgument": "必須の引数が見つかりません: {{arguments}}",
+    "missingRequiredArguments": "必須の引数が見つかりません: {{arguments}}"
   },
   "urlCheck": {
     "invalidUrl": "URL が無効です。確認してもう一度お試しください。",
