@@ -5,6 +5,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -97,6 +98,7 @@ describe('dist/cli.js --help', () => {
     for (const lang of SUPPORTED_LANGUAGES) {
       const r = run({}, ['--lang', lang, '--help']);
       assert.equal(r.status, 0, `${lang}: ${r.stderr}`);
+      assert.doesNotMatch(r.stdout, /--resume-preview/);
       assert.ok(widest(r.stdout) <= 80, `${lang}: widest line is ${widest(r.stdout)} columns`);
     }
   });
@@ -105,7 +107,10 @@ describe('dist/cli.js --help', () => {
     assert.match(run({ LANG: 'ja_JP.UTF-8' }, ['--lang', 'en', '--help']).stdout, /^Oobee version: /);
   });
 
-  test('ordinary scans require a URL with a localised error; resume previews omit it', () => {
+  test('ordinary scans require a URL; real resume loads its checkpoint without a URL', t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'oobee-cli-resume-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const checkpointDirectory = path.join(directory, 'missing-checkpoint');
     for (const [lang, message] of [
       ['en', /Missing required argument: u/],
       ['ja', /必須の引数が見つかりません: u/],
@@ -113,12 +118,31 @@ describe('dist/cli.js --help', () => {
       const missing = run({}, ['--lang', lang, '-c', 'website']);
       assert.notEqual(missing.status, 0);
       assert.match(missing.stderr, message);
-      const resume = run({}, [
-        '--lang', lang, '-c', 'resume', '--resume-preview', '--checkpoint-dir', './unused-preview',
+      const resume = run({ OOBEE_VERBOSE: 'true', OOBEE_LOGS_PATH: directory }, [
+        '--lang', lang, '-c', 'resume', '--checkpoint-dir', checkpointDirectory,
       ]);
-      assert.equal(resume.status, 0, resume.stderr);
-      assert.match(resume.stdout, /"event": "resume.preview"/);
+      assert.equal(resume.status, 1, resume.stderr);
+      const output = resume.stdout + resume.stderr;
+      assert.match(output, /ENOENT.*latest\.json/);
+      assert.doesNotMatch(output, message);
+      assert.doesNotMatch(output, /Hello world|resume\.preview/);
     }
+    assert.equal(fs.existsSync(checkpointDirectory), false);
+  });
+
+  test('the removed resume preview flag is rejected before accessing checkpoints', t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'oobee-cli-removed-preview-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const checkpointDirectory = path.join(directory, 'missing-checkpoint');
+    for (const lang of SUPPORTED_LANGUAGES) {
+      const result = run({}, [
+        '--lang', lang, '-c', 'resume', '--resume-preview', '--checkpoint-dir', checkpointDirectory,
+      ]);
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /resume-preview/);
+      assert.doesNotMatch(result.stdout + result.stderr, /Hello world|resume\.preview|ENOENT/);
+    }
+    assert.equal(fs.existsSync(checkpointDirectory), false);
   });
 
   test('yargs built-in errors are localised too', () => {

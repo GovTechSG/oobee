@@ -374,10 +374,6 @@ To obtain the JSON files, you need to base64-decode the file followed by gunzip.
     requiresArg: true,
     demandOption: false,
   },
-  'resume-preview': {
-    type: 'boolean',
-    describe: 'Print a resume/start request without browser setup or scanning (POC)',
-  }, // Note: Temporary only
   'scan-id': {
     type: 'string',
     requiresArg: true,

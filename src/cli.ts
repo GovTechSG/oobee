@@ -45,8 +45,6 @@ import {
   getYargsLocale,
 } from './i18n/cli.js';
 
-type ParsedCliOptions = Answers & Pick<ResumeCliArgs, 'resume-preview'>;
-
 const appVersion = getVersion();
 const rawArgv = hideBin(process.argv);
 // CLI text (help, validation messages) follows --lang / OOBEE_LANG, else the
@@ -234,7 +232,7 @@ const options = yargs
     return true;
   })
   .conflicts('d', 'w')
-  .parse() as unknown as ParsedCliOptions;
+  .parse() as unknown as Answers;
 
 setLanguage((options as any).lang ?? process.env.OOBEE_LANG);
 
@@ -438,11 +436,7 @@ const optionsAnswer: Answers = {
   websiteTag: options.websiteTag,
 };
 
-if (options['resume-preview']) {
-  console.log('[resume-poc] Hello world — CLI preview only.');
-  console.log('[resume-poc] Preview only; no checkpoint is read or changed.');
-  console.log(JSON.stringify({ event: 'resume.preview', milestone: 1, request: resumeRequest }, null, 2));
-} else if (resumeRequest?.mode === 'resume') {
+if (resumeRequest?.mode === 'resume') {
   try {
     if (resumeRequest.checkpoint.kind !== 'local') {
       throw new Error('S3 restore is not implemented yet.');

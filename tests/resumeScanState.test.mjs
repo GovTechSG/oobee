@@ -82,19 +82,15 @@ for (const customOutput of [false, true]) {
     assert.equal(state.workingDirectory, path.join(checkpointDirectory, 'working'));
     assert.equal(await fs.readFile(path.join(reportDirectory, 'existing-report.txt'), 'utf8'), 'keep');
     await assert.rejects(initializeScanState(request, answers, data, 'test'), /already exists/);
-    assert.deepEqual(buildResumeRequest({ ...args, 'resume-preview': true }, directory).checkpoint, { kind: 'scan-results' });
     assert.throws(() => buildResumeRequest({ ...args, scanner: 'resume', url: undefined }), /auto is only available for new scans/);
     assert.equal(buildResumeRequest({ scanner: 'resume', 'checkpoint-dir': checkpointDirectory }).checkpoint.directory, checkpointDirectory);
   });
 }
 
-test('unsupported execution remains blocked while previews are accepted', () => {
-  for (const args of [
-    { ...startArgs, 'checkpoint-dir': undefined, 'checkpoint-s3': 's3://bucket/scan-001' },
-  ]) {
-    assert.throws(() => buildResumeRequest(args), /not implemented|website, sitemap and local sitemap scans only/);
-    assert.ok(buildResumeRequest({ ...args, 'resume-preview': true }));
-  }
+test('direct S3 execution and unsupported file types remain blocked', () => {
+  assert.throws(() => buildResumeRequest({
+    ...startArgs, 'checkpoint-dir': undefined, 'checkpoint-s3': 's3://bucket/scan-001',
+  }), /not implemented/);
   assert.throws(() => buildResumeRequest({ ...startArgs, fileTypes: 'all' }), /html-only/);
 });
 
@@ -213,24 +209,13 @@ test('omitted scan IDs are generated once per new request and persisted', async 
   assert.equal(saved.scanId, request.scanId);
 });
 
-test('resume and read-only previews can omit the scan ID without reading checkpoints', () => {
-  for (const preview of [false, true]) {
-    const request = buildResumeRequest({ ...startArgs, scanner: 'resume', url: undefined,
-      'scan-id': undefined, 'resume-preview': preview });
-    assert.equal(request.mode, 'resume');
-    assert.equal(request.scanId, undefined);
-  }
-
-  const remote = buildResumeRequest(
-    {
-      scanner: 'resume',
-      'resume-preview': true,
-      'checkpoint-s3': 's3://bucket/retained-scan'
-    }
-  );
-
-  assert.equal(remote.scanId, undefined);
-  assert.equal(remote.checkpoint.kind, 's3');
+test('resume requests can omit the scan ID without reading checkpoints', () => {
+  const request = buildResumeRequest({
+    ...startArgs, scanner: 'resume', url: undefined, 'scan-id': undefined,
+  });
+  assert.equal(request.mode, 'resume');
+  assert.equal(request.scanId, undefined);
+  assert.equal(request.checkpoint.kind, 'local');
 });
 
 test('explicit scan IDs retain their validation and are never silently replaced', () => {
