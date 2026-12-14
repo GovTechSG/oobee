@@ -162,9 +162,10 @@ const crawlSitemap = async ({
     ? Math.max(0, maxRequestsPerCrawl - urlsCrawled.scanned.length)
     : maxRequestsPerCrawl;
 
+  const requestedMaxConcurrency = specifiedMaxConcurrency || constants.maxConcurrency;
   const rateController = new CrawlRateController(
     remainingBudget,
-    specifiedMaxConcurrency || constants.maxConcurrency,
+    scanCheckpoint?.limitConcurrencyToCheckpointInterval(requestedMaxConcurrency) ?? requestedMaxConcurrency,
   );
 
   if (!crawledFromLocalFile && isFilePath(sitemapUrl)) {
@@ -1040,6 +1041,8 @@ const crawlSitemap = async ({
               scannedUrlSet?.add(normUrl(request.url));
               rateController.onSuccess(crawler.autoscaledPool);
               lastSuccessTime = Date.now();
+              // Intelligent link discovery can continue while the pool drains.
+              recordCheckpointOutcome(request);
               if (rateController.isLimitReached()) {
                 isAbortingScan = true;
                 crawler.autoscaledPool.abort();

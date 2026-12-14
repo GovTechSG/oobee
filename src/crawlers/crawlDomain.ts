@@ -535,9 +535,10 @@ const crawlDomain = async ({
   const remainingBudget = fromCrawlIntelligentSitemap
     ? Math.max(0, maxRequestsPerCrawl - urlsCrawledFromIntelligent.scanned.length)
     : Math.max(0, maxRequestsPerCrawl - retainedSuccessfulUrls.size);
+  const requestedMaxConcurrency = specifiedMaxConcurrency || constants.maxConcurrency;
   const rateController = new CrawlRateController(
     remainingBudget,
-    specifiedMaxConcurrency || constants.maxConcurrency,
+    scanCheckpoint?.limitConcurrencyToCheckpointInterval(requestedMaxConcurrency) ?? requestedMaxConcurrency,
   );
 
   // Bind Basic-auth credentials to the entry URL's origin so Playwright
@@ -1256,6 +1257,8 @@ const crawlDomain = async ({
                 });
                 rateController.onSuccess(crawler.autoscaledPool);
                 lastSuccessTime = Date.now();
+                // Request checkpoint pause before potentially slow link/click discovery.
+                recordCheckpointOutcome(request);
                 if (rateController.isLimitReached()) {
                   isAbortingScanNow = true;
                   activeCrawler.autoscaledPool.abort();
@@ -1289,6 +1292,8 @@ const crawlDomain = async ({
               });
               rateController.onSuccess(crawler.autoscaledPool);
               lastSuccessTime = Date.now();
+              // Active handlers still finish discovery before the checkpoint is captured.
+              recordCheckpointOutcome(request);
               if (rateController.isLimitReached()) {
                 isAbortingScanNow = true;
                 activeCrawler.autoscaledPool.abort();

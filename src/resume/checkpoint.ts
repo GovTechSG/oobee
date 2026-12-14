@@ -70,6 +70,17 @@ export class ScanCheckpointCoordinator {
     this.initialized = true;
   }
 
+  limitConcurrencyToCheckpointInterval(requestedConcurrency: number): number {
+    const effectiveConcurrency = Math.min(requestedConcurrency, this.configuration.checkpointEveryOutcomes);
+    if (effectiveConcurrency < requestedConcurrency) {
+      consoleLogger.info(
+        `Checkpoint concurrency capped: scanId=${this.configuration.scanId}, requested=${requestedConcurrency}, ` +
+        `effective=${effectiveConcurrency}, interval=${this.configuration.checkpointEveryOutcomes}.`,
+      );
+    }
+    return effectiveConcurrency;
+  }
+
   /** Do not await from a handler: pause must let that handler return to Crawlee. */
   recordOutcome(pool: CheckpointPool, canResume: () => boolean): void {
     if (this.failure) {
@@ -87,8 +98,15 @@ export class ScanCheckpointCoordinator {
     }
 
     this.publication = (async () => {
+      consoleLogger.info(
+        `Checkpoint requested: scanId=${this.configuration.scanId}, outcomes=${this.outcomeCount}, ` +
+        `interval=${this.configuration.checkpointEveryOutcomes}, activeRequests=${pool.currentConcurrency}; pausing new crawl tasks.`,
+      );
       await pool.pause();
       await this.waitForIdle(pool);
+      consoleLogger.info(
+        `Checkpoint drain complete: scanId=${this.configuration.scanId}, outcomes=${this.outcomeCount}; publishing checkpoint.`,
+      );
       await this.publishCheckpoint('periodic');
       if (!this.finishing && canResume()) {
         pool.resume();

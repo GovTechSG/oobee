@@ -21,6 +21,8 @@ const worker = `
   import { chromium } from 'playwright';
   const config = JSON.parse(process.env.OOBEE_REDIRECT_CASE);
   let suppressedNavigationResponses = 0;
+  let checkpointPauseRequested = false;
+  const checkpointPauses = [];
   const load = p => import(pathToFileURL(path.resolve('dist', p)).href);
   if (!config.live) {
     const lookup = dns.lookup;
@@ -30,6 +32,24 @@ const worker = `
     const launch = chromium.launchPersistentContext.bind(chromium);
     chromium.launchPersistentContext = async (...args) => {
       const context = await launch(...args);
+      if (config.checkpointDrain) {
+        context.on('page', page => {
+          const query = page.$$.bind(page);
+          page.$$ = async (...args) => {
+            // Hold the seed's post-scan click discovery until checkpoint pause starts.
+            // Other handlers can run: accepting outcome 2 must request the pause,
+            // without waiting for the seed's discovery to finish first.
+            if (page.url() === config.url && !checkpointPauseRequested) {
+              const deadline = Date.now() + 30_000;
+              while (!checkpointPauseRequested && Date.now() < deadline) {
+                await new Promise(resolve => setTimeout(resolve, 20));
+              }
+              if (!checkpointPauseRequested) throw new Error('Checkpoint pause was never requested');
+            }
+            return query(...args);
+          };
+        });
+      }
       if (config.missingNavigationResponse) {
         context.on('page', page => {
           if (config.missingNavigationResponse === 'always') {
@@ -77,11 +97,42 @@ const worker = `
   process.env.CRAWLEE_STORAGE_DIR = constants.exportDirectory;
   let scanProgress;
   let scanDiscovery;
+  let scanCheckpoint;
   if (config.trackProgress) {
     const { ScanProgressTracker } = await load('resume/progress.js');
     scanProgress = await ScanProgressTracker.open('discovery-test', path.join(config.dir, 'working'));
     const { ScanDiscoveryQueue } = await load('resume/discovery.js');
     scanDiscovery = await ScanDiscoveryQueue.open('discovery-test', path.join(config.dir, 'working'), config.domain ? 'crawlDomain' : 'crawlSitemap');
+    if (config.checkpointDrain) {
+      const { ScanCheckpointCoordinator } = await load('resume/checkpoint.js');
+      scanCheckpoint = new ScanCheckpointCoordinator({
+        schemaVersion: 1, scanId: 'discovery-test',
+        checkpoint: { kind: 'local', directory: config.dir },
+        checkpointEveryOutcomes: 2,
+        entryUrl: config.url,
+        scanOptions: { scanner: 'Website', maxpages: config.maxPages, fileTypes: FileTypes.HtmlOnly },
+      }, scanProgress, scanDiscovery);
+      const record = scanCheckpoint.recordOutcome.bind(scanCheckpoint);
+      const observedPools = new WeakSet();
+      scanCheckpoint.recordOutcome = (pool, canResume) => {
+        if (!observedPools.has(pool)) {
+          observedPools.add(pool);
+          const pause = pool.pause.bind(pool);
+          pool.pause = async () => {
+            checkpointPauseRequested = true;
+            const observation = {
+              acceptedAtPause: scanProgress.getPages().filter(page => page.status === 'scanned').length,
+              activeAtPause: pool.currentConcurrency,
+              maxConcurrencyAtPause: pool.maxConcurrency,
+            };
+            checkpointPauses.push(observation);
+            await pause();
+            observation.activeAfterDrain = pool.currentConcurrency;
+          };
+        }
+        record(pool, canResume);
+      };
+    }
     if (config.duplicateResumeRequests) {
       // A previous 403 can leave both the original request and its retry record.
       scanProgress.recordFailure(config.url, 403, 'Previous attempt was forbidden');
@@ -93,7 +144,7 @@ const worker = `
     }
   }
   const { urlsCrawled } = await crawl({
-    ...(config.domain ? { url: config.url, safeMode: true } : config.sitemapDefaults || config.remote
+    ...(config.domain ? { url: config.url, safeMode: !config.checkpointDrain } : config.sitemapDefaults || config.remote
       ? { sitemapUrl: config.sitemap, crawledFromLocalFile: !config.remote }
       : { url: config.sitemap }),
     randomToken: 'redirect-test', host: '',
@@ -105,12 +156,19 @@ const worker = `
     ...(config.strategy && { strategy: config.strategy }),
     ...(scanProgress && { scanProgress }),
     ...(scanDiscovery && { scanDiscovery }),
+    ...(scanCheckpoint && { scanCheckpoint }),
   });
   fs.writeFileSync(path.join(config.dir, 'outcome.json'), JSON.stringify({
     ...urlsCrawled,
     ...(config.missingNavigationResponse && { suppressedNavigationResponses }),
     ...(scanProgress && { progress: scanProgress.getPages() }),
     ...(scanDiscovery && { discovery: JSON.parse(fs.readFileSync(scanDiscovery.statePath, 'utf8')) }),
+    ...(scanCheckpoint && {
+      checkpointPauses,
+      checkpoints: fs.readdirSync(path.join(config.dir, 'checkpoint.snapshots'))
+        .filter(name => !name.startsWith('.'))
+        .map(name => JSON.parse(fs.readFileSync(path.join(config.dir, 'checkpoint.snapshots', name, 'checkpoint.json'), 'utf8'))),
+    }),
   }));
   await scanDiscovery?.close();
   scanProgress?.close();
@@ -221,6 +279,32 @@ for (const strategy of [undefined, 'same-hostname', 'all']) {
 
 // Remote sitemap index whose children and pages span a sibling host and an unrelated domain.
 const page = title => ({ contentType: 'text/html', body: `<!doctype html><html lang="en"><title>${title}</title><main><h1>${title}</h1></main></html>` });
+
+test('website checkpoints pause at the outcome threshold before slow discovery and drain concurrent work', async () => {
+  const url = 'https://drain.example.test/page-1';
+  const urls = Array.from({ length: 15 }, (_, index) => 'https://drain.example.test/page-' + (index + 1));
+  const routes = Object.fromEntries(urls.map((url, index) => [url, page('Page ' + (index + 1))]));
+  routes[url].body += urls.slice(1).map(url => '<a href="' + url + '">Next page</a>').join('');
+  const result = await crawl({
+    url, routes, domain: true, trackProgress: true, checkpointDrain: true,
+    maxPages: 15, concurrency: 10,
+  });
+  assert.equal(result.scanned.length, 15);
+  assert.ok(result.checkpointPauses.length > 0);
+  assert.equal(result.checkpointPauses[0].acceptedAtPause, 2,
+    'Accepting the second result must request pause before further discovery');
+  assert.ok(result.checkpointPauses[0].activeAtPause > 1);
+  assert.ok(result.checkpointPauses.every(pause => pause.maxConcurrencyAtPause === 2),
+    'Requested concurrency 10 must be capped to the checkpoint interval of 2');
+  assert.ok(result.checkpointPauses.every(pause => pause.activeAfterDrain === 0));
+  const periodic = result.checkpoints.filter(checkpoint => checkpoint.reason === 'periodic')
+    .sort((a, b) => a.outcomeCount - b.outcomeCount);
+  assert.ok(periodic.length > 0);
+  assert.ok(periodic[0].outcomeCount >= 2 && periodic[0].outcomeCount < 15,
+    'Publish drained progress before the full 15-page budget is consumed');
+  assert.equal(periodic[0].findingsCount, periodic[0].pages.scanned);
+  assert.equal(periodic[0].pages.in_progress, 0);
+});
 const urlset = urls => ({ contentType: 'application/xml', body: `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.map(u => `<url><loc>${u}</loc></url>`).join('')}</urlset>` });
 const remoteIndex = 'https://proxy.example.test/sitemap.xml';
 const remotePages = ['https://proxy.example.test/a', 'https://site.example.test/b', 'https://unrelated.test/c', 'https://unrelated.test/d'];
