@@ -43,7 +43,7 @@ npm run lint
 npm run test:unit
 ```
 
-- See [README.md](./README.md) for how to run a scan, and the "Generate new HTML" section for previewing report (EJS) changes without a full scan.
+- See [README.md](./README.md) for how to run a scan, and [Generate reports from the command line](./README.md#generate-reports-from-the-command-line-resume-milestone-12) for previewing report (EJS) changes without a full scan.
 - If you change the English docs (`README.md`, `INTEGRATION.md`), update the Japanese docs (`README.ja.md`, `INTEGRATION.ja.md`) in the same pull request, or say in the pull request that a translation is still needed.
 - If you change CLI options or `cli.json`, regenerate the CLI help in both READMEs: `npm run build && node scripts/updateReadmeCliHelp.mjs`.
 
@@ -113,7 +113,7 @@ npm run build                         # copies the locale files into dist/
 npm run cli -- --help --lang ja       # Japanese CLI help
 npm run start -- --lang ja            # Japanese interactive prompts (or OOBEE_LANG=ja npm run start)
 npm run cli -- -c 2 -u https://example.com -p 5 --lang ja   # Japanese report
-OOBEE_LANG=ja npx tsx dev/runGenerateJustHtmlReport.ts results/<report directory>   # re-render an existing report in Japanese
+npm run reports:regenerate-html-only -- ./results/japanese-report --output-dir ./results/japanese-preview-001   # refresh templates using the saved report language
 node --use-system-ca --test tests/i18n.test.mjs tests/cliLocale.test.mjs tests/cliHelp.test.mjs
 ```
 

@@ -29,7 +29,7 @@ export type IntelligentCrawlState = {
 
 export type DiscoveryQueueSnapshot = {
   // Version of our JSON snapshot format; keep v1 during development before release.
-  // See README.md, "Resume POC: local page tracking", for compatibility guidance.
+  // See README.md, "Resume scans: start and retain progress", for compatibility guidance.
   schemaVersion: 1;
   scanId: string;
   capturedAt: string;

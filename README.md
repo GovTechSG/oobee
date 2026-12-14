@@ -62,7 +62,7 @@ nvm use 24
 
 #### SQLite runtime verification
 
-The resume POC will use Node.js's built-in [`node:sqlite` module](https://nodejs.org/download/release/latest-v24.x/docs/api/sqlite.html). No separate SQLite installation, npm SQLite dependency or database server is required for local CLI, desktop wrappers or ECS containers using this Node.js runtime. Docker verifies SQLite during its build.
+Resume uses Node.js's built-in [`node:sqlite` module](https://nodejs.org/download/release/latest-v24.x/docs/api/sqlite.html). No separate SQLite installation, npm SQLite dependency or database server is required for local CLI, desktop wrappers or ECS containers using this Node.js runtime. Docker verifies SQLite during its build.
 
 To verify your local runtime:
 
@@ -70,7 +70,7 @@ To verify your local runtime:
 npm run verify:sqlite
 ```
 
-This creates a temporary database, writes a value, closes the database and reopens it to verify the saved value. It removes the temporary files afterward. This milestone only verifies runtime support; scan progress tracking and resume execution will be added separately. Container replacement still requires a retained checkpoint outside the container.
+This creates a temporary database, writes a value, closes the database and reopens it to verify the saved value. It removes the temporary files afterward. The command verifies runtime support; actual scans enable tracking with `--checkpoint-dir`. Container replacement requires a complete retained checkpoint outside the container.
 
 #### Java JRE/JDK
 
@@ -468,16 +468,13 @@ Options:
   -z, --websiteTag                   Tag to identify the website in telemetry.
                                      Overrides OOBEE_TAGGED_WEBSITE env var.
                                                                         [string]
-      --resume-preview               Print a resume/start request without
-                                     browser setup or scanning (POC)   [boolean]
       --scan-id                      Optional scan identity; generated for new
                                      scans or read from the checkpoint on resume
                                                                         [string]
       --checkpoint-dir               Local checkpoint location; auto saves
                                      inside a new scan's generated results
-                                     folder                             [string]
-      --checkpoint-s3                S3 checkpoint URI including bucket and
-                                     prefix                             [string]
+                                     folder. Download cloud checkpoints locally
+                                     before resuming                    [string]
       --checkpoint-every-outcomes    New scan checkpoint interval in page
                                      outcomes (default: 20)             [number]
 
@@ -511,7 +508,12 @@ Any other terminal or OS language, or an unsupported `OOBEE_LANG` value, falls b
 | Windows (PowerShell / cmd) | Regional format 日本語 (日本), or `$env:OOBEE_LANG="ja"` | add `--lang ja` or `$env:OOBEE_LANG="ja"` |
 
 
-### Resume POC: local page tracking
+### Resume scans: start and retain progress
+
+Checkpoints support HTML-only Website (`-c website` / `2`), remote Sitemap
+(`-c sitemap` / `1`), Intelligent (`-c intelligent` / `4`) and local XML/TXT
+sitemap (`-c localfile` / `5`) scans. Scans without checkpoint options keep their
+existing flow. Custom flows and direct local HTML/PDF files do not support resume.
 
 For a new website scan, supply a fresh local checkpoint directory. `--scan-id` is
 optional: Oobee generates a UUID when omitted and saves it in the scan configuration
@@ -519,14 +521,14 @@ and checkpoint metadata. Supply an explicit ID if your wrapper already manages o
 
 Use `--checkpoint-dir auto` on a new scan to group its checkpoints inside the
 generated results folder: `results/<timestamped-scan-folder>/checkpoints/`.
-The resolved path is printed in the scan initialization event. Resume uses that
+With `OOBEE_VERBOSE=true`, the initialization log prints the resolved path. Resume uses that
 actual path, rather than `auto`; checkpoints remain in the original scan folder
 while each resumed attempt produces a new report folder. An explicit path still
 works unchanged, including a wrapper-managed temporary directory. Report ZIPs
 exclude the retained checkpoint store. Existing folders are not moved automatically.
 
 ```shell
-npm run cli -- -c 2 -u https://example.com -p 5 \
+npm run build && OOBEE_VERBOSE=true npm run cli -- -c 2 -u https://example.com -p 5 -t 1 \
   -k "GovTech Accessibility:accessibility@tech.gov.sg" \
   --checkpoint-dir auto \
   --checkpoint-every-outcomes 2
@@ -561,9 +563,9 @@ results/20261211_165351_example.com_289/
   report.html
   summary.pdf
   report.csv
-  scanData.json
-  scanItems.json
-  results.zip
+  scanData.json            # When --generateJsonFiles is enabled
+  scanItems.json           # When --generateJsonFiles is enabled
+  oobee-scan-results.zip
 ```
 
 `scan-config.json` records the scan ID, creation time, original scanner and CLI settings, effective browser and page limit, resolved entry URL, initial run token and checkpoint location/interval. The existing scan and report generation continue normally; reports still use their existing results directory.
@@ -639,6 +641,13 @@ node --input-type=module -e "
 
 `checkpoint.snapshots/` contains complete, immutable local checkpoints. The first checkpoint retains the seed before crawling starts. After every `--checkpoint-every-outcomes` recorded page outcomes, new crawl work pauses and active requests finish before publication. Successes, failures and exclusions count; discovered pending URLs and discovery-only click passes do not. Internal retries can add outcomes for the same URL. With parallel requests, the checkpoint may cover more than X outcomes because active requests are allowed to finish. A final checkpoint captures remaining progress before report generation.
 
+For checkpoint-enabled scans, the effective maximum concurrency is the smaller
+of the requested/default concurrency and the checkpoint interval. For example,
+`-t 10 --checkpoint-every-outcomes 2` uses at most two concurrent requests. This
+limits work in flight while retaining the pause-and-drain approach; it does not
+guarantee snapshots at exact multiples of the interval. Ordinary scans keep their
+existing concurrency behavior.
+
 Each checkpoint contains all three stores together: a SQLite backup, exported Crawlee queue state and every findings JSON referenced by successful rows in that backup. Configuration and `checkpoint.json` are also saved. The latter records the checkpoint ID, creation time, initial/periodic/final reason, cumulative outcome count, page-status counts and findings count. Unreferenced findings are omitted. For example, with five successful pages, concurrency 1 and interval 2, checkpoints cover 0, 2, 4 and 5 outcomes. The `C<outcome-count>-<uuid>` folder name identifies an outcome count, not a URL offset; the UUID prevents name collisions.
 
 `latest.json` points to the last completely published snapshot:
@@ -656,9 +665,9 @@ Each checkpoint contains all three stores together: a SQLite backup, exported Cr
 
 Publication writes into a temporary directory, flushes its files and renames it to its final snapshot name. Only then is a temporary latest pointer written and renamed to `latest.json`. A failed publication leaves the previous complete pointer available and stops the tracked scan. A complete snapshot whose pointer update failed may remain unreferenced; it does not replace the previous checkpoint. Earlier snapshots remain available. Working files and checkpoints require retained disk storage. For cloud use, the wrapper owns uploading/downloading complete checkpoints; Oobee restores the downloaded local files.
 
-The POC supports HTML-only Website, remote Sitemap, Intelligent and local XML/TXT sitemap scans with local checkpoint restore. Reusing an existing checkpoint directory for a new scan is refused. `--resume-preview` remains read-only; the direct S3 option and other scanner types support previews only when opting into this POC. Cloud wrappers transfer the local checkpoint bundle themselves. Reports read retained and new accepted findings directly from the files referenced by SQLite. The shared report writer, independent result-pair merger and `generateReports()` entry point are described under Development and Testing Helpers.
+Reusing an existing checkpoint directory for a new scan is refused. Cloud wrappers transfer the local checkpoint bundle themselves. Reports read retained and new accepted findings directly from the files referenced by SQLite. The shared report writer, independent result-pair merger and `generateReports()` entry point are described under Development and Testing Helpers.
 
-### Resume POC: sitemap scans
+### Resume sitemap scans
 
 Start a new remote sitemap scan with its own scan ID and checkpoint directory
 (replace the example URL with your sitemap):
@@ -689,8 +698,7 @@ loading, before any checkpoint is published, requires a fresh start.
 Resume restores that work list instead of fetching child sitemaps again or adding
 URLs from a changed sitemap. The existing startup connectivity check still runs
 against the entry URL. The optional `sitemapFetchSummary` in `crawlee-queues.json`
-retains original source counts for the report; it is a backwards-compatible
-addition to version 1. Standalone Sitemap scans process their retained URLs and
+retains original source counts for the report. Standalone Sitemap scans process their retained URLs and
 retries; they do not discover ordinary page links as Website scans do.
 
 Findings persistence, cumulative page limits, eligible failure retries, HTTP 410
@@ -715,7 +723,7 @@ browser routing and DNS substitution are test-only; production network guards
 are unchanged. The test needs local browser, loopback-server and owned-process
 inspection/termination permissions and is excluded from `npm test`.
 
-### Resume POC: interruption demonstration
+### Resume verification: interruption demonstration
 
 Run a real five-page CLI scan, deliberately terminate it after three successful pages, and inspect the retained state:
 
@@ -760,13 +768,13 @@ results/interruption-demo-001/
 
 For later resume testing, the fixture can be restarted with `npm run demo:resume-fixture -- --port PORT`, replacing `PORT` with the numeric port recorded in `fixture.json`. This serves the same five pages at their original URLs; it does not start or resume a scan. The fixture runner disables inherited proxy, Safe Browsing and validate-only settings for its loopback scan and disables telemetry in the child process.
 
-### Resume POC: restore a local checkpoint
+### Resume scans: restore a local checkpoint
 
 For a real website, use the checkpoint path printed by the original scan
 (replace the example generated folder with yours):
 
 ```shell
-npm run build && npm run cli -- -c resume \
+npm run build && OOBEE_VERBOSE=true npm run cli -- -c resume \
   -k "GovTech Accessibility:accessibility@tech.gov.sg" \
   --checkpoint-dir ./results/20261211_165351_example.com_289/checkpoints
 ```
@@ -774,9 +782,8 @@ npm run build && npm run cli -- -c resume \
 When `--scan-id` is omitted on resume, Oobee reads it from the published
 `latest.json` and validates the selected snapshot, queue, database and findings
 against that identity. An explicitly supplied ID must match. The checkpoint folder
-name does not need to match the ID, and existing checkpoints need no migration.
-A read-only `--resume-preview` without an ID leaves it unresolved because the
-preview does not read checkpoint files. Direct S3 transfer remains wrapper-owned.
+name does not need to match the ID. During development, use fresh scans after
+checkpoint-format changes; backward compatibility is deferred until release.
 
 For the interruption demonstration above, first start the test website in another terminal, using the port saved in `results/interruption-demo-001/fixture.json`:
 
@@ -793,7 +800,7 @@ npm run cli -- -c resume \
   --checkpoint-dir ./results/interruption-demo-001/scan
 ```
 
-`-c 6` is equivalent to `-c resume`. Omit `-u`, `-p` and the checkpoint interval: the published checkpoint supplies the original Website scanner, entry URL, browser/device, page limit and scan settings. Contact details are supplied again. Optionally use `-e /path/to/reports` to choose the report destination. Resume creates a fresh report run and uses the existing browser/profile setup and connectivity validation.
+`-c 6` is equivalent to `-c resume`. Omit `-u`, `-p` and the checkpoint interval: the published checkpoint supplies the original scanner, entry URL, browser/device, page limit and scan settings. Contact details are supplied again unless telemetry is disabled. Optionally use `-e /path/to/reports` to choose the report destination. Resume creates a fresh report run and uses the existing browser/profile setup and connectivity validation. Browser profiles and login sessions are not included in checkpoints; access needed for authenticated pages must be available again.
 
 The flow is:
 
@@ -803,14 +810,68 @@ The flow is:
 4. Enforce the original successful-page limit across retained and new successes. Continue checkpoint outcome counts from the restored checkpoint; discovery-only visits do not add outcomes. New periodic/final checkpoints retain all accepted findings.
 5. Generate reports through the existing pipeline, including retained and newly successful pages.
 
-For the default interruption demo, expect `resume.scan.restored`, two `Retained findings; skip axe` messages for Pages 1 and 2, and new successful scans for Pages 3, 4 and 5. The final checkpoint contains five successful findings. Page 3's newer working result is deliberately discarded in favor of the published checkpoint, matching the planned cloud recovery flow.
+For the default interruption demo, verbose logs show `Resume checkpoint validated`, `Resume queue rebuilt`, `Resume working state restored`, `Checkpointed scan restored` and a `Retained accessibility findings available` summary for two pages. Pages 3, 4 and 5 receive new scans. The final checkpoint contains five successful findings. Page 3's newer working result is deliberately discarded in favor of the published checkpoint, matching cloud recovery.
 
-Use one active worker per scan ID. Restore always starts from the published checkpoint; newer local working files are not reused. Local interruption recovery and repeated-resume/failure verification are described here and below. Other scanner types and wrapper-managed cloud recovery follow separately. The standalone report command is documented below. Checkpoints currently retain findings JSON; screenshot and DOM capture assets are not included yet.
+Use one active worker per scan ID. Restore always starts from the published checkpoint; newer local working files are not reused. Resume can be repeated after interruptions or completion while eligible work and successful-page allowance remain. Retained successes are reused, and the original successful-page limit applies across every attempt. Start a new scan with a fresh checkpoint location to evaluate previously successful pages again. The standalone report command is documented below. Checkpoints retain findings JSON; screenshot and DOM capture assets are not included.
 
-Later milestone note: benchmark restore time and total findings size with 1,000+ pages. Consider validating and copying each findings JSON into staging in a single source-file read to reduce disk I/O. Retain the current POC checks and ensure every referenced findings file is validated before replacing `working/`.
+### Resume in cloud workers
 
-Post-milestone TODO: after the end-to-end resume milestones are complete, revisit
-large-data correctness for both resumed reports and independent result merging.
+Oobee reads and writes local files through `--checkpoint-dir`. The wrapper owns
+S3 upload/download and starts replacement ECS tasks. Pass a writable local path
+such as `/tmp/oobee-resume/techgov-001`; an S3 URI is not a local checkpoint path.
+
+1. Start a scan with a fresh local checkpoint directory. Use a stable
+   `--scan-id techgov-001` if the wrapper already manages scan identities, and
+   enable `OOBEE_VERBOSE=true` to receive checkpoint notifications.
+2. On each `Checkpoint published:` log, upload that complete immutable snapshot
+   under `checkpoint.snapshots/<checkpoint-id>/`. Keep all its relative paths,
+   including configuration, SQLite, queue export, manifest and referenced findings.
+3. Publish the matching remote `latest.json` only after every referenced file has
+   uploaded successfully. A local publication log confirms local durability;
+   it does not confirm an S3 upload. Leave the previous remote pointer usable if
+   an upload fails. Report ZIPs exclude the active checkpoint store.
+4. To resume, download remote `latest.json` and its complete referenced snapshot
+   into a local scan directory in the new task. Working files and older snapshots
+   are not required. Keep the original relative layout, then run:
+
+   ```shell
+   OOBEE_VERBOSE=true npm run cli -- -c resume \
+     -k "GovTech Accessibility:accessibility@tech.gov.sg" \
+     --scan-id techgov-001 \
+     --checkpoint-dir /tmp/oobee-resume/techgov-001
+   ```
+
+5. Continue uploading new checkpoints and upload the generated reports when the
+   attempt finishes. Only one worker may write this scan's checkpoint location at
+   a time. Each later resume follows the same procedure and retains the cumulative
+   results in the latest complete uploaded checkpoint.
+
+For example, if S3 retains Pages 1–20 and the task stops during Page 22, a fresh
+task retains those 20 findings and repeats any work after that checkpoint.
+
+### Resume logging
+
+Set `OOBEE_VERBOSE=true` for scan identity, concrete storage paths, restore
+validation and queue summaries, retained-success counts, checkpoint pause/drain
+messages and final outcome totals. Quiet mode still prints errors to stderr and
+writes them to the log file. Unset, empty, `false` and `0` disable verbose logging
+unless `RUNNING_FROM_PH_GUI` enables it.
+
+Cloud wrappers should assemble complete stdout lines, parse Oobee's JSON log
+entries and use the existing `message` prefix to trigger serialized uploads:
+
+```json
+{"timestamp":"2026-12-14 08:58:03","level":"info","message":"Checkpoint published: C2-721362e1-dfd9-4c98-bb02-43e1a8952660; scanId=techgov-001, outcomes=2, scanned=2, findings=2, reason=periodic"}
+```
+
+The checkpoint interval counts outcomes, including failed attempts and retries;
+`C140` can therefore coexist with a 100-successful-page limit. Use `checkpoint.json`
+or SQLite to distinguish successful pages, failures, pending work and exclusions.
+
+Deferred restore optimization: benchmark restore time and total findings size with 1,000+ pages. Consider validating and copying each findings JSON into staging in a single source-file read to reduce disk I/O. Retain the current checks and ensure every referenced findings file is validated before replacing `working/`.
+
+Deferred correctness work: revisit large-data handling for both resumed reports
+and independent result merging.
 Preserve the existing streamed output while reviewing:
 
 - Whole-file JSON reads/parsing and loading multiple inputs together.
@@ -823,7 +884,7 @@ Preserve the existing streamed output while reviewing:
 
 The 1,005-page fixture does not establish arbitrary-size safety. Base64/chunking
 and a larger Node heap do not remove per-string limits. This TODO is deferred
-until the agreed milestones are finished and is separate from restore I/O tuning.
+by user decision and is separate from restore I/O tuning.
 
 ### Resume from a local XML or TXT sitemap
 
@@ -845,7 +906,7 @@ contact details. Omit the source path and scan settings. The complete checkpoint
 retains the HTTP(S) URL list, fetch diagnostics, outcomes and accepted findings;
 a restored attempt does not reread or require the original XML/TXT file. A new
 scan still requires its source file before the first checkpoint is published.
-Direct local HTML/PDF resume is outside this POC. Oobee consumes
+Direct local HTML/PDF resume is not supported. Oobee consumes
 local checkpoints; cloud upload/download and business-specific S3 paths belong to
 the caller or wrapper.
 
@@ -937,7 +998,7 @@ OOBEE_RESUME_TEST_BROWSER=chrome node --use-system-ca --test \
   tests/resumeIntelligent.browser.test.mjs
 ```
 
-### Resume POC: verify failure retries and repeated resumes
+### Resume verification: failure retries and repeated resumes
 
 Run the real CLI and axe against a six-page loopback fixture, starting once and resuming four times:
 

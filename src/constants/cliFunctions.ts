@@ -1,6 +1,6 @@
 import { Options } from 'yargs';
 import printMessage from '../printMessage.js';
-import { BrowserTypes, RuleFlags, ScannerTypes } from './constants.js';
+import { BrowserTypes, FileTypes, RuleFlags, ScannerTypes } from './constants.js';
 import { cleanUpAndExit, isTelemetryDisabled } from '../utils.js';
 import { SUPPORTED_LANGUAGES, isSupportedLanguage, normalizeLanguage } from '../i18n/index.js';
 import { tc } from '../i18n/cliText.js';
@@ -211,10 +211,10 @@ export const cliOptions: { [key: string]: Options } = {
     alias: 'fileTypes',
     describe: 'File types to include in the scan. Defaults to html-only.',
     type: 'string',
-    choices: ['all', 'pdf-only', 'html-only'],
+    choices: [FileTypes.All, FileTypes.PdfOnly, FileTypes.HtmlOnly],
     demandOption: false,
     requiresArg: true,
-    default: 'html-only',
+    default: FileTypes.HtmlOnly,
   },
   x: {
     alias: 'blacklistedPatternsFilename',

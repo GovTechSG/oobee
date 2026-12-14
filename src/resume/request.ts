@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import constants, { ScannerTypes } from '../constants/constants.js';
+import constants, { FileTypes, ScannerTypes } from '../constants/constants.js';
 import type { Answers } from '../index.js';
 import { isFilePath } from '../constants/common.js';
 
@@ -110,7 +110,7 @@ export function buildResumeRequest(
   if (args.scanner === ScannerTypes.LOCALFILE && (!isFilePath(args.url) || !/\.(xml|txt)$/i.test(args.url))) {
     throw new Error('Local-file checkpoints require a local XML or TXT sitemap. Direct HTML and PDF resume are not supported.');
   }
-  if (args.fileTypes && args.fileTypes !== 'html-only') {
+  if (args.fileTypes && args.fileTypes !== FileTypes.HtmlOnly) {
     throw new Error('Progress tracking currently supports html-only website, sitemap, intelligent and local sitemap scans.');
   }
   const interval = args['checkpoint-every-outcomes'] ?? 20;
