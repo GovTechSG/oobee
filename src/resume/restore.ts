@@ -48,7 +48,6 @@ export async function loadLocalCheckpoint(
   if (typeof latest.scanId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(latest.scanId)) {
     throw new Error('Invalid scan ID in latest.json.');
   }
-  // Infer identity only from the published pointer, then validate every store against it.
   scanId ??= latest.scanId;
 
   if (
