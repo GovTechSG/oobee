@@ -8,13 +8,10 @@ export type ResumeCliArgs = Omit<Partial<Answers>, 'scanner'> & {
   scanner?: ScannerTypes | 'resume';
   'scan-id'?: string;
   'checkpoint-dir'?: string;
-  'checkpoint-s3'?: string;
   'checkpoint-every-outcomes'?: number;
 };
 
-type CheckpointLocation =
-  | { kind: 'local'; directory: string }
-  | { kind: 's3'; bucket: string; prefix: string };
+type CheckpointLocation = { kind: 'local'; directory: string };
 
 export type NewScanRequest = {
   mode: 'start';
@@ -52,7 +49,6 @@ export function buildResumeRequest(
     [
       args['scan-id'],
       args['checkpoint-dir'],
-      args['checkpoint-s3'],
       args['checkpoint-every-outcomes'],
     ].some(value => value !== undefined);
 
@@ -65,37 +61,22 @@ export function buildResumeRequest(
     );
   }
   const local = args['checkpoint-dir'];
-  const remote = args['checkpoint-s3'];
-  if ((local !== undefined) === (remote !== undefined)) {
-    throw new Error('Provide exactly one of --checkpoint-dir or --checkpoint-s3.');
+  if (local === undefined) {
+    throw new Error('Provide --checkpoint-dir for checkpointed scans.');
   }
-
-  let checkpoint: NewScanRequest['checkpoint'];
-  if (local !== undefined) {
-    if (!local.trim()) throw new Error('--checkpoint-dir must not be empty.');
-    checkpoint = local === 'auto'
-      ? { kind: 'scan-results' }
-      : { kind: 'local', directory: path.resolve(cwd, local) };
-  } else {
-    const match = /^s3:\/\/([a-z0-9][a-z0-9.-]*)\/([^?#\s\\]+)$/.exec(remote ?? '');
-    if (!match || match[2].split('/').some(part => part === '.' || part === '..')) {
-      throw new Error(
-        '--checkpoint-s3 must be an s3://bucket/prefix URI without query, fragment or dot path segments.',
-      );
-    }
-    checkpoint = { kind: 's3', bucket: match[1], prefix: match[2].replace(/\/+$/, '') };
-    if (!checkpoint.prefix)
-      throw new Error('--checkpoint-s3 must include a non-empty scan prefix.');
+  if (!local.trim()) throw new Error('--checkpoint-dir must not be empty.');
+  if (local.toLowerCase().startsWith('s3://')) {
+    throw new Error(
+      '--checkpoint-dir must be a local directory. Download S3 checkpoints through your wrapper before resuming.',
+    );
   }
+  const checkpoint: NewScanRequest['checkpoint'] = local === 'auto'
+    ? { kind: 'scan-results' }
+    : { kind: 'local', directory: path.resolve(cwd, local) };
 
   if (args.scanner === 'resume') {
     if (checkpoint.kind === 'scan-results') {
       throw new Error('Resume requires the saved checkpoint directory; auto is only available for new scans.');
-    }
-    if (checkpoint.kind === 's3') {
-      throw new Error(
-        'S3 checkpoints are not implemented yet.',
-      );
     }
     if (
       args.url !== undefined ||
@@ -114,11 +95,6 @@ export function buildResumeRequest(
   }
   if (args.scanner === ScannerTypes.CUSTOM) {
     throw new Error('Custom flow resume is outside this POC.');
-  }
-  if (checkpoint.kind === 's3') {
-    throw new Error(
-      'S3 checkpoints are not implemented yet.',
-    );
   }
   if (![ScannerTypes.WEBSITE, ScannerTypes.SITEMAP, ScannerTypes.LOCALFILE, ScannerTypes.INTELLIGENT].includes(args.scanner)) {
     throw new Error(

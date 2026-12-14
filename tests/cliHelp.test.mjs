@@ -98,7 +98,7 @@ describe('dist/cli.js --help', () => {
     for (const lang of SUPPORTED_LANGUAGES) {
       const r = run({}, ['--lang', lang, '--help']);
       assert.equal(r.status, 0, `${lang}: ${r.stderr}`);
-      assert.doesNotMatch(r.stdout, /--resume-preview/);
+      assert.doesNotMatch(r.stdout, /--resume-preview|--checkpoint-s3/);
       assert.ok(widest(r.stdout) <= 80, `${lang}: widest line is ${widest(r.stdout)} columns`);
     }
   });
@@ -141,6 +141,26 @@ describe('dist/cli.js --help', () => {
       assert.equal(result.status, 1, result.stderr);
       assert.match(result.stderr, /resume-preview/);
       assert.doesNotMatch(result.stdout + result.stderr, /Hello world|resume\.preview|ENOENT/);
+    }
+    assert.equal(fs.existsSync(checkpointDirectory), false);
+  });
+
+  test('the removed S3 option is rejected and local-directory errors explain cloud handoff', t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'oobee-cli-s3-option-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const checkpointDirectory = path.join(directory, 'missing-checkpoint');
+    for (const lang of SUPPORTED_LANGUAGES) {
+      const remote = run({}, [
+        '--lang', lang, '-c', 'resume', '--checkpoint-dir', checkpointDirectory,
+        '--checkpoint-s3', 's3://bucket/scan-001',
+      ]);
+      assert.equal(remote.status, 1, remote.stderr);
+      assert.match(remote.stderr, /checkpoint-s3/);
+      assert.doesNotMatch(remote.stdout + remote.stderr, /ENOENT|not implemented/);
+      const uri = run({}, ['--lang', lang, '-c', 'resume', '--checkpoint-dir', 's3://bucket/scan-001']);
+      assert.equal(uri.status, 1, uri.stderr);
+      assert.match(uri.stderr, /local directory.*Download S3 checkpoints through your wrapper/);
+      assert.doesNotMatch(uri.stdout + uri.stderr, /ENOENT|not implemented/);
     }
     assert.equal(fs.existsSync(checkpointDirectory), false);
   });

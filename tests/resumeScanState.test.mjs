@@ -87,10 +87,7 @@ for (const customOutput of [false, true]) {
   });
 }
 
-test('direct S3 execution and unsupported file types remain blocked', () => {
-  assert.throws(() => buildResumeRequest({
-    ...startArgs, 'checkpoint-dir': undefined, 'checkpoint-s3': 's3://bucket/scan-001',
-  }), /not implemented/);
+test('unsupported file types remain blocked', () => {
   assert.throws(() => buildResumeRequest({ ...startArgs, fileTypes: 'all' }), /html-only/);
 });
 
@@ -179,19 +176,26 @@ test('local resume executes without a preview and still forbids scan configurati
     () => buildResumeRequest({ ...args, 'checkpoint-every-outcomes': 3 }),
     /saved configuration/,
   );
-  assert.throws(
-    () => buildResumeRequest({
-      ...args,
-      'checkpoint-dir': undefined,
-      'checkpoint-s3': 's3://bucket/run',
-    }),
-    /S3/,
-  );
 });
 
-test('exactly one checkpoint location remains required', () => {
-  assert.throws(() => buildResumeRequest({ ...startArgs, 'checkpoint-dir': undefined }), /exactly one/);
-  assert.throws(() => buildResumeRequest({ ...startArgs, 'checkpoint-s3': 's3://bucket/scan-001' }), /exactly one/);
+test('checkpointed starts and resume require a non-empty local checkpoint directory', () => {
+  for (const args of [startArgs, { scanner: 'resume' }]) {
+    assert.throws(() => buildResumeRequest({ ...args, 'checkpoint-dir': undefined }), /Provide --checkpoint-dir/);
+    for (const directory of ['', '   ']) {
+      assert.throws(() => buildResumeRequest({ ...args, 'checkpoint-dir': directory }), /must not be empty/);
+    }
+  }
+});
+
+test('S3 URIs cannot be used as local checkpoint directories', () => {
+  for (const args of [startArgs, { scanner: 'resume' }]) {
+    for (const uri of ['s3://bucket/scan-001', 'S3://bucket/scan-001']) {
+      assert.throws(
+        () => buildResumeRequest({ ...args, 'checkpoint-dir': uri }),
+        /local directory.*Download S3 checkpoints through your wrapper/,
+      );
+    }
+  }
 });
 
 test('omitted scan IDs are generated once per new request and persisted', async t => {

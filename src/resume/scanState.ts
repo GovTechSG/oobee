@@ -28,10 +28,6 @@ export async function initializeScanState(
   preparedScanData: Data,
   oobeeVersion: string,
 ) {
-  if (request.checkpoint.kind === 's3') {
-    throw new Error('Scan state initialization currently supports local checkpoints only.');
-  }
-
   const checkpoint: SavedScanConfiguration['checkpoint'] = {
     kind: 'local',
     directory: request.checkpoint.kind === 'scan-results'

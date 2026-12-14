@@ -438,10 +438,6 @@ const optionsAnswer: Answers = {
 
 if (resumeRequest?.mode === 'resume') {
   try {
-    if (resumeRequest.checkpoint.kind !== 'local') {
-      throw new Error('S3 restore is not implemented yet.');
-    }
-
     const { loadLocalCheckpoint } = await import('./resume/restore.js');
     const restoredCheckpoint = await loadLocalCheckpoint(resumeRequest.scanId, resumeRequest.checkpoint.directory);
     const scanAnswers = {
