@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { copyFile, mkdir, readFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { consoleLogger } from '../logs.js';
 import { FileTypes, ScannerTypes } from '../constants/constants.js';
 import { ScanDiscoveryQueue, type DiscoveryQueueSnapshot } from './discovery.js';
 import type { CheckpointManifest, LatestCheckpoint } from './checkpoint.js';
@@ -251,6 +252,12 @@ export async function loadLocalCheckpoint(
     throw new Error('Checkpoint counts do not match retained progress and findings.');
   }
 
+  consoleLogger.info(
+    `Resume checkpoint validated: scanId=${scanId}, checkpointId=${manifest.checkpointId}, outcomes=${manifest.outcomeCount}, ` +
+    `scanned=${counts.scanned}, failed=${counts.failed}, pending=${counts.pending}, interrupted=${counts.in_progress}, ` +
+    `excluded=${counts.excluded}, findings=${findings.size}.`,
+  );
+
   return {
     configuration,
     manifest,
@@ -314,6 +321,9 @@ export async function restoreLocalCheckpoint(checkpoint: LocalCheckpoint): Promi
     }
 
     await rm(previous, { recursive: true, force: true });
+    consoleLogger.info(
+      `Resume working state restored: scanId=${configuration.scanId}, checkpointId=${checkpoint.manifest.checkpointId}, workingDirectory=${workingDirectory}.`,
+    );
   } finally {
     await queue?.close();
     await rm(staging, { recursive: true, force: true });

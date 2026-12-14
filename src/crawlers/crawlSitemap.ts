@@ -154,8 +154,14 @@ const crawlSitemap = async ({
       );
 
       retainedSuccessfulUrls.add(saved.url);
-      console.log(`[resume-poc] Retained findings; skip axe: ${saved.url}`);
     }
+  }
+
+  if (retainedSuccessfulUrls.size > 0) {
+    consoleLogger.info(
+      `Retained accessibility findings available: crawler=crawlSitemap, scannedPages=${retainedSuccessfulUrls.size}, ` +
+      `remainingPageAllowance=${Math.max(0, maxRequestsPerCrawl - urlsCrawled.scanned.length)}; saved evaluations will be reused.`,
+    );
   }
 
   const remainingBudget = fromCrawlIntelligentSitemap || scanProgress

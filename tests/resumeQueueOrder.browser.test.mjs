@@ -245,6 +245,19 @@ test(
       child = undefined;
       scanDirectory ??= await generatedCheckpointDirectory(reports);
       const saved = await checkpoint(scanDirectory);
+      const entries = log.split('\n').flatMap(line => {
+        try { return [JSON.parse(line)]; } catch { return []; }
+      });
+      const hasInfo = prefix => entries.some(entry => entry.level === 'info' &&
+        typeof entry.timestamp === 'string' && entry.message?.startsWith(prefix));
+      assert.ok(hasInfo(phase === 2 ? 'Checkpointed scan restored:' : 'Checkpointed scan initialized:'), log);
+      assert.doesNotMatch(log, /\[resume-poc\]/);
+      if (phase === 2) {
+        for (const prefix of ['Resume checkpoint validated:', 'Resume queue rebuilt:',
+          'Resume working state restored:', 'Retained accessibility findings available:']) {
+          assert.ok(hasInfo(prefix), log);
+        }
+      }
       if (phase === 1) {
         assert.ok(interrupted, log);
         assert.notEqual(code, 0);
@@ -278,6 +291,7 @@ test(
         });
       } else {
         assert.equal(code, 0, log);
+        assert.ok(hasInfo('Checkpointed scan finished:'), log);
         const folders = await fs.readdir(reports);
         assert.equal(folders.length, 1);
         const report = JSON.parse(

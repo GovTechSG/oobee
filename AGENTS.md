@@ -194,7 +194,7 @@ The `constants` default export object holds runtime state:
 |----------|---------|
 | `CRAWLEE_HEADLESS` | `1` = headless, `0` = headful (set by `setHeadlessMode()`) |
 | `OOBEE_USER_AGENT` | Modified UA. Normally set by `initModifiedUserAgent()`; if pre-set by the caller, `initModifiedUserAgent()` respects it and skips the browser bootstrap. |
-| `OOBEE_VERBOSE` | Enable verbose console logging |
+| `OOBEE_VERBOSE` | Enable info logging and crawl progress; unset, empty, `false` and `0` keep error-only logging unless GUI logging is enabled. Errors are written to stderr and the log file. |
 | `OOBEE_LOGS_PATH` | Custom log directory |
 | `OOBEE_SLOWMO` | Browser slowmo in ms |
 | `OOBEE_FAST_CRAWLER` | Experimental high-concurrency mode |

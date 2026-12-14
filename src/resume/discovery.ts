@@ -4,6 +4,7 @@ import path from 'node:path';
 import { Configuration, MemoryStorage, RequestQueue } from 'crawlee';
 import type { Request, RequestOptions } from 'crawlee';
 import type { PageProgress } from './progress.js';
+import { consoleLogger } from '../logs.js';
 import { getPendingRequestIdsInQueueOrder } from './queueOrder.js';
 
 class ResumeMemoryStorage extends MemoryStorage {
@@ -217,6 +218,10 @@ export class ScanDiscoveryQueue {
         ...savedQueue.requests.filter(item => item.state === 'handled'),
         ...orderedPending.reverse(),
       ];
+      let requeuedRequests = 0;
+      let retryRequests = 0;
+      let discoveryOnlyRequests = 0;
+      let handledRequests = 0;
       for (const saved of requestsToRestore) {
         const options = structuredClone(saved.request) as RequestOptions & Partial<Pick<Request, 'retryCount' | 'loadedUrl'>>;
         const progress = progressByUrl.get(options.url);
@@ -235,6 +240,9 @@ export class ScanDiscoveryQueue {
         options.userData.label ??= options.url;
 
         if (shouldRequeueRequestForResume) {
+          requeuedRequests++;
+          if (progress?.status === 'failed') retryRequests++;
+          if (progress?.status === 'scanned') discoveryOnlyRequests++;
           options.retryCount = 0;
           options.noRetry = false;
           delete options.loadedUrl;
@@ -251,14 +259,24 @@ export class ScanDiscoveryQueue {
           const request = await targetQueue.getRequest(added.requestId);
           if (!request) throw new Error(`Missing restored discovery request: ${added.requestId}`);
           await targetQueue.markRequestHandled(request);
+          handledRequests++;
         }
       }
+      consoleLogger.info(
+        `Resume queue rebuilt: scanId=${this.scanId}, queue=${savedQueue.name}, requeuedRequests=${requeuedRequests}, ` +
+        `retryRequests=${retryRequests}, discoveryOnlyRequests=${discoveryOnlyRequests}, handledRequests=${handledRequests}.`,
+      );
     }
     // SQLite can know an unfinished URL even if its original queue record is absent.
+    let recoveredRequests = 0;
     for (const page of pages) {
       if (!retainedUrls.has(page.url) && page.status !== 'scanned' && page.status !== 'excluded') {
         await (this.discoveryQueue ?? this.queue).addRequest({ url: page.url, label: page.url });
+        recoveredRequests++;
       }
+    }
+    if (recoveredRequests > 0) {
+      consoleLogger.info(`Resume additional unfinished URLs queued: scanId=${this.scanId}, requests=${recoveredRequests}.`);
     }
     await this.saveState();
   }

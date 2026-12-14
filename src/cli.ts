@@ -359,20 +359,16 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
       const { ScanCheckpointCoordinator } = await import('./resume/checkpoint.js');
       data.scanCheckpoint = new ScanCheckpointCoordinator(configuration, data.scanProgress, data.scanDiscovery,
         restoredCheckpoint?.manifest.outcomeCount);
-      console.log(JSON.stringify({
-        event: restoredCheckpoint ? 'resume.scan.restored' : 'resume.scan.initialized',
-        restoredCheckpointId: restoredCheckpoint?.manifest.checkpointId,
-        scanId: configuration.scanId,
-        scanner: configuration.scanOptions.scanner,
-        maxPages: configuration.scanOptions.maxpages,
-        checkpoint: configuration.checkpoint,
-        configurationPath,
-        workingDirectory,
-        progressDatabasePath: path.join(workingDirectory, 'progress.sqlite'),
-        discoveryStorageDirectory: data.scanDiscovery.storageDirectory,
-        discoveryStatePath: data.scanDiscovery.statePath,
-      }, null, 2));
-      console.log('[resume-poc] Local tracking and checkpoint publication enabled.');
+      consoleLogger.info(
+        `Checkpointed scan ${restoredCheckpoint ? 'restored' : 'initialized'}: scanId=${configuration.scanId}, ` +
+        `scanner=${configuration.scanOptions.scanner}, maxPages=${configuration.scanOptions.maxpages}, ` +
+        `checkpointEveryOutcomes=${configuration.checkpointEveryOutcomes}, checkpointDirectory=${configuration.checkpoint.directory}.`,
+      );
+      consoleLogger.info(
+        `Checkpoint storage ready: scanId=${configuration.scanId}, configurationPath=${configurationPath}, ` +
+        `workingDirectory=${workingDirectory}, progressDatabasePath=${path.join(workingDirectory, 'progress.sqlite')}, ` +
+        `discoveryStorageDirectory=${data.scanDiscovery.storageDirectory}, discoveryStatePath=${data.scanDiscovery.statePath}.`,
+      );
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       consoleLogger.error(`Error initializing scan state: ${errorMessage}`);
@@ -388,6 +384,16 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
 
   try {
     await combineRun(data, screenToScan);
+    if (data.scanProgress && resumeRequest) {
+      const counts = { pending: 0, in_progress: 0, scanned: 0, failed: 0, excluded: 0 };
+      for (const page of data.scanProgress.getPages()) counts[page.status]++;
+      consoleLogger.info(
+        `Checkpointed scan finished: scanId=${restoredCheckpoint?.configuration.scanId ?? resumeRequest.scanId}, ` +
+        `scanned=${counts.scanned}, failed=${counts.failed}, pending=${counts.pending}, interrupted=${counts.in_progress}, ` +
+        `excluded=${counts.excluded}, remainingPageAllowance=${Math.max(0, data.maxRequestsPerCrawl - counts.scanned)}, ` +
+        `reportDirectory=${getStoragePath(data.randomToken)}.`,
+      );
+    }
   } finally {
     try {
       await data.scanCheckpoint?.waitForPublication();

@@ -130,6 +130,34 @@ describe('dist/cli.js --help', () => {
     assert.equal(fs.existsSync(checkpointDirectory), false);
   });
 
+  test('resume errors are visible in quiet mode and verbose mode adds diagnostics', t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'oobee-cli-error-logging-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const checkpointDirectory = path.join(directory, 'missing-checkpoint');
+    for (const verbose of [undefined, 'false', '0', 'true', '1']) {
+      const result = run({ OOBEE_LOGS_PATH: directory,
+        ...(verbose !== undefined && { OOBEE_VERBOSE: verbose }) }, [
+        '-c', 'resume', '--checkpoint-dir', checkpointDirectory,
+      ]);
+      assert.equal(result.status, 1, result.stderr);
+      const entries = (result.stdout + '\n' + result.stderr).split('\n').flatMap(line => {
+        try { return [JSON.parse(line)]; } catch { return []; }
+      });
+      const errors = entries.filter(entry => entry.level === 'error');
+      assert.equal(errors.length, 1, result.stdout + result.stderr);
+      assert.match(errors[0].message, /ENOENT.*latest\.json/);
+      assert.match(result.stderr, /ENOENT.*latest\.json/);
+      const details = entries.filter(entry => entry.level === 'info');
+      if (verbose === 'true' || verbose === '1') {
+        assert.ok(details.some(entry => entry.message.startsWith('Logger writing to:')), result.stdout);
+      } else {
+        assert.deepEqual(details, []);
+        assert.doesNotMatch(result.stdout + result.stderr, /crawling::|details:|Logger writing to:/);
+      }
+    }
+    assert.equal(fs.existsSync(checkpointDirectory), false);
+  });
+
   test('the removed resume preview flag is rejected before accessing checkpoints', t => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'oobee-cli-removed-preview-'));
     t.after(() => fs.rmSync(directory, { recursive: true, force: true }));

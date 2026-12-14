@@ -8,6 +8,7 @@ import { ScanCheckpointCoordinator } from '../dist/resume/checkpoint.js';
 import { ScanDiscoveryQueue } from '../dist/resume/discovery.js';
 import { ScanProgressTracker } from '../dist/resume/progress.js';
 import { loadLocalCheckpoint, restoreLocalCheckpoint } from '../dist/resume/restore.js';
+import { consoleLogger } from '../dist/logs.js';
 
 async function fixture(t, { unfinishedDiscovery = false, initial = false, scanner = 'Website', fallback = false } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-restore-'));
@@ -150,6 +151,43 @@ test('restore uses the published state, retains findings and recovers pending na
   const final = await loadLocalCheckpoint('scan-001', directory);
   assert.equal(final.manifest.outcomeCount, 2);
   assert.equal(final.manifest.pages.scanned, 2);
+});
+
+test('resume diagnostics describe retained results, retries and discovery without logging credentials', async t => {
+  const state = await fixture(t, { unfinishedDiscovery: true });
+  const failedUrl = 'https://example.com/page-3';
+  state.progress.beginAttempt(failedUrl);
+  state.progress.recordFailure(failedUrl, 403, 'Forbidden');
+  state.progress.beginAttempt('https://example.com/page-4');
+  const snapshot = await state.discovery.saveState();
+  const failedRequest = snapshot.queues[0].requests.find(item => item.request.url === failedUrl);
+  await state.discovery.queue.markRequestHandled(await state.discovery.queue.getRequest(failedRequest.request.id));
+  state.checkpoint.recordOutcome({ currentConcurrency: 0, async pause() {}, resume() {}, async abort() {} }, () => true);
+  await state.checkpoint.finish();
+
+  const pointer = JSON.parse(await fs.readFile(path.join(state.directory, 'latest.json'), 'utf8'));
+  const folder = path.join(state.directory, pointer.checkpointDirectory);
+  const configFile = path.join(folder, 'scan-config.json');
+  const configuration = JSON.parse(await fs.readFile(configFile, 'utf8'));
+  configuration.scanOptions.header = JSON.stringify({ Authorization: 'Bearer private-header-value' });
+  await fs.writeFile(configFile, JSON.stringify(configuration));
+  const queueFile = path.join(folder, 'crawlee-queues.json');
+  const discovery = JSON.parse(await fs.readFile(queueFile, 'utf8'));
+  discovery.queues[0].requests[0].request.headers = { Cookie: 'session=private-cookie-value' };
+  await fs.writeFile(queueFile, JSON.stringify(discovery));
+
+  const messages = [];
+  t.mock.method(consoleLogger, 'info', message => { messages.push(message); return consoleLogger; });
+  const loaded = await loadLocalCheckpoint(undefined, state.directory);
+  const restored = await state.restore(loaded);
+  assert.ok(messages.some(message => message.startsWith('Resume checkpoint validated: scanId=scan-001,') &&
+    message.includes('scanned=2, failed=1, pending=0, interrupted=1, excluded=0, findings=2')));
+  assert.ok(messages.some(message => message.startsWith('Resume queue rebuilt: scanId=scan-001, queue=crawlDomain,') &&
+    message.includes('requeuedRequests=3, retryRequests=1, discoveryOnlyRequests=1, handledRequests=1')));
+  assert.ok(messages.some(message => message.startsWith('Resume working state restored: scanId=scan-001,')));
+  assert.doesNotMatch(messages.join('\n'), /private-header-value|private-cookie-value|Authorization|Cookie|\[resume-poc\]/);
+  assert.equal((await restored.discovery.queue.getInfo()).pendingRequestCount, 3);
+  assert.equal(restored.progress.getPage(failedUrl).status, 'failed');
 });
 
 test('sitemap checkpoints restore all pending seeds, saved successes and original fetch counts', async t => {

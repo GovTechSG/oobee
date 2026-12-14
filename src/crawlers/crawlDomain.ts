@@ -164,8 +164,14 @@ const crawlDomain = async ({
         pageTitle: findings.pageTitle,
       });
       loadedSuccessfulUrls.add(saved.url);
-      console.log(`[resume-poc] Retained findings; skip axe: ${saved.url}`);
     }
+  }
+
+  if (retainedSuccessfulUrls.size > 0) {
+    consoleLogger.info(
+      `Retained accessibility findings available: crawler=crawlDomain, scannedPages=${retainedSuccessfulUrls.size}, ` +
+      `remainingPageAllowance=${Math.max(0, maxRequestsPerCrawl - urlsCrawled.scanned.length)}; saved evaluations will be reused.`,
+    );
   }
 
   const pdfDownloads: Promise<void>[] = [];
@@ -1716,7 +1722,7 @@ const crawlDomain = async ({
     } else if (scanDiscovery) {
       const snapshot = await scanDiscovery.saveState();
       const queueState = snapshot.queues[0];
-      console.log(`[resume-poc] Discovery saved: ${queueState.handledRequests} handled, ${queueState.pendingRequests} pending (${scanDiscovery.statePath})`);
+      consoleLogger.info(`Discovery state saved: queue=${queueState.name}, handledRequests=${queueState.handledRequests}, pendingRequests=${queueState.pendingRequests}, path=${scanDiscovery.statePath}.`);
     }
     guiInfoLog(guiInfoStatusTypes.COMPLETED, {});
   }
