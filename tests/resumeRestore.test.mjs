@@ -4,6 +4,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { ScanCheckpointCoordinator } from '../dist/resume/checkpoint.js';
 import { ScanDiscoveryQueue } from '../dist/resume/discovery.js';
 import { ScanProgressTracker } from '../dist/resume/progress.js';
@@ -151,6 +153,34 @@ test('restore uses the published state, retains findings and recovers pending na
   const final = await loadLocalCheckpoint('scan-001', directory);
   assert.equal(final.manifest.outcomeCount, 2);
   assert.equal(final.manifest.pages.scanned, 2);
+});
+
+test('CLI resumes selected by directory stop before browser setup when the saved limit is reached', async t => {
+  const { directory, working } = await fixture(t);
+  const pointerBefore = await fs.readFile(path.join(directory, 'latest.json'), 'utf8');
+  const pointer = JSON.parse(pointerBefore);
+  const configFile = path.join(directory, pointer.checkpointDirectory, 'scan-config.json');
+  const config = JSON.parse(await fs.readFile(configFile, 'utf8'));
+  config.scanOptions.maxpages = 2;
+  config.scanOptions.browserToRun = 'missing-browser';
+  await fs.writeFile(configFile, JSON.stringify(config));
+  const databaseBefore = await fs.readFile(path.join(working, 'progress.sqlite'));
+  const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+  for (const scannerArgs of [['-c', '2'], ['-c', 'website'], ['-c', '2', '-u', config.entryUrl, '-p', '2', '--checkpoint-every-outcomes', '2']]) {
+    const result = spawnSync(process.execPath, ['--use-system-ca', cli,
+      ...scannerArgs, '--checkpoint-dir', directory], {
+      cwd: directory,
+      env: { PATH: process.env.PATH, HOME: process.env.HOME,
+        OOBEE_DISABLE_TELEMETRY: '1', OOBEE_VERBOSE: 'false', OOBEE_LOGS_PATH: path.join(directory, 'logs') },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /already reached its successful-page limit.*\(2\/2\)/);
+    assert.doesNotMatch(result.stdout + result.stderr, /Starting scan|Preferred browser|Resume queue rebuilt/);
+    assert.equal(await fs.readFile(path.join(directory, 'latest.json'), 'utf8'), pointerBefore);
+    assert.deepEqual(await fs.readFile(path.join(working, 'progress.sqlite')), databaseBefore);
+    assert.equal(await fs.stat(path.join(directory, 'results')).catch(() => null), null);
+  }
 });
 
 test('resume diagnostics describe retained results, retries and discovery without logging credentials', async t => {

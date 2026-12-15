@@ -175,6 +175,8 @@ test(
         phase < 2 ? 'auto' : scanDirectory,
       ];
       if (phase < 2) args.push('-e', reports);
+      else args.push('-c', '5', '-u', source, '-p', '5', '-t', '1', '-g', 'yes',
+        '--checkpoint-every-outcomes', '2');
       if (phase < 2)
         args.push(
           '-c',
@@ -200,7 +202,6 @@ test(
           '--checkpoint-every-outcomes',
           '2',
         );
-      else args.push('-c', 'resume');
       let log = '';
       let interrupted = false;
       let checking = false;
@@ -299,6 +300,7 @@ test(
         await fs.cp(saved.folder, path.join(resumedDirectory, saved.pointer.checkpointDirectory), {
           recursive: true,
         });
+        await fs.unlink(source);
       } else {
         assert.equal(code, 0, log);
         assert.ok(hasInfo('Checkpointed scan finished:'), log);

@@ -1,11 +1,14 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import constants, { FileTypes, ScannerTypes } from '../constants/constants.js';
 import type { Answers } from '../index.js';
 import { isFilePath } from '../constants/common.js';
+import type { SavedScanConfiguration } from './scanState.js';
 
 export type ResumeCliArgs = Omit<Partial<Answers>, 'scanner'> & {
-  scanner?: ScannerTypes | 'resume';
+  scanner?: ScannerTypes;
   'scan-id'?: string;
   'checkpoint-dir'?: string;
   'checkpoint-every-outcomes'?: number;
@@ -45,7 +48,6 @@ export function buildResumeRequest(
   cwd = process.cwd(),
 ): ResumeRequest | undefined {
   const hasResumeOptions =
-    args.scanner === 'resume' ||
     [
       args['scan-id'],
       args['checkpoint-dir'],
@@ -53,6 +55,7 @@ export function buildResumeRequest(
     ].some(value => value !== undefined);
 
   if (!hasResumeOptions) return undefined;
+  if (!args.scanner) throw new Error('Provide --scanner for checkpointed scans.');
 
   if (args['scan-id'] !== undefined &&
     (typeof args['scan-id'] !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(args['scan-id']))) {
@@ -74,19 +77,9 @@ export function buildResumeRequest(
     ? { kind: 'scan-results' }
     : { kind: 'local', directory: path.resolve(cwd, local) };
 
-  if (args.scanner === 'resume') {
-    if (checkpoint.kind === 'scan-results') {
-      throw new Error('Resume requires the saved checkpoint directory; auto is only available for new scans.');
-    }
-    if (
-      args.url !== undefined ||
-      args.maxpages !== undefined ||
-      args['checkpoint-every-outcomes'] !== undefined
-    ) {
-      throw new Error(
-        '-c resume uses saved configuration; omit URL, page budget and checkpoint interval.',
-      );
-    }
+  if (checkpoint.kind === 'local' && (
+    !args.url || existsSync(path.join(checkpoint.directory, 'latest.json'))
+  )) {
     return { mode: 'resume', scanId: args['scan-id'], checkpoint };
   }
 
@@ -135,4 +128,31 @@ export function buildResumeRequest(
       fileTypes: args.fileTypes,
     },
   };
+}
+
+/** Repeated start arguments may describe the saved scan, but cannot replace it. */
+export function validateResumeScanOptions(args: ResumeCliArgs, saved: SavedScanConfiguration): void {
+  if (args.scanner !== saved.scanOptions.scanner) {
+    throw new Error('The supplied scanner does not match the saved scan configuration.');
+  }
+
+  if (args.url !== undefined) {
+    const canonicalUrl = (value: string) => saved.scanOptions.scanner === ScannerTypes.LOCALFILE &&
+      !value.startsWith('file:') ? pathToFileURL(path.resolve(value)).href : new URL(value).href;
+    const suppliedUrl = canonicalUrl(args.url);
+    const savedUrls = [saved.scanOptions.url, saved.entryUrl].filter((value): value is string => typeof value === 'string');
+
+    if (!savedUrls.some(value => canonicalUrl(value) === suppliedUrl)) {
+      throw new Error('The supplied URL does not match the saved scan configuration.');
+    }
+  }
+
+  if (args.maxpages !== undefined && args.maxpages !== saved.scanOptions.maxpages) {
+    throw new Error('The supplied page limit does not match the saved scan configuration.');
+  }
+
+  if (args['checkpoint-every-outcomes'] !== undefined &&
+    args['checkpoint-every-outcomes'] !== saved.checkpointEveryOutcomes) {
+    throw new Error('The supplied checkpoint interval does not match the saved scan configuration.');
+  }
 }

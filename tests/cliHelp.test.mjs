@@ -119,7 +119,7 @@ describe('dist/cli.js --help', () => {
       assert.notEqual(missing.status, 0);
       assert.match(missing.stderr, message);
       const resume = run({ OOBEE_VERBOSE: 'true', OOBEE_LOGS_PATH: directory }, [
-        '--lang', lang, '-c', 'resume', '--checkpoint-dir', checkpointDirectory,
+        '--lang', lang, '-c', 'website', '--checkpoint-dir', checkpointDirectory,
       ]);
       assert.equal(resume.status, 1, resume.stderr);
       const output = resume.stdout + resume.stderr;
@@ -137,7 +137,7 @@ describe('dist/cli.js --help', () => {
     for (const verbose of [undefined, 'false', '0', 'true', '1']) {
       const result = run({ OOBEE_LOGS_PATH: directory,
         ...(verbose !== undefined && { OOBEE_VERBOSE: verbose }) }, [
-        '-c', 'resume', '--checkpoint-dir', checkpointDirectory,
+        '-c', 'website', '--checkpoint-dir', checkpointDirectory,
       ]);
       assert.equal(result.status, 1, result.stderr);
       const entries = (result.stdout + '\n' + result.stderr).split('\n').flatMap(line => {
@@ -164,7 +164,7 @@ describe('dist/cli.js --help', () => {
     const checkpointDirectory = path.join(directory, 'missing-checkpoint');
     for (const lang of SUPPORTED_LANGUAGES) {
       const result = run({}, [
-        '--lang', lang, '-c', 'resume', '--resume-preview', '--checkpoint-dir', checkpointDirectory,
+        '--lang', lang, '-c', 'website', '--resume-preview', '--checkpoint-dir', checkpointDirectory,
       ]);
       assert.equal(result.status, 1, result.stderr);
       assert.match(result.stderr, /resume-preview/);
@@ -173,19 +173,33 @@ describe('dist/cli.js --help', () => {
     assert.equal(fs.existsSync(checkpointDirectory), false);
   });
 
+  test('resume requires its original scanner and rejects the removed resume scanner values', t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'oobee-cli-original-scanner-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const missing = run({}, ['--checkpoint-dir', directory]);
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /Missing required argument: c/);
+    for (const scanner of ['6', 'resume']) {
+      const result = run({ OOBEE_LOGS_PATH: directory }, ['-c', scanner, '--checkpoint-dir', directory]);
+      assert.equal(result.status, 1);
+      assert.match(result.stdout + result.stderr, /Invalid option:/);
+      assert.doesNotMatch(result.stdout + result.stderr, /ENOENT.*latest\.json|Starting scan/);
+    }
+  });
+
   test('the removed S3 option is rejected and local-directory errors explain cloud handoff', t => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'oobee-cli-s3-option-'));
     t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
     const checkpointDirectory = path.join(directory, 'missing-checkpoint');
     for (const lang of SUPPORTED_LANGUAGES) {
       const remote = run({}, [
-        '--lang', lang, '-c', 'resume', '--checkpoint-dir', checkpointDirectory,
+        '--lang', lang, '-c', 'website', '--checkpoint-dir', checkpointDirectory,
         '--checkpoint-s3', 's3://bucket/scan-001',
       ]);
       assert.equal(remote.status, 1, remote.stderr);
       assert.match(remote.stderr, /checkpoint-s3/);
       assert.doesNotMatch(remote.stdout + remote.stderr, /ENOENT|not implemented/);
-      const uri = run({}, ['--lang', lang, '-c', 'resume', '--checkpoint-dir', 's3://bucket/scan-001']);
+      const uri = run({}, ['--lang', lang, '-c', 'website', '--checkpoint-dir', 's3://bucket/scan-001']);
       assert.equal(uri.status, 1, uri.stderr);
       assert.match(uri.stderr, /local directory.*Download S3 checkpoints through your wrapper/);
       assert.doesNotMatch(uri.stdout + uri.stderr, /ENOENT|not implemented/);
@@ -193,10 +207,9 @@ describe('dist/cli.js --help', () => {
     assert.equal(fs.existsSync(checkpointDirectory), false);
   });
 
-  test('yargs built-in errors are localised too', () => {
+  test('new scans still require scanner and URL with localized errors', () => {
     const r = run({ LANG: 'ja_JP.UTF-8' }, []);
     assert.notEqual(r.status, 0);
-    // URL validation is conditional on the selected scanner for resume.
     assert.match(r.stderr, /必須の引数が見つかりません: c(?:\n|$)/);
   });
 });

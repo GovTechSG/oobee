@@ -1,5 +1,5 @@
 {
-  "usage": "Oobee バージョン: {{version}}\n使い方: npm run cli -- -c <クローラー> -d <デバイス> -w <ビューポート> -u <url> オプション\n再開: npm run cli -- -c resume --checkpoint-dir <path> [--scan-id <id>]",
+  "usage": "Oobee バージョン: {{version}}\n使い方: npm run cli -- -c <クローラー> -d <デバイス> -w <ビューポート> -u <url> オプション\n再開: npm run cli -- -c <クローラー> --checkpoint-dir <path> [--scan-id <id>]",
   "examples": {
     "title": "例:",
     "sitemap": "ウェブサイトのサイトマップをスキャンする",
@@ -7,7 +7,7 @@
     "custom": "カスタムフロースキャンを開始する"
   },
   "options": {
-    "c": "スキャンの種類。1) sitemap（サイトマップ）、2) website（ウェブサイトのクロール）、3) custom（カスタムフロー）、4) intelligent（インテリジェント）、5) localfile（ローカルファイル）、6) resume（再開）",
+    "c": "スキャンの種類。1) sitemap（サイトマップ）、2) website（ウェブサイトのクロール）、3) custom（カスタムフロー）、4) intelligent（インテリジェント）、5) localfile（ローカルファイル）",
     "u": "スキャンするウェブサイトの URL",
     "d": "スキャンに使用するデバイス",
     "w": "スキャンに使用するビューポートの幅（ピクセル）",

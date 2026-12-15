@@ -31,7 +31,7 @@ import { cliOptions, messageOptions } from './constants/cliFunctions.js';
 import combineRun from './combine.js';
 import { Answers } from './index.js';
 import { consoleLogger } from './logs.js';
-import { buildResumeRequest, type ResumeCliArgs, type ResumeRequest } from './resume/request.js';
+import { buildResumeRequest, validateResumeScanOptions, type ResumeCliArgs, type ResumeRequest } from './resume/request.js';
 import { initializeScanState } from './resume/scanState.js';
 import type { LocalCheckpoint } from './resume/restore.js';
 
@@ -67,7 +67,7 @@ const options = yargs
   .strictOptions(true)
   .options({
     ...localizedCliOptions,
-    // Resume loads the saved URL; the check below requires it for new scans.
+    // The scanner is always required; resume can load the saved URL.
     u: { ...localizedCliOptions.u, demandOption: false },
   })
   .check(argvs => {
@@ -454,19 +454,32 @@ if (resumeRequest?.mode === 'resume') {
   try {
     const { loadLocalCheckpoint } = await import('./resume/restore.js');
     const restoredCheckpoint = await loadLocalCheckpoint(resumeRequest.scanId, resumeRequest.checkpoint.directory);
-    const scanAnswers = {
-      ...restoredCheckpoint.configuration.scanOptions,
-      url: restoredCheckpoint.configuration.entryUrl,
-      nameEmail: options.nameEmail,
-      exportDirectory: options.exportDirectory ?? restoredCheckpoint.configuration.scanOptions.exportDirectory,
-    } as Answers;
+    validateResumeScanOptions(options as ResumeCliArgs, restoredCheckpoint.configuration);
+    const savedSuccessfulPages = restoredCheckpoint.manifest.pages.scanned;
+    const successfulPageLimit = restoredCheckpoint.configuration.scanOptions.maxpages;
 
-    if (scanAnswers.websiteTag) {
-      process.env.OOBEE_TAGGED_WEBSITE = scanAnswers.websiteTag;
+    if (savedSuccessfulPages >= successfulPageLimit) {
+      printMessage([
+        `Scan ${restoredCheckpoint.configuration.scanId} has already reached its successful-page limit ` +
+        `(${savedSuccessfulPages}/${successfulPageLimit}). No pages were scanned.`,
+      ], messageOptions);
+
+      await cleanUpAndExit(0);
+    } else {
+      const scanAnswers = {
+        ...restoredCheckpoint.configuration.scanOptions,
+        url: restoredCheckpoint.configuration.entryUrl,
+        nameEmail: options.nameEmail,
+        exportDirectory: options.exportDirectory ?? restoredCheckpoint.configuration.scanOptions.exportDirectory,
+      } as Answers;
+
+      if (scanAnswers.websiteTag) {
+        process.env.OOBEE_TAGGED_WEBSITE = scanAnswers.websiteTag;
+      }
+
+      await scanInit(scanAnswers, restoredCheckpoint);
+      cleanUpAndExit(0);
     }
-
-    await scanInit(scanAnswers, restoredCheckpoint);
-    cleanUpAndExit(0);
   } catch (error) {
     consoleLogger.error(error instanceof Error ? error.message : String(error));
     await cleanUpAndExit(1);

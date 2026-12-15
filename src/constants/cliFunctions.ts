@@ -20,10 +20,10 @@ export const cliOptions: { [key: string]: Options } = {
   c: {
     alias: 'scanner',
     describe:
-      'Type of scan, 1) sitemap, 2) website crawl, 3) custom flow, 4) intelligent, 5) local file, 6) resume',
+      'Type of scan, 1) sitemap, 2) website crawl, 3) custom flow, 4) intelligent, 5) local file',
     requiresArg: true,
     coerce: option => {
-      const choices = ['sitemap', 'website', 'custom', 'intelligent', 'localfile', 'resume'];
+      const choices = ['sitemap', 'website', 'custom', 'intelligent', 'localfile'];
       let resolvedOption = option;
 
       if (typeof option === 'number') {
@@ -48,9 +48,6 @@ export const cliOptions: { [key: string]: Options } = {
           return ScannerTypes.LOCALFILE;
         case 'intelligent':
           return ScannerTypes.INTELLIGENT;
-        case 'resume':
-          // CLI action only. Restore the original scanner type before scan setup.
-          return 'resume';
         default:
           printMessage(
             [
@@ -382,7 +379,7 @@ To obtain the JSON files, you need to base64-decode the file followed by gunzip.
   'checkpoint-dir': {
     type: 'string',
     requiresArg: true,
-    describe: 'Local checkpoint location; auto saves inside a new scan\'s generated results folder. Download cloud checkpoints locally before resuming',
+    describe: 'Local checkpoint location; use the original -c scanner with an existing checkpoint to resume. auto saves inside a new scan\'s results folder. Download cloud checkpoints locally before resuming',
   },
   'checkpoint-every-outcomes': {
     type: 'number',

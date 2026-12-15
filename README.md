@@ -345,13 +345,13 @@ The help text and CLI messages are shown in Japanese when your terminal or OS la
 ```shell
 Oobee version: <version>
 Usage: npm run cli -- -c <crawler> -d <device> -w <viewport> -u <url> OPTIONS
-Resume: npm run cli -- -c resume --checkpoint-dir <path> [--scan-id <id>]
+Resume: npm run cli -- -c <crawler> --checkpoint-dir <path> [--scan-id <id>]
 
 Options:
       --help                         Show help                         [boolean]
   -c, --scanner                      Type of scan, 1) sitemap, 2) website crawl,
                                      3) custom flow, 4) intelligent, 5) local
-                                     file, 6) resume                  [required]
+                                     file                             [required]
   -u, --url                          Website URL you want to scan       [string]
   -d, --customDevice                 Device you want to scan            [string]
   -w, --viewportWidth                Viewport width (in pixels) you want to scan
@@ -471,10 +471,11 @@ Options:
       --scan-id                      Optional scan identity; generated for new
                                      scans or read from the checkpoint on resume
                                                                         [string]
-      --checkpoint-dir               Local checkpoint location; auto saves
-                                     inside a new scan's generated results
-                                     folder. Download cloud checkpoints locally
-                                     before resuming                    [string]
+      --checkpoint-dir               Local checkpoint location; use the original
+                                     -c scanner with an existing checkpoint to
+                                     resume. auto saves inside a new scan's
+                                     results folder. Download cloud checkpoints
+                                     locally before resuming            [string]
       --checkpoint-every-outcomes    New scan checkpoint interval in page
                                      outcomes (default: 20)             [number]
 
@@ -682,10 +683,10 @@ npm run cli -- -c sitemap -u https://example.com/sitemap.xml -p 5 -t 1 \
   --checkpoint-every-outcomes 2
 ```
 
-After interruption or completion, use the same resume action as Website scans:
+After interruption or completion, use the same checkpoint-path flow as Website scans:
 
 ```shell
-npm run cli -- -c resume \
+npm run cli -- -c sitemap \
   -k "GovTech Accessibility:accessibility@tech.gov.sg" \
   --scan-id sitemap-001 \
   --checkpoint-dir ./results/20261211_165351_example.com_289/checkpoints
@@ -776,7 +777,7 @@ For a real website, use the checkpoint path printed by the original scan
 (replace the example generated folder with yours):
 
 ```shell
-npm run build && OOBEE_VERBOSE=true npm run cli -- -c resume \
+npm run build && OOBEE_VERBOSE=true npm run cli -- -c website \
   -k "GovTech Accessibility:accessibility@tech.gov.sg" \
   --checkpoint-dir ./results/20261211_165351_example.com_289/checkpoints
 ```
@@ -796,18 +797,29 @@ node scripts/resume-fixture.mjs --port PORT
 Keep that terminal running, then resume its scan:
 
 ```shell
-npm run cli -- -c resume \
+npm run cli -- -c website \
   -k "GovTech Accessibility:accessibility@tech.gov.sg" \
   --scan-id interruption-demo \
   --checkpoint-dir ./results/interruption-demo-001/scan
 ```
 
-`-c 6` is equivalent to `-c resume`. Omit `-u`, `-p` and the checkpoint interval: the published checkpoint supplies the original scanner, entry URL, browser/device, page limit and scan settings. Contact details are supplied again unless telemetry is disabled. Optionally use `-e /path/to/reports` to choose the report destination. Resume uses the original saved report directory by default, regenerating cumulative reports instead of appending HTML/CSV file contents. Supplying `-e` keeps the existing custom-output-root behavior. Browser/profile setup and connectivity validation remain unchanged. Browser profiles and login sessions are not included in checkpoints; access needed for authenticated pages must be available again.
+Keep the original scanner on every invocation: `-c website` / `2`, `-c sitemap` / `1`, `-c intelligent` / `4`, or `-c localfile` / `5`. A concrete checkpoint path selects resume; `auto` or a fresh destination with a URL starts a checkpointed scan. The former `-c 6` / `-c resume` action is removed. Existing directories without a complete checkpoint are never overwritten. Saved settings remain authoritative. The URL, page limit and checkpoint interval may be omitted on resume or repeated with matching values; conflicting values and a different scanner are rejected before browser setup. Contact details are supplied again unless telemetry is disabled. Optionally use `-e /path/to/reports` to choose the report destination. Resume uses the original saved report directory by default, regenerating cumulative reports instead of appending HTML/CSV file contents. Supplying `-e` keeps the existing custom-output-root behavior. Browser/profile setup and connectivity validation remain unchanged. Browser profiles and login sessions are not included in checkpoints; access needed for authenticated pages must be available again.
+
+For example, repeat the original Website command and replace `auto` with the
+saved checkpoint path:
+
+```shell
+OOBEE_VERBOSE=true npm run cli -- -c 2 \
+  -u https://www.tech.gov.sg -p 15 -t 5 -g y \
+  -k "GovTech Accessibility:accessibility@tech.gov.sg" \
+  --checkpoint-dir ./results/your-scan-folder/checkpoints \
+  --checkpoint-every-outcomes 2
+```
 
 The flow is:
 
 1. Read `latest.json` and validate the referenced checkpoint's identity, supported schema versions, SQLite integrity, queue/count consistency and each referenced findings file's content hash.
-2. Prepare a fresh working directory from that checkpoint. Rebuild the native Crawlee queue through its public API, without restoring stale request locks. Only replace `working/` after preparation succeeds. Existing snapshots and the latest pointer stay unchanged during restoration.
+2. If the retained successful count has reached the saved page limit, print a message and exit successfully without browser setup, changing working state, publishing checkpoints or regenerating reports. Otherwise prepare a fresh working directory from that checkpoint. Rebuild the native Crawlee queue through its public API, without restoring stale request locks. Only replace `working/` after preparation succeeds. Existing snapshots and the latest pointer stay unchanged during restoration.
 3. Load successful page summaries and skip their axe scans; reports read the saved findings directly. Continue pending/interrupted requests and eligible failed URLs. Excluded URLs, including HTTP 410, stay excluded. A successful page with unfinished discovery can be visited to discover links without repeating axe.
 4. Enforce the original successful-page limit across retained and new successes. Continue checkpoint outcome counts from the restored checkpoint; discovery-only visits do not add outcomes. New periodic/final checkpoints retain all accepted findings.
 5. Generate reports through the existing pipeline, including retained and newly successful pages.
@@ -863,14 +875,16 @@ such as `/tmp/oobee-resume/techgov-001`; an S3 URI is not a local checkpoint pat
    are not required. Keep the original relative layout, then run:
 
    ```shell
-   OOBEE_VERBOSE=true npm run cli -- -c resume \
+   OOBEE_VERBOSE=true npm run cli -- -c website \
      -k "GovTech Accessibility:accessibility@tech.gov.sg" \
      --scan-id techgov-001 \
      --checkpoint-dir /tmp/oobee-resume/techgov-001
    ```
 
 5. Continue uploading new checkpoints and upload the generated reports when the
-   attempt finishes. Only one worker may write this scan's checkpoint location at
+   attempt finishes. Wrappers must pass the original scanner instead of the removed
+   resume action, and handle the completed-scan no-op exit without expecting
+   another report directory. Only one worker may write this scan's checkpoint location at
    a time. Each later resume follows the same procedure and retains the cumulative
    results in the latest complete uploaded checkpoint.
 
@@ -929,7 +943,7 @@ npm run build && npm run cli -- -c localfile \
   --checkpoint-every-outcomes 2
 ```
 
-Resume with `-c resume`, the same scan ID and checkpoint directory, and fresh
+Resume with `-c localfile` / `5`, the saved checkpoint directory, and fresh
 contact details. Omit the source path and scan settings. The complete checkpoint
 retains the HTTP(S) URL list, fetch diagnostics, outcomes and accepted findings;
 a restored attempt does not reread or require the original XML/TXT file. A new
@@ -964,7 +978,7 @@ Resume using the same local checkpoint location (or a complete bundle downloaded
 there by your wrapper):
 
 ```shell
-npm run cli -- -c resume \
+npm run cli -- -c intelligent \
   -k "GovTech Accessibility:accessibility@tech.gov.sg" \
   --checkpoint-dir ./results/20261211_165351_example.com_289/checkpoints
 ```
@@ -1052,9 +1066,9 @@ Page 1 always returns 200. Page 4 remains excluded after its initial 410 and mus
 
 A retained success may receive a discovery-only visit if its saved queue record is pending or discovery is unfinished; its axe findings and attempt count must remain unchanged. Browser pool profiles are retained during checkpoint pauses and cleaned up after the browser closes.
 
-The original successful-page limit is four, with concurrency two. On the third resume, only one of the remaining Pages 3 and 6 can become an accepted success. The other remains unfinished/failed. The fourth resume retains all four successes and does not scan further pages because the cumulative limit has been reached. Checkpoint outcome counts can exceed successful-page counts because failures and internal retries also count.
+The original successful-page limit is four, with concurrency two. On the third resume, only one of the remaining Pages 3 and 6 can become an accepted success. The other remains unfinished/failed. The fourth resume prints that the cumulative limit has been reached and leaves the saved checkpoint and reports unchanged, without browser setup or new report generation. Checkpoint outcome counts can exceed successful-page counts because failures and internal retries also count.
 
-The artifact folder contains `attempt-1.log` through `attempt-5.log`, `requests.json`, `inspection.json`, the scan state under `scan/`, and generated reports under `reports-1/` through `reports-5/`. Successful URLs must appear only once in each report and agree with SQLite. Each accepted fixture result must have HTTP 200. If navigation returns no response, Oobee uses the observed main-document response. If neither source is available, the URL remains failed with unknown HTTP status 0 and no successful findings, eligible for a later resume. The fixture contains real axe violations; only its HTTP response schedule is controlled. Child processes disable telemetry and S3 report upload for this local test.
+The artifact folder contains `attempt-1.log` through `attempt-5.log`, `requests.json`, `inspection.json`, the scan state under `scan/`, and generated reports under `reports-1/` through `reports-4/`; the fifth attempt does not create another report. Successful URLs must appear only once in each report and agree with SQLite. Each accepted fixture result must have HTTP 200. If navigation returns no response, Oobee uses the observed main-document response. If neither source is available, the URL remains failed with unknown HTTP status 0 and no successful findings, eligible for a later resume. The fixture contains real axe violations; only its HTTP response schedule is controlled. Child processes disable telemetry and S3 report upload for this local test.
 
 Fast state-only coverage runs with `npm test`. To verify the concurrent original/retry-request case separately:
 

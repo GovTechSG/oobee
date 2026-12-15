@@ -342,7 +342,7 @@ async function main() {
       `[interruption-demo] Fixture stopped. Restart later with: npm run demo:resume-fixture -- --port ${fixture.port}`,
     );
     console.log(
-      '[interruption-demo] Restart the fixture, then use -c resume with --scan-id interruption-demo and --checkpoint-dir pointing to this run\'s scan folder.',
+      '[interruption-demo] Restart the fixture, then use -c website with --scan-id interruption-demo and --checkpoint-dir pointing to this run\'s scan folder.',
     );
   } finally {
     for (const signal of ['SIGINT', 'SIGTERM']) process.removeListener(signal, interrupt);

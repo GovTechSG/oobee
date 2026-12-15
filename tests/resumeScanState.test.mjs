@@ -6,7 +6,7 @@ import path from 'node:path';
 
 process.env.OOBEE_DISABLE_TELEMETRY = '1';
 
-const { buildResumeRequest } = await import('../dist/resume/request.js');
+const { buildResumeRequest, validateResumeScanOptions } = await import('../dist/resume/request.js');
 const { initializeScanState } = await import('../dist/resume/scanState.js');
 const { default: constants, ScannerTypes } = await import('../dist/constants/constants.js');
 
@@ -87,8 +87,7 @@ for (const customOutput of [false, true]) {
     assert.equal(state.configuration.reportDirectory, reportDirectory);
     assert.equal(await fs.readFile(path.join(reportDirectory, 'existing-report.txt'), 'utf8'), 'keep');
     await assert.rejects(initializeScanState(request, answers, data, 'test'), /already exists/);
-    assert.throws(() => buildResumeRequest({ ...args, scanner: 'resume', url: undefined }), /auto is only available for new scans/);
-    assert.equal(buildResumeRequest({ scanner: 'resume', 'checkpoint-dir': checkpointDirectory }).checkpoint.directory, checkpointDirectory);
+    assert.equal(buildResumeRequest({ scanner: ScannerTypes.WEBSITE, 'checkpoint-dir': checkpointDirectory }).checkpoint.directory, checkpointDirectory);
   });
 }
 
@@ -162,29 +161,39 @@ test('local XML and TXT sitemap starts retain their source and LocalFile scanner
   assert.equal(saved.entryUrl, url);
 });
 
-test('local resume executes without a preview and still forbids scan configuration overrides', () => {
-  const args = {
-    ...startArgs,
-    scanner: 'resume',
-    url: undefined
-  };
+test('an existing checkpoint resumes the original scanner and accepts matching repeated options', async t => {
+  const { request, answers, data, directory } = await fixture(t);
+  const state = await initializeScanState(request, answers, data, 'test');
+  const args = { ...startArgs, maxpages: 100, 'checkpoint-every-outcomes': 20 };
+  await fs.writeFile(path.join(request.checkpoint.directory, 'latest.json'), '{}');
+  assert.equal(buildResumeRequest(args, directory).mode, 'resume');
+  assert.doesNotThrow(() => validateResumeScanOptions(args, state.configuration));
+  assert.doesNotThrow(() => validateResumeScanOptions({ ...args, url: state.configuration.entryUrl }, state.configuration));
+  assert.doesNotThrow(() => validateResumeScanOptions({ scanner: ScannerTypes.WEBSITE }, state.configuration));
+  for (const [overrides, message] of [
+    [{ scanner: ScannerTypes.SITEMAP }, /scanner does not match/],
+    [{ url: 'https://other.example' }, /URL does not match/],
+    [{ maxpages: 10 }, /page limit does not match/],
+    [{ 'checkpoint-every-outcomes': 3 }, /checkpoint interval does not match/],
+  ]) {
+    assert.throws(() => validateResumeScanOptions({ ...args, ...overrides }, state.configuration), message);
+  }
+});
+
+test('checkpoint selection keeps the scanner required and distinguishes a fresh start from resume', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-resume-selection-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  assert.throws(() => buildResumeRequest({ 'checkpoint-dir': directory }), /Provide --scanner/);
+  const args = { scanner: ScannerTypes.WEBSITE, 'checkpoint-dir': directory };
   assert.equal(buildResumeRequest(args).mode, 'resume');
-  assert.throws(
-    () => buildResumeRequest({ ...args, url: 'https://other.example' }),
-    /saved configuration/,
-  );
-  assert.throws(
-    () => buildResumeRequest({ ...args, maxpages: 10 }),
-    /saved configuration/,
-  );
-  assert.throws(
-    () => buildResumeRequest({ ...args, 'checkpoint-every-outcomes': 3 }),
-    /saved configuration/,
-  );
+  assert.equal(buildResumeRequest({ ...startArgs, 'checkpoint-dir': path.join(directory, 'fresh') }).mode, 'start');
+  assert.equal(buildResumeRequest({ ...startArgs, 'checkpoint-dir': 'auto' }).mode, 'start');
+  await fs.writeFile(path.join(directory, 'latest.json'), '{"invalid":"still validate on load"}');
+  assert.equal(buildResumeRequest({ ...startArgs, 'checkpoint-dir': directory }).mode, 'resume');
 });
 
 test('checkpointed starts and resume require a non-empty local checkpoint directory', () => {
-  for (const args of [startArgs, { scanner: 'resume' }]) {
+  for (const args of [startArgs, { scanner: ScannerTypes.WEBSITE, 'scan-id': 'scan-001' }]) {
     assert.throws(() => buildResumeRequest({ ...args, 'checkpoint-dir': undefined }), /Provide --checkpoint-dir/);
     for (const directory of ['', '   ']) {
       assert.throws(() => buildResumeRequest({ ...args, 'checkpoint-dir': directory }), /must not be empty/);
@@ -193,7 +202,7 @@ test('checkpointed starts and resume require a non-empty local checkpoint direct
 });
 
 test('S3 URIs cannot be used as local checkpoint directories', () => {
-  for (const args of [startArgs, { scanner: 'resume' }]) {
+  for (const args of [startArgs, { scanner: ScannerTypes.WEBSITE, 'scan-id': 'scan-001' }]) {
     for (const uri of ['s3://bucket/scan-001', 'S3://bucket/scan-001']) {
       assert.throws(
         () => buildResumeRequest({ ...args, 'checkpoint-dir': uri }),
@@ -220,7 +229,7 @@ test('omitted scan IDs are generated once per new request and persisted', async 
 
 test('resume requests can omit the scan ID without reading checkpoints', () => {
   const request = buildResumeRequest({
-    ...startArgs, scanner: 'resume', url: undefined, 'scan-id': undefined,
+    ...startArgs, scanner: ScannerTypes.WEBSITE, url: undefined, 'scan-id': undefined,
   });
   assert.equal(request.mode, 'resume');
   assert.equal(request.scanId, undefined);
@@ -239,7 +248,7 @@ test('explicit scan IDs retain their validation and are never silently replaced'
     assert.throws(
       () => buildResumeRequest({
         ...startArgs,
-        scanner: 'resume',
+        scanner: ScannerTypes.WEBSITE,
         url: undefined,
         'scan-id': scanId
       }),
