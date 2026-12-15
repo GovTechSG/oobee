@@ -522,8 +522,10 @@ and checkpoint metadata. Supply an explicit ID if your wrapper already manages o
 Use `--checkpoint-dir auto` on a new scan to group its checkpoints inside the
 generated results folder: `results/<timestamped-scan-folder>/checkpoints/`.
 With `OOBEE_VERBOSE=true`, the initialization log prints the resolved path. Resume uses that
-actual path, rather than `auto`; checkpoints remain in the original scan folder
-while each resumed attempt produces a new report folder. An explicit path still
+actual path, rather than `auto`. By default, resume regenerates the cumulative
+reports in the original results folder, replacing the existing HTML, PDF, CSV,
+JSON and ZIP outputs. An explicit `-e` override still selects a new generated
+report folder under the supplied output root, as used by cloud wrappers. An explicit path still
 works unchanged, including a wrapper-managed temporary directory. Report ZIPs
 exclude the retained checkpoint store. Existing folders are not moved automatically.
 
@@ -568,7 +570,7 @@ results/20261211_165351_example.com_289/
   oobee-scan-results.zip
 ```
 
-`scan-config.json` records the scan ID, creation time, original scanner and CLI settings, effective browser and page limit, resolved entry URL, initial run token and checkpoint location/interval. The existing scan and report generation continue normally; reports still use their existing results directory.
+`scan-config.json` records the scan ID, creation time, original scanner and CLI settings, effective browser and page limit, resolved entry URL, initial run token, concrete report directory and checkpoint location/interval. The existing scan and report generation continue normally; reports still use their existing results directory.
 
 `working/progress.sqlite` tracks known URLs as `pending`, `in_progress`, `scanned`, `failed` or `excluded`, including navigation attempt counts, actual HTTP status, reason and findings reference. Domain discovery adds URLs as they become known; it does not know every URL at startup. HTTP failures such as 403, 404, 429 and 500 are recorded as failed; HTTP 410 is excluded. Policy exclusions, such as unsupported content, remain separate from HTTP failures.
 
@@ -800,7 +802,7 @@ npm run cli -- -c resume \
   --checkpoint-dir ./results/interruption-demo-001/scan
 ```
 
-`-c 6` is equivalent to `-c resume`. Omit `-u`, `-p` and the checkpoint interval: the published checkpoint supplies the original scanner, entry URL, browser/device, page limit and scan settings. Contact details are supplied again unless telemetry is disabled. Optionally use `-e /path/to/reports` to choose the report destination. Resume creates a fresh report run and uses the existing browser/profile setup and connectivity validation. Browser profiles and login sessions are not included in checkpoints; access needed for authenticated pages must be available again.
+`-c 6` is equivalent to `-c resume`. Omit `-u`, `-p` and the checkpoint interval: the published checkpoint supplies the original scanner, entry URL, browser/device, page limit and scan settings. Contact details are supplied again unless telemetry is disabled. Optionally use `-e /path/to/reports` to choose the report destination. Resume uses the original saved report directory by default, regenerating cumulative reports instead of appending HTML/CSV file contents. Supplying `-e` keeps the existing custom-output-root behavior. Browser/profile setup and connectivity validation remain unchanged. Browser profiles and login sessions are not included in checkpoints; access needed for authenticated pages must be available again.
 
 The flow is:
 

@@ -19,6 +19,10 @@ const startArgs = {
 
 async function fixture(t) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-scan-state-'));
+  const previousExportDirectory = constants.exportDirectory;
+  constants.exportDirectory = undefined;
+  t.mock.method(process, 'cwd', () => directory);
+  t.after(() => { constants.exportDirectory = previousExportDirectory; });
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const request = buildResumeRequest(startArgs, directory);
   const answers = {
@@ -80,6 +84,7 @@ for (const customOutput of [false, true]) {
     assert.deepEqual(state.configuration.checkpoint, { kind: 'local', directory: checkpointDirectory });
     assert.equal(state.configurationPath, path.join(checkpointDirectory, 'scan-config.json'));
     assert.equal(state.workingDirectory, path.join(checkpointDirectory, 'working'));
+    assert.equal(state.configuration.reportDirectory, reportDirectory);
     assert.equal(await fs.readFile(path.join(reportDirectory, 'existing-report.txt'), 'utf8'), 'keep');
     await assert.rejects(initializeScanState(request, answers, data, 'test'), /already exists/);
     assert.throws(() => buildResumeRequest({ ...args, scanner: 'resume', url: undefined }), /auto is only available for new scans/);
@@ -245,7 +250,7 @@ test('explicit scan IDs retain their validation and are never silently replaced'
 });
 
 test('saved configuration survives reopening and uses effective scan settings', async t => {
-  const { request, answers, data } = await fixture(t);
+  const { request, answers, data, directory } = await fixture(t);
   const originalAnswers = structuredClone(answers);
   const state = await initializeScanState(request, answers, data, 'poc-test');
   const saved = JSON.parse(await fs.readFile(state.configurationPath, 'utf8'));
@@ -262,6 +267,7 @@ test('saved configuration survives reopening and uses effective scan settings', 
   assert.equal(saved.checkpointEveryOutcomes, 20);
   assert.equal(saved.entryUrl, data.entryUrl);
   assert.equal(saved.initialRunToken, data.randomToken);
+  assert.equal(saved.reportDirectory, path.join(directory, 'results', data.randomToken));
   assert.deepEqual(saved.checkpoint, request.checkpoint);
   for (const key of ['nameEmail', 'clonedBrowserDataDir', 'playwrightDeviceDetailsObject', 'finalUrl']) {
     assert.equal(key in saved.scanOptions, false);

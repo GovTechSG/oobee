@@ -18,6 +18,7 @@ export type SavedScanConfiguration = {
   checkpointEveryOutcomes: number;
   entryUrl: string;
   initialRunToken: string;
+  reportDirectory?: string;
   scanOptions: SavedScanOptions;
 };
 
@@ -70,6 +71,7 @@ export async function initializeScanState(
     checkpointEveryOutcomes: request.scan.checkpointEveryOutcomes,
     entryUrl: preparedScanData.entryUrl,
     initialRunToken: preparedScanData.randomToken,
+    reportDirectory: getStoragePath(preparedScanData.randomToken),
     scanOptions: {
       ...reusableScanOptions,
       scanner: preparedScanData.type,

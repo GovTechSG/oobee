@@ -86,6 +86,10 @@ export async function loadLocalCheckpoint(
   }
 
   const entryUrl = new URL(configuration.entryUrl);
+  if (configuration.reportDirectory !== undefined &&
+    (typeof configuration.reportDirectory !== 'string' || !configuration.reportDirectory.trim())) {
+    throw new Error('Invalid saved report directory.');
+  }
   const isLocalSitemap = configuration.scanOptions.scanner === ScannerTypes.LOCALFILE;
   if (
     !Number.isSafeInteger(configuration.scanOptions.maxpages) ||

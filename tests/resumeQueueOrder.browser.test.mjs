@@ -162,8 +162,8 @@ test(
     console.log(`[resume-order] Artifacts: ${directory}`);
     for (phase = 0; phase < 3; phase++) {
       let scanDirectory = phase < 2 ? undefined : resumedDirectory;
-      const reports = path.join(directory, `reports-${phase}`);
-      await fs.mkdir(reports);
+      const reports = path.join(directory, `reports-${phase === 2 ? 1 : phase}`);
+      if (phase < 2) await fs.mkdir(reports);
       const args = [
         '--use-system-ca',
         '--import',
@@ -173,9 +173,8 @@ test(
         'GovTech Accessibility:accessibility@tech.gov.sg',
         '--checkpoint-dir',
         phase < 2 ? 'auto' : scanDirectory,
-        '-e',
-        reports,
       ];
+      if (phase < 2) args.push('-e', reports);
       if (phase < 2)
         args.push(
           '-c',
@@ -288,6 +287,9 @@ test(
           urls.slice(2),
         );
         retained = saved;
+        const savedConfiguration = JSON.parse(await fs.readFile(path.join(saved.folder, 'scan-config.json'), 'utf8'));
+        await fs.writeFile(path.join(savedConfiguration.reportDirectory, 'report.html'), 'previous partial report');
+        await fs.writeFile(path.join(savedConfiguration.reportDirectory, 'report.csv'), 'previous partial CSV');
         resumedDirectory = path.join(directory, 'restored');
         await fs.mkdir(resumedDirectory);
         await fs.copyFile(
@@ -312,6 +314,12 @@ test(
         assert.deepEqual(report.pagesScanned.map(page => page.url).sort(), [...expected].sort());
         if (phase === 2) {
           assert.ok(saved.timing.active_duration_ms > retained.timing.active_duration_ms);
+          assert.equal(await fs.stat(path.join(directory, 'cli-work', 'results')).catch(() => null), null,
+            'Resume must reuse the original report folder without creating another results folder');
+          for (const filename of ['report.html', 'report.csv']) {
+            assert.doesNotMatch(await fs.readFile(path.join(reports, folders[0], filename), 'utf8'),
+              /previous partial/);
+          }
           assert.deepEqual(
             visits[phase].filter(url => /^\/page-\d+$/.test(url)),
             ['/page-3', '/page-4', '/page-5'],

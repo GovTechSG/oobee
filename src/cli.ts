@@ -252,6 +252,13 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
   let data;
   try {
     data = await prepareData(updatedArgvs);
+    if (restoredCheckpoint && !options.exportDirectory) {
+      const saved = restoredCheckpoint.configuration;
+      constants.exportDirectory = saved.reportDirectory ?? path.resolve(
+        saved.scanOptions.exportDirectory ?? path.join(process.cwd(), 'results'),
+        saved.initialRunToken,
+      );
+    }
   } catch (e) {
     const errorDetails = e instanceof Error ? `${e.message}\n${e.stack ?? ''}` : String(e);
     consoleLogger.error(`Error preparing data: ${errorDetails}`);
