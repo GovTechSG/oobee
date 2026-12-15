@@ -471,11 +471,12 @@ Options:
       --scan-id                      Optional scan identity; generated for new
                                      scans or read from the checkpoint on resume
                                                                         [string]
-      --checkpoint-dir               Local checkpoint location; use the original
-                                     -c scanner with an existing checkpoint to
-                                     resume. auto saves inside a new scan's
-                                     results folder. Download cloud checkpoints
-                                     locally before resuming            [string]
+      --checkpoint-dir               Local checkpoint location or scan results
+                                     folder; use the original -c scanner with an
+                                     existing checkpoint to resume. auto saves
+                                     inside a new scan's results folder.
+                                     Download cloud checkpoints locally before
+                                     resuming                           [string]
       --checkpoint-every-outcomes    New scan checkpoint interval in page
                                      outcomes (default: 20)             [number]
 
@@ -526,9 +527,20 @@ With `OOBEE_VERBOSE=true`, the initialization log prints the resolved path. Resu
 actual path, rather than `auto`. By default, resume regenerates the cumulative
 reports in the original results folder, replacing the existing HTML, PDF, CSV,
 JSON and ZIP outputs. An explicit `-e` override still selects a new generated
-report folder under the supplied output root, as used by cloud wrappers. An explicit path still
-works unchanged, including a wrapper-managed temporary directory. Report ZIPs
-exclude the retained checkpoint store. Existing folders are not moved automatically.
+report folder under the supplied output root, as used by cloud wrappers.
+
+For a new scan without `-e`, an explicit path such as
+`--checkpoint-dir ./results/mom-local-test-001` selects that exact results folder.
+Reports are written there and retained state is saved in its `checkpoints/` child.
+No additional timestamped report folder is created. Reuse the same path to resume;
+both the results folder and its `checkpoints/` child are accepted.
+
+When `-e` is supplied, the explicit checkpoint path keeps its existing meaning as
+the checkpoint store itself, and reports go beneath the selected output root.
+This preserves the wrapper's separate temporary checkpoint/report paths. Report
+ZIPs exclude the retained checkpoint store. Existing scans keep their saved report
+location; old checkpoint folders and reports are not moved automatically. Use a
+fresh directory to test the new explicit-folder placement.
 
 ```shell
 npm run build && OOBEE_VERBOSE=true npm run cli -- -c 2 -u https://example.com -p 5 -t 1 \
@@ -815,6 +827,22 @@ OOBEE_VERBOSE=true npm run cli -- -c 2 \
   --checkpoint-dir ./results/your-scan-folder/checkpoints \
   --checkpoint-every-outcomes 2
 ```
+
+For checkpoints created inside a generated results folder, either directory is
+accepted on resume:
+
+```shell
+--checkpoint-dir ./results/your-scan-folder
+--checkpoint-dir ./results/your-scan-folder/checkpoints
+```
+
+Oobee checks for `latest.json` directly in the supplied directory first. If none
+exists there, it checks `checkpoints/latest.json` and uses that child directory.
+Both inputs resume the same retained scan and regenerate reports in the same
+saved report folder. An existing direct pointer takes precedence, including when
+it is invalid; Oobee does not silently fall back to a different nested scan.
+`auto` and fresh explicit destinations still select new scans. Without `-e`,
+a fresh explicit destination groups reports and a `checkpoints/` child together.
 
 The flow is:
 

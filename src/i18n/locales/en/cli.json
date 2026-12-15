@@ -33,7 +33,7 @@
     "n": "ISO 639-1 language code for the report and axe-core issue text (e.g. en, ja). Defaults to OOBEE_LANG env var, or en. Also sets the language of this help and CLI messages, which otherwise follow the terminal/OS language.",
     "z": "Tag to identify the website in telemetry. Overrides OOBEE_TAGGED_WEBSITE env var.",
     "scan-id": "Optional scan identity; generated for new scans or read from the checkpoint on resume",
-    "checkpoint-dir": "Local checkpoint location; use the original -c scanner with an existing checkpoint to resume. auto saves inside a new scan's results folder. Download cloud checkpoints locally before resuming",
+    "checkpoint-dir": "Local checkpoint location or scan results folder; use the original -c scanner with an existing checkpoint to resume. auto saves inside a new scan's results folder. Download cloud checkpoints locally before resuming",
     "checkpoint-every-outcomes": "New scan checkpoint interval in page outcomes (default: 20)"
   },
   "messages": {

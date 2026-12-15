@@ -217,17 +217,20 @@ test(`${scanner}: completed CLI resumes rebuild reports without crawling or chan
     webkit.launch = launch;
   `);
   const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
-  const run = (extraArgs = [], extraEnv = {}) =>
+  const run = (extraArgs = [], extraEnv = {}, checkpointPath = scanDirectory) =>
     spawnSync(process.execPath, ['--use-system-ca', '--import', preload, cli,
-      '-c', selector, '--checkpoint-dir', scanDirectory, ...extraArgs], {
+      '-c', selector, '--checkpoint-dir', checkpointPath, ...extraArgs], {
       cwd: directory,
       env: { PATH: process.env.PATH, HOME: process.env.HOME,
         OOBEE_DISABLE_TELEMETRY: '1', OOBEE_VERBOSE: 'false', OOBEE_LOGS_PATH: path.join(directory, 'logs'),
         ...extraEnv },
       encoding: 'utf8', timeout: 30_000,
     });
-  for (const scannerArgs of [[], ['-u', config.entryUrl, '-p', '2', '--checkpoint-every-outcomes', '2']]) {
-    const result = run(scannerArgs);
+  for (const [checkpointPath, scannerArgs] of [
+    [scanDirectory, []],
+    [config.reportDirectory, ['-u', config.entryUrl, '-p', '2', '--checkpoint-every-outcomes', '2']],
+  ]) {
+    const result = run(scannerArgs, {}, checkpointPath);
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /already reached its successful-page limit.*\(2\/2\)/);
     assert.match(result.stdout, /Regenerating reports from saved findings/);

@@ -9,6 +9,7 @@ process.env.OOBEE_DISABLE_TELEMETRY = '1';
 const { buildResumeRequest, validateResumeScanOptions } = await import('../dist/resume/request.js');
 const { initializeScanState } = await import('../dist/resume/scanState.js');
 const { default: constants, ScannerTypes } = await import('../dist/constants/constants.js');
+const { getStoragePath } = await import('../dist/utils.js');
 
 const startArgs = {
   scanner: ScannerTypes.WEBSITE,
@@ -62,6 +63,44 @@ test('local website starts work without a preview flag and retain default limits
   assert.equal(request.checkpoint.directory, path.resolve(os.tmpdir(), startArgs['checkpoint-dir']));
 });
 
+test('resume accepts a report folder or its checkpoint child with or without repeated scan inputs', async t => {
+  const { directory } = await fixture(t);
+  const reportDirectory = path.join(directory, 'results', 'original-run');
+  const checkpointDirectory = path.join(reportDirectory, 'checkpoints');
+  await fs.mkdir(checkpointDirectory, { recursive: true });
+  await fs.writeFile(path.join(checkpointDirectory, 'latest.json'), '{}');
+  for (const scanner of [ScannerTypes.WEBSITE, ScannerTypes.SITEMAP, ScannerTypes.INTELLIGENT, ScannerTypes.LOCALFILE]) {
+    const source = scanner === ScannerTypes.LOCALFILE ? './sitemap.xml' : 'https://example.com';
+    for (const url of [undefined, source]) {
+      for (const input of [reportDirectory, `${reportDirectory}${path.sep}`, path.relative(directory, reportDirectory), checkpointDirectory]) {
+        const request = buildResumeRequest({ ...startArgs, scanner, url, 'checkpoint-dir': input }, directory);
+        assert.equal(request.mode, 'resume');
+        assert.equal(request.checkpoint.directory, checkpointDirectory);
+      }
+    }
+  }
+});
+
+test('a direct checkpoint pointer takes precedence over a nested checkpoint pointer', async t => {
+  const { directory } = await fixture(t);
+  await fs.mkdir(path.join(directory, 'checkpoints'));
+  await fs.writeFile(path.join(directory, 'latest.json'), '{invalid direct pointer');
+  await fs.writeFile(path.join(directory, 'checkpoints', 'latest.json'), '{}');
+  const request = buildResumeRequest({ ...startArgs, 'checkpoint-dir': directory });
+  assert.equal(request.mode, 'resume');
+  assert.equal(request.checkpoint.directory, directory);
+});
+
+test('fresh paths and empty checkpoint children retain the explicit new-scan destination', async t => {
+  const { directory } = await fixture(t);
+  await fs.mkdir(path.join(directory, 'checkpoints'));
+  for (const input of [directory, path.join(directory, 'fresh-scan')]) {
+    const request = buildResumeRequest({ ...startArgs, 'checkpoint-dir': input });
+    assert.equal(request.mode, 'start');
+    assert.equal(request.checkpoint.directory, input);
+  }
+});
+
 for (const customOutput of [false, true]) {
   test(`auto checkpoints are grouped inside the generated report folder; custom output=${customOutput}`, async t => {
     const { directory, answers, data } = await fixture(t);
@@ -90,6 +129,36 @@ for (const customOutput of [false, true]) {
     assert.equal(buildResumeRequest({ scanner: ScannerTypes.WEBSITE, 'checkpoint-dir': checkpointDirectory }).checkpoint.directory, checkpointDirectory);
   });
 }
+
+test('an explicit new-scan directory groups reports and checkpoints without a generated sibling', async t => {
+  const { request, answers, data, directory } = await fixture(t);
+  const reportDirectory = request.checkpoint.directory;
+  const state = await initializeScanState(request, answers, data, 'test');
+  assert.equal(state.configuration.reportDirectory, reportDirectory);
+  assert.equal(getStoragePath(data.randomToken), reportDirectory);
+  assert.equal(state.configuration.checkpoint.directory, path.join(reportDirectory, 'checkpoints'));
+  assert.equal(state.workingDirectory, path.join(reportDirectory, 'checkpoints', 'working'));
+  assert.equal(await fs.stat(path.join(directory, 'results', data.randomToken)).catch(() => null), null);
+  await fs.writeFile(path.join(state.configuration.checkpoint.directory, 'latest.json'), '{}');
+  for (const input of [reportDirectory, state.configuration.checkpoint.directory]) {
+    const resume = buildResumeRequest({ ...startArgs, 'checkpoint-dir': input });
+    assert.equal(resume.mode, 'resume');
+    assert.equal(resume.checkpoint.directory, state.configuration.checkpoint.directory);
+  }
+  await assert.rejects(initializeScanState(request, answers, data, 'test'), /already exists/);
+});
+
+test('an explicit report override preserves the separate checkpoint directory used by wrappers', async t => {
+  const { request, answers, data, directory } = await fixture(t);
+  const outputRoot = path.join(directory, 'wrapper-reports');
+  const reportDirectory = path.join(outputRoot, data.randomToken);
+  constants.exportDirectory = reportDirectory;
+  const state = await initializeScanState(request, { ...answers, exportDirectory: outputRoot }, data, 'test');
+  assert.equal(state.configuration.checkpoint.directory, request.checkpoint.directory);
+  assert.equal(state.workingDirectory, path.join(request.checkpoint.directory, 'working'));
+  assert.equal(state.configuration.reportDirectory, reportDirectory);
+  assert.equal(getStoragePath(data.randomToken), reportDirectory);
+});
 
 test('unsupported file types remain blocked', () => {
   assert.throws(() => buildResumeRequest({ ...startArgs, fileTypes: 'all' }), /html-only/);
@@ -165,7 +234,7 @@ test('an existing checkpoint resumes the original scanner and accepts matching r
   const { request, answers, data, directory } = await fixture(t);
   const state = await initializeScanState(request, answers, data, 'test');
   const args = { ...startArgs, maxpages: 100, 'checkpoint-every-outcomes': 20 };
-  await fs.writeFile(path.join(request.checkpoint.directory, 'latest.json'), '{}');
+  await fs.writeFile(path.join(state.configuration.checkpoint.directory, 'latest.json'), '{}');
   assert.equal(buildResumeRequest(args, directory).mode, 'resume');
   assert.doesNotThrow(() => validateResumeScanOptions(args, state.configuration));
   assert.doesNotThrow(() => validateResumeScanOptions({ ...args, url: state.configuration.entryUrl }, state.configuration));
@@ -276,13 +345,14 @@ test('saved configuration survives reopening and uses effective scan settings', 
   assert.equal(saved.checkpointEveryOutcomes, 20);
   assert.equal(saved.entryUrl, data.entryUrl);
   assert.equal(saved.initialRunToken, data.randomToken);
-  assert.equal(saved.reportDirectory, path.join(directory, 'results', data.randomToken));
-  assert.deepEqual(saved.checkpoint, request.checkpoint);
+  assert.equal(saved.reportDirectory, request.checkpoint.directory);
+  assert.deepEqual(saved.checkpoint, { kind: 'local', directory: path.join(request.checkpoint.directory, 'checkpoints') });
   for (const key of ['nameEmail', 'clonedBrowserDataDir', 'playwrightDeviceDetailsObject', 'finalUrl']) {
     assert.equal(key in saved.scanOptions, false);
   }
   assert.deepEqual(answers, originalAnswers);
-  assert.deepEqual((await fs.readdir(request.checkpoint.directory)).sort(), ['scan-config.json', 'working']);
+  assert.deepEqual((await fs.readdir(request.checkpoint.directory)).sort(), ['checkpoints']);
+  assert.deepEqual((await fs.readdir(state.configuration.checkpoint.directory)).sort(), ['scan-config.json', 'working']);
   assert.deepEqual(await fs.readdir(state.workingDirectory), []);
 });
 
@@ -308,7 +378,7 @@ test('concurrent starts reserve the directory for exactly one caller', async t =
   ]);
   assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
   assert.match(results.find(result => result.status === 'rejected').reason.message, /already exists/);
-  const saved = JSON.parse(await fs.readFile(path.join(request.checkpoint.directory, 'scan-config.json'), 'utf8'));
+  const saved = JSON.parse(await fs.readFile(path.join(request.checkpoint.directory, 'checkpoints', 'scan-config.json'), 'utf8'));
   assert.equal(saved.scanId, request.scanId);
 });
 

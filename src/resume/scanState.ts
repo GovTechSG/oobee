@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { Answers, Data } from '../index.js';
 import type { NewScanRequest } from './request.js';
 import { getStoragePath } from '../utils.js';
+import constants from '../constants/constants.js';
 
 type SavedScanOptions = Omit<
   Answers,
@@ -29,28 +30,34 @@ export async function initializeScanState(
   preparedScanData: Data,
   oobeeVersion: string,
 ) {
+  const explicitResultsDirectory = request.checkpoint.kind === 'local' && !answers.exportDirectory
+    ? request.checkpoint.directory
+    : undefined;
+  const reportDirectory = explicitResultsDirectory ?? getStoragePath(preparedScanData.randomToken);
   const checkpoint: SavedScanConfiguration['checkpoint'] = {
     kind: 'local',
-    directory: request.checkpoint.kind === 'scan-results'
-      ? path.join(getStoragePath(preparedScanData.randomToken), 'checkpoints')
+    directory: request.checkpoint.kind === 'scan-results' || explicitResultsDirectory
+      ? path.join(reportDirectory, 'checkpoints')
       : request.checkpoint.directory,
   };
   const scanDirectory = checkpoint.directory;
+  const reservationDirectory = explicitResultsDirectory ?? scanDirectory;
   const configurationPath = path.join(scanDirectory, 'scan-config.json');
   const workingDirectory = path.join(scanDirectory, 'working');
 
-  await mkdir(path.dirname(scanDirectory), { recursive: true });
+  await mkdir(path.dirname(reservationDirectory), { recursive: true });
   try {
     // Reserve a fresh directory so a second start cannot overwrite retained state.
-    await mkdir(scanDirectory, { mode: 0o700 });
+    await mkdir(reservationDirectory, { mode: 0o700 });
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'EEXIST') {
       throw new Error(
-        `Scan directory already exists: ${scanDirectory}. Use a new checkpoint directory; existing state will not be overwritten.`,
+        `Scan directory already exists: ${reservationDirectory}. Use a new checkpoint directory; existing state will not be overwritten.`,
       );
     }
     throw error;
   }
+  if (explicitResultsDirectory) await mkdir(scanDirectory, { mode: 0o700 });
 
   // Contact details are supplied again on resume; browser profiles are recreated
   // by the existing startup code rather than restored from stale runtime paths.
@@ -71,7 +78,7 @@ export async function initializeScanState(
     checkpointEveryOutcomes: request.scan.checkpointEveryOutcomes,
     entryUrl: preparedScanData.entryUrl,
     initialRunToken: preparedScanData.randomToken,
-    reportDirectory: getStoragePath(preparedScanData.randomToken),
+    reportDirectory,
     scanOptions: {
       ...reusableScanOptions,
       scanner: preparedScanData.type,
@@ -88,6 +95,7 @@ export async function initializeScanState(
     flag: 'wx',
     mode: 0o600,
   });
+  if (explicitResultsDirectory) constants.exportDirectory = reportDirectory;
 
   return { configuration, configurationPath, workingDirectory };
 }

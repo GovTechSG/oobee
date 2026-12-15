@@ -77,6 +77,12 @@ export function buildResumeRequest(
     ? { kind: 'scan-results' }
     : { kind: 'local', directory: path.resolve(cwd, local) };
 
+  if (checkpoint.kind === 'local' &&
+    !existsSync(path.join(checkpoint.directory, 'latest.json')) &&
+    existsSync(path.join(checkpoint.directory, 'checkpoints', 'latest.json'))) {
+    checkpoint.directory = path.join(checkpoint.directory, 'checkpoints');
+  }
+
   if (checkpoint.kind === 'local' && (
     !args.url || existsSync(path.join(checkpoint.directory, 'latest.json'))
   )) {
