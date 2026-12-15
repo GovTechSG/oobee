@@ -188,7 +188,6 @@ for (const localSitemap of [false, true]) test(
       delete env[key];
     console.log(`[sitemap-resume] Artifacts: ${directory}`);
     let previous;
-    let latestReportDirectory;
     const summaries = [];
     for (phase = 0; phase < 4; phase++) {
       const reportRoot = path.join(directory, `reports-${phase + 1}`);
@@ -394,10 +393,9 @@ for (const localSitemap of [false, true]) test(
         if (phase === 3)
           assert.equal(checkpoint.manifest.outcomeCount, previous.manifest.outcomeCount);
         const reportDirectories = await fs.readdir(reportRoot);
-        assert.equal(reportDirectories.length, phase === 3 ? 0 : 1);
+        assert.equal(reportDirectories.length, 1);
         if (phase === 3) assert.match(log, /already reached its successful-page limit/);
-        const reportDirectory = phase === 3 ? latestReportDirectory : path.join(reportRoot, reportDirectories[0]);
-        latestReportDirectory = reportDirectory;
+        const reportDirectory = path.join(reportRoot, reportDirectories[0]);
         const report = JSON.parse(
           await fs.readFile(path.join(reportDirectory, 'scanData.json'), 'utf8'),
         );

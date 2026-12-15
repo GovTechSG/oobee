@@ -461,9 +461,11 @@ if (resumeRequest?.mode === 'resume') {
     if (savedSuccessfulPages >= successfulPageLimit) {
       printMessage([
         `Scan ${restoredCheckpoint.configuration.scanId} has already reached its successful-page limit ` +
-        `(${savedSuccessfulPages}/${successfulPageLimit}). No pages were scanned.`,
+        `(${savedSuccessfulPages}/${successfulPageLimit}). Regenerating reports from saved findings; no pages will be scanned.`,
       ], messageOptions);
 
+      const { generateReportsFromCheckpoint } = await import('./resume/generateReportsFromCheckpoint.js');
+      await generateReportsFromCheckpoint(restoredCheckpoint, options.exportDirectory, options.nameEmail);
       await cleanUpAndExit(0);
     } else {
       const scanAnswers = {

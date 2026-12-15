@@ -803,7 +803,7 @@ npm run cli -- -c website \
   --checkpoint-dir ./results/interruption-demo-001/scan
 ```
 
-Keep the original scanner on every invocation: `-c website` / `2`, `-c sitemap` / `1`, `-c intelligent` / `4`, or `-c localfile` / `5`. A concrete checkpoint path selects resume; `auto` or a fresh destination with a URL starts a checkpointed scan. The former `-c 6` / `-c resume` action is removed. Existing directories without a complete checkpoint are never overwritten. Saved settings remain authoritative. The URL, page limit and checkpoint interval may be omitted on resume or repeated with matching values; conflicting values and a different scanner are rejected before browser setup. Contact details are supplied again unless telemetry is disabled. Optionally use `-e /path/to/reports` to choose the report destination. Resume uses the original saved report directory by default, regenerating cumulative reports instead of appending HTML/CSV file contents. Supplying `-e` keeps the existing custom-output-root behavior. Browser/profile setup and connectivity validation remain unchanged. Browser profiles and login sessions are not included in checkpoints; access needed for authenticated pages must be available again.
+Keep the original scanner on every invocation: `-c website` / `2`, `-c sitemap` / `1`, `-c intelligent` / `4`, or `-c localfile` / `5`. A concrete checkpoint path selects resume; `auto` or a fresh destination with a URL starts a checkpointed scan. The former `-c 6` / `-c resume` action is removed. Existing directories without a complete checkpoint are never overwritten. Saved settings remain authoritative. The URL, page limit and checkpoint interval may be omitted on resume or repeated with matching values; conflicting values and a different scanner are rejected before browser setup. Contact details are supplied again unless telemetry is disabled. Optionally use `-e /path/to/reports` to choose the report destination. Resume uses the original saved report directory by default, regenerating cumulative reports instead of appending HTML/CSV file contents. Supplying `-e` keeps the existing custom-output-root behavior. Resumes with remaining page allowance keep normal browser/profile setup and connectivity validation. Browser profiles and login sessions are not included in checkpoints; access needed for authenticated pages must be available again.
 
 For example, repeat the original Website command and replace `auto` with the
 saved checkpoint path:
@@ -819,7 +819,7 @@ OOBEE_VERBOSE=true npm run cli -- -c 2 \
 The flow is:
 
 1. Read `latest.json` and validate the referenced checkpoint's identity, supported schema versions, SQLite integrity, queue/count consistency and each referenced findings file's content hash.
-2. If the retained successful count has reached the saved page limit, print a message and exit successfully without browser setup, changing working state, publishing checkpoints or regenerating reports. Otherwise prepare a fresh working directory from that checkpoint. Rebuild the native Crawlee queue through its public API, without restoring stale request locks. Only replace `working/` after preparation succeeds. Existing snapshots and the latest pointer stay unchanged during restoration.
+2. If the retained successful count has reached the saved page limit, regenerate reports directly from its saved findings without running a crawler, checking website connectivity, changing working state or publishing another checkpoint. The PDF writer still launches its reporting browser. Otherwise prepare a fresh working directory from that checkpoint. Rebuild the native Crawlee queue through its public API, without restoring stale request locks. Only replace `working/` after preparation succeeds. Existing snapshots and the latest pointer stay unchanged during restoration.
 3. Load successful page summaries and skip their axe scans; reports read the saved findings directly. Continue pending/interrupted requests and eligible failed URLs. Excluded URLs, including HTTP 410, stay excluded. A successful page with unfinished discovery can be visited to discover links without repeating axe.
 4. Enforce the original successful-page limit across retained and new successes. Continue checkpoint outcome counts from the restored checkpoint; discovery-only visits do not add outcomes. New periodic/final checkpoints retain all accepted findings.
 5. Generate reports through the existing pipeline, including retained and newly successful pages.
@@ -827,6 +827,28 @@ The flow is:
 For the default interruption demo, verbose logs show `Resume checkpoint validated`, `Resume queue rebuilt`, `Resume working state restored`, `Checkpointed scan restored` and a `Retained accessibility findings available` summary for two pages. Pages 3, 4 and 5 receive new scans. The final checkpoint contains five successful findings. Page 3's newer working result is deliberately discarded in favor of the published checkpoint, matching cloud recovery.
 
 Use one active worker per scan ID. Restore always starts from the published checkpoint; newer local working files are not reused. Resume can be repeated after interruptions or completion while eligible work and successful-page allowance remain. Retained successes are reused, and the original successful-page limit applies across every attempt. Start a new scan with a fresh checkpoint location to evaluate previously successful pages again. The standalone report command is documented below. Checkpoints retain findings JSON; screenshot and DOM capture assets are not included.
+
+### Recover reports after the page limit is reached
+
+If a process stops after saving its complete checkpoint but before finishing or
+uploading reports, repeat the same resume command. When the checkpoint already
+contains the maximum successful pages, Oobee rebuilds HTML, PDF, CSV and the
+configured JSON outputs from its accepted findings. It also rebuilds the report
+ZIP. This happens on every completed resume, even when reports already exist.
+
+Reports replace the files in the saved report directory. An explicit `-e` output
+root creates a report folder beneath that root, allowing a fresh cloud task to
+upload the regenerated reports normally. The website and original XML/TXT sitemap
+are not needed. A browser remains required to render the PDF.
+
+This reporting path reads the published SQLite database without modifying it. It
+does not restore `working/`, retry failed pages, advance `latest.json`, create a
+new checkpoint or add active scan time. Report dates come from the saved scan
+start and selected checkpoint creation time. Missing or corrupt checkpoint
+findings cause an error before reporting starts. Report-generation failures exit
+with an error; the checkpoint stays available for another attempt. Partial report
+files can remain until that attempt succeeds. Screenshot and DOM assets that were
+not retained in the checkpoint cannot be reconstructed.
 
 ### Active scan duration across resumes
 
@@ -883,8 +905,8 @@ such as `/tmp/oobee-resume/techgov-001`; an S3 URI is not a local checkpoint pat
 
 5. Continue uploading new checkpoints and upload the generated reports when the
    attempt finishes. Wrappers must pass the original scanner instead of the removed
-   resume action, and handle the completed-scan no-op exit without expecting
-   another report directory. Only one worker may write this scan's checkpoint location at
+   resume action. A completed resume also generates reports, so a replacement task
+   can recover outputs lost after the last checkpoint. Only one worker may write this scan's checkpoint location at
    a time. Each later resume follows the same procedure and retains the cumulative
    results in the latest complete uploaded checkpoint.
 
@@ -1066,9 +1088,9 @@ Page 1 always returns 200. Page 4 remains excluded after its initial 410 and mus
 
 A retained success may receive a discovery-only visit if its saved queue record is pending or discovery is unfinished; its axe findings and attempt count must remain unchanged. Browser pool profiles are retained during checkpoint pauses and cleaned up after the browser closes.
 
-The original successful-page limit is four, with concurrency two. On the third resume, only one of the remaining Pages 3 and 6 can become an accepted success. The other remains unfinished/failed. The fourth resume prints that the cumulative limit has been reached and leaves the saved checkpoint and reports unchanged, without browser setup or new report generation. Checkpoint outcome counts can exceed successful-page counts because failures and internal retries also count.
+The original successful-page limit is four, with concurrency two. On the third resume, only one of the remaining Pages 3 and 6 can become an accepted success. The other remains unfinished/failed. The fourth resume prints that the cumulative limit has been reached and regenerates reports from saved findings without rescanning pages or changing the checkpoint. Checkpoint outcome counts can exceed successful-page counts because failures and internal retries also count.
 
-The artifact folder contains `attempt-1.log` through `attempt-5.log`, `requests.json`, `inspection.json`, the scan state under `scan/`, and generated reports under `reports-1/` through `reports-4/`; the fifth attempt does not create another report. Successful URLs must appear only once in each report and agree with SQLite. Each accepted fixture result must have HTTP 200. If navigation returns no response, Oobee uses the observed main-document response. If neither source is available, the URL remains failed with unknown HTTP status 0 and no successful findings, eligible for a later resume. The fixture contains real axe violations; only its HTTP response schedule is controlled. Child processes disable telemetry and S3 report upload for this local test.
+The artifact folder contains `attempt-1.log` through `attempt-5.log`, `requests.json`, `inspection.json`, the scan state under `scan/`, and generated reports under `reports-1/` through `reports-5/`; the fifth attempt regenerates reports from the completed checkpoint without scanning more pages. Successful URLs must appear only once in each report and agree with SQLite. Each accepted fixture result must have HTTP 200. If navigation returns no response, Oobee uses the observed main-document response. If neither source is available, the URL remains failed with unknown HTTP status 0 and no successful findings, eligible for a later resume. The fixture contains real axe violations; only its HTTP response schedule is controlled. Child processes disable telemetry and S3 report upload for this local test.
 
 Fast state-only coverage runs with `npm test`. To verify the concurrent original/retry-request case separately:
 

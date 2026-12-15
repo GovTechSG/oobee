@@ -455,6 +455,7 @@ const generateArtifacts = async (
   generateJsonFiles = false,
   preferredBrowser?: string,
   scanProgress?: ScanProgressTracker,
+  checkpointDirectory = scanProgress ? path.dirname(scanProgress.workingDirectory) : undefined,
 ) => {
   consoleLogger.info('Generating report artifacts');
 
@@ -803,8 +804,7 @@ const generateArtifacts = async (
   try {
     await fs.ensureDir(storagePath);
 
-    await zipResults(constants.cliZipFileName, storagePath,
-      scanProgress ? path.dirname(scanProgress.workingDirectory) : undefined);
+    await zipResults(constants.cliZipFileName, storagePath, checkpointDirectory);
 
     const messageToDisplay = [
       `Report of this run is at ${constants.cliZipFileName}`,

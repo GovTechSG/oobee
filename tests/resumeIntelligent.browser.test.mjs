@@ -172,7 +172,6 @@ test(
     console.log(`[intelligent-resume] Artifacts: ${directory}`);
     const summaries = [];
     let previous;
-    let latestReportDirectory;
     for (phase = 0; phase < 4; phase++) {
       const reports = path.join(directory, `reports-${phase + 1}`);
       await fs.mkdir(reports);
@@ -360,10 +359,9 @@ test(
           );
         }
         const folders = await fs.readdir(reports);
-        assert.equal(folders.length, phase === 3 ? 0 : 1);
+        assert.equal(folders.length, 1);
         if (phase === 3) assert.match(log, /already reached its successful-page limit/);
-        const reportDirectory = phase === 3 ? latestReportDirectory : path.join(reports, folders[0]);
-        latestReportDirectory = reportDirectory;
+        const reportDirectory = path.join(reports, folders[0]);
         const data = JSON.parse(
           await fs.readFile(path.join(reportDirectory, 'scanData.json'), 'utf8'),
         );

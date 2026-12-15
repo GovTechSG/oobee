@@ -39,6 +39,30 @@ export class ScanProgressTracker {
 
   failure: Error | undefined;
 
+  /** Read a validated checkpoint for reporting without changing its database. */
+  static openReadOnly(scanId: string, directory: string): ScanProgressTracker {
+    const database = new DatabaseSync(
+      path.join(directory, 'progress.sqlite'),
+      { readOnly: true }
+    );
+
+    try {
+      const metadata = database.prepare('SELECT * FROM scan_metadata').get();
+
+      if (metadata?.scan_id !== scanId) {
+        throw new Error('Progress database belongs to a different scan ID.');
+      }
+
+      const tracker = new ScanProgressTracker(database, scanId, directory);
+      tracker.retainedDurationMs = Number(metadata.active_duration_ms ?? 0);
+
+      return tracker;
+    } catch (error) {
+      database.close();
+      throw error;
+    }
+  }
+
   static async open(scanId: string, workingDirectory: string): Promise<ScanProgressTracker> {
     await mkdir(path.join(workingDirectory, 'findings'), { recursive: true, mode: 0o700 });
     const database = new DatabaseSync(path.join(workingDirectory, 'progress.sqlite'));
@@ -256,7 +280,7 @@ export class ScanProgressTracker {
   }
 
   getScanStartedAt(): Date | undefined {
-    const value = this.database.prepare('SELECT started_at FROM scan_metadata').get()?.started_at;
+    const value = this.database.prepare('SELECT * FROM scan_metadata').get()?.started_at;
     return typeof value === 'string' ? new Date(value) : undefined;
   }
 

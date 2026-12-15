@@ -82,6 +82,25 @@ test('earlier development databases begin recording time without inventing past 
   }
 });
 
+test('report readers retain saved timing and findings while refusing database writes', async t => {
+  const { directory, tracker } = await fixture(t);
+  tracker.markScanned(await tracker.saveFindings(url, url, 200, findings));
+  tracker.startScanTimer();
+  tracker.stopScanTimer();
+  const expectedDuration = tracker.getActiveScanDurationMs();
+  const before = await fs.readFile(path.join(directory, 'progress.sqlite'));
+  const reader = ScanProgressTracker.openReadOnly('scan-001', directory);
+  try {
+    assert.equal(reader.getActiveScanDurationMs(), expectedDuration);
+    assert.deepEqual(await reader.readFindings(reader.getPages()[0]), findings);
+    assert.throws(() => reader.beginAttempt(url), /readonly|read.only/i);
+  } finally {
+    reader.close();
+  }
+  assert.deepEqual(await fs.readFile(path.join(directory, 'progress.sqlite')), before);
+  assert.throws(() => ScanProgressTracker.openReadOnly('wrong-scan', directory), /different scan ID/);
+});
+
 test('discovered and interrupted pages persist when the database is reopened', async t => {
   const { directory, tracker } = await fixture(t);
   tracker.discover(url);

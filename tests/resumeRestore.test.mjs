@@ -11,8 +11,10 @@ import { ScanDiscoveryQueue } from '../dist/resume/discovery.js';
 import { ScanProgressTracker } from '../dist/resume/progress.js';
 import { loadLocalCheckpoint, restoreLocalCheckpoint } from '../dist/resume/restore.js';
 import { consoleLogger } from '../dist/logs.js';
+import { filterAxeResults } from '../dist/crawlers/commonCrawlerFunc.js';
+import JSZip from 'jszip';
 
-async function fixture(t, { unfinishedDiscovery = false, initial = false, scanner = 'Website', fallback = false } = {}) {
+async function fixture(t, { unfinishedDiscovery = false, initial = false, scanner = 'Website', fallback = false, reporting = false } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-restore-'));
   const working = path.join(directory, 'working');
   let progress = await ScanProgressTracker.open('scan-001', working);
@@ -72,7 +74,16 @@ async function fixture(t, { unfinishedDiscovery = false, initial = false, scanne
     if (!initial && number <= 2) {
       progress.beginAttempt(url);
       progress.markScanned(
-        await progress.saveFindings(url, url, 200, {
+        await progress.saveFindings(url, url, 200, reporting ? filterAxeResults({
+          url,
+          violations: [{
+            id: 'image-alt', help: 'Alternative text', helpUrl: 'https://example.com/help',
+            tags: ['wcag2a', 'wcag111'],
+            nodes: [{ html: '<img src="test.png">', target: ['img'], impact: 'serious', failureSummary: 'Add alternative text' }],
+          }],
+          incomplete: [],
+          passes: [],
+        }, `Page ${number}`) : {
           url,
           pageTitle: `Page ${number}`,
           passed: {},
@@ -155,32 +166,107 @@ test('restore uses the published state, retains findings and recovers pending na
   assert.equal(final.manifest.pages.scanned, 2);
 });
 
-test('CLI resumes selected by directory stop before browser setup when the saved limit is reached', async t => {
-  const { directory, working } = await fixture(t);
+for (const [scanner, selector] of [['Website', '2'], ['Sitemap', '1'], ['LocalFile', '5'], ['Intelligent', '4']])
+test(`${scanner}: completed CLI resumes rebuild reports without crawling or changing progress`, async t => {
+  const { directory, working, progress, discovery } = await fixture(t, { reporting: true, scanner });
   const pointerBefore = await fs.readFile(path.join(directory, 'latest.json'), 'utf8');
   const pointer = JSON.parse(pointerBefore);
   const configFile = path.join(directory, pointer.checkpointDirectory, 'scan-config.json');
   const config = JSON.parse(await fs.readFile(configFile, 'utf8'));
   config.scanOptions.maxpages = 2;
-  config.scanOptions.browserToRun = 'missing-browser';
+  config.scanOptions.generateJsonFiles = true;
+  config.scanOptions.deviceChosen = 'Desktop';
+  config.scanOptions.additional = 'none';
+  config.reportDirectory = path.join(directory, 'results', 'original-run');
   await fs.writeFile(configFile, JSON.stringify(config));
+  let snapshotDatabase = path.join(directory, pointer.checkpointDirectory, 'progress.sqlite');
+  const db = new DatabaseSync(snapshotDatabase);
+  db.prepare('UPDATE scan_metadata SET active_duration_ms = ?, started_at = ?')
+    .run(60_000, '2026-01-01T00:00:00.000Z');
+  db.close();
+  const scanDirectory = path.join(config.reportDirectory, 'checkpoints');
+  await fs.mkdir(scanDirectory, { recursive: true });
+  await fs.copyFile(path.join(directory, 'latest.json'), path.join(scanDirectory, 'latest.json'));
+  await fs.cp(path.join(directory, 'checkpoint.snapshots'), path.join(scanDirectory, 'checkpoint.snapshots'), { recursive: true });
+  snapshotDatabase = path.join(scanDirectory, pointer.checkpointDirectory, 'progress.sqlite');
+  const snapshotDatabaseBefore = await fs.readFile(snapshotDatabase);
   const databaseBefore = await fs.readFile(path.join(working, 'progress.sqlite'));
+  const queueBefore = await fs.readFile(path.join(working, 'crawlee-queues.json'));
+  const preload = path.join(directory, 'pdf-browser.mjs');
+  await fs.writeFile(preload, `
+    import fs from 'node:fs/promises';
+    import { chromium, webkit } from ${JSON.stringify(import.meta.resolve('playwright'))};
+    globalThis.fetch = () => { throw new Error('Report recovery must not fetch the website'); };
+    chromium.launchPersistentContext = () => { throw new Error('Report recovery must not start a crawler'); };
+    const launch = async () => {
+      if (process.env.FAIL_REPORT_PDF === '1') throw new Error('Intentional report PDF failure');
+      return {
+      newContext: async () => ({
+        newPage: async () => ({
+          goto: async url => { if (!url.startsWith('file:')) throw new Error('Only local summary HTML is allowed'); },
+          emulateMedia: async () => {},
+          pdf: async options => fs.writeFile(options.path, 'Mock PDF browser output'),
+          close: async () => {},
+        }),
+        close: async () => {},
+      }),
+      close: async () => {},
+      };
+    };
+    chromium.launch = launch;
+    webkit.launch = launch;
+  `);
   const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
-  for (const scannerArgs of [['-c', '2'], ['-c', 'website'], ['-c', '2', '-u', config.entryUrl, '-p', '2', '--checkpoint-every-outcomes', '2']]) {
-    const result = spawnSync(process.execPath, ['--use-system-ca', cli,
-      ...scannerArgs, '--checkpoint-dir', directory], {
+  const run = (extraArgs = [], extraEnv = {}) =>
+    spawnSync(process.execPath, ['--use-system-ca', '--import', preload, cli,
+      '-c', selector, '--checkpoint-dir', scanDirectory, ...extraArgs], {
       cwd: directory,
       env: { PATH: process.env.PATH, HOME: process.env.HOME,
-        OOBEE_DISABLE_TELEMETRY: '1', OOBEE_VERBOSE: 'false', OOBEE_LOGS_PATH: path.join(directory, 'logs') },
-      encoding: 'utf8',
+        OOBEE_DISABLE_TELEMETRY: '1', OOBEE_VERBOSE: 'false', OOBEE_LOGS_PATH: path.join(directory, 'logs'),
+        ...extraEnv },
+      encoding: 'utf8', timeout: 30_000,
     });
+  for (const scannerArgs of [[], ['-u', config.entryUrl, '-p', '2', '--checkpoint-every-outcomes', '2']]) {
+    const result = run(scannerArgs);
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /already reached its successful-page limit.*\(2\/2\)/);
-    assert.doesNotMatch(result.stdout + result.stderr, /Starting scan|Preferred browser|Resume queue rebuilt/);
-    assert.equal(await fs.readFile(path.join(directory, 'latest.json'), 'utf8'), pointerBefore);
+    assert.match(result.stdout, /Regenerating reports from saved findings/);
+    assert.doesNotMatch(result.stdout + result.stderr, /Starting scan|Resume queue rebuilt|crawling::/);
+    assert.equal(await fs.readFile(path.join(scanDirectory, 'latest.json'), 'utf8'), pointerBefore);
     assert.deepEqual(await fs.readFile(path.join(working, 'progress.sqlite')), databaseBefore);
-    assert.equal(await fs.stat(path.join(directory, 'results')).catch(() => null), null);
+    assert.deepEqual(await fs.readFile(snapshotDatabase), snapshotDatabaseBefore);
+    assert.deepEqual(await fs.readFile(path.join(working, 'crawlee-queues.json')), queueBefore);
+    for (const file of ['report.html', 'summary.pdf', 'report.csv', 'scanData.json', 'scanItems.json', 'oobee-scan-results.zip']) {
+      assert.ok((await fs.stat(path.join(config.reportDirectory, file))).size > 0, file);
+    }
+    const data = JSON.parse(await fs.readFile(path.join(config.reportDirectory, 'scanData.json'), 'utf8'));
+    assert.equal(data.totalPagesScanned, 2);
+    assert.equal(data.totalItems, 2);
+    assert.equal(data.scanType, scanner);
+    assert.equal(data.activeScanDurationMs, 60_000);
+    assert.equal(data.endTime, JSON.parse(await fs.readFile(path.join(directory, pointer.checkpointDirectory, 'checkpoint.json'), 'utf8')).createdAt);
+    const archive = await JSZip.loadAsync(await fs.readFile(path.join(config.reportDirectory, 'oobee-scan-results.zip')));
+    assert.ok(Object.keys(archive.files).some(file => file.endsWith('report.html')));
+    assert.ok(!Object.keys(archive.files).some(file => file.startsWith('checkpoints/')));
+    assert.equal(await fs.stat(path.join(scanDirectory, 'working')).catch(() => null), null);
+    await fs.writeFile(path.join(config.reportDirectory, 'report.html'), 'Interrupted report write');
   }
+
+  const outputRoot = path.join(directory, 'fresh-task-reports');
+  await fs.mkdir(outputRoot);
+  await discovery.close();
+  progress.close();
+  await fs.rm(working, { recursive: true });
+  const failed = run(['-e', outputRoot], { FAIL_REPORT_PDF: '1' });
+  assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+  assert.match(failed.stderr, /summary.pdf was not generated/);
+  assert.equal(await fs.readFile(path.join(directory, 'latest.json'), 'utf8'), pointerBefore);
+  const recovered = run(['-e', outputRoot]);
+  assert.equal(recovered.status, 0, recovered.stdout + recovered.stderr);
+  assert.deepEqual(await fs.readdir(outputRoot), ['original-run']);
+  assert.ok((await fs.stat(path.join(outputRoot, 'original-run', 'summary.pdf'))).size > 0);
+  assert.deepEqual(await fs.readFile(snapshotDatabase), snapshotDatabaseBefore);
+  assert.equal(await fs.stat(working).catch(() => null), null, 'Report recovery needs no working files');
 });
 
 test('resume diagnostics describe retained results, retries and discovery without logging credentials', async t => {
@@ -374,6 +460,13 @@ test('identity, unsupported formats, manifest counts and unsafe pointer paths ar
     await assert.rejects(loadLocalCheckpoint('scan-001', directory), /Unsupported schema/);
     await fs.writeFile(file, original);
   }
+  const configurationFile = path.join(loaded.directory, 'scan-config.json');
+  const configurationBefore = await fs.readFile(configurationFile, 'utf8');
+  for (const initialRunToken of ['../outside', '.', '..', undefined]) {
+    await fs.writeFile(configurationFile, JSON.stringify({ ...loaded.configuration, initialRunToken }));
+    await assert.rejects(loadLocalCheckpoint('scan-001', directory), /Invalid saved report run token/);
+  }
+  await fs.writeFile(configurationFile, configurationBefore);
   const manifestPath = path.join(loaded.directory, 'checkpoint.json');
   await fs.writeFile(manifestPath, JSON.stringify({ ...loaded.manifest, findingsCount: 999 }));
   await assert.rejects(loadLocalCheckpoint('scan-001', directory), /counts/);

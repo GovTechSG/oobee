@@ -274,10 +274,9 @@ test(
           assert.equal(requests[phase][`/page-${page}`] || 0, 0);
       }
       const reportFolders = await fs.readdir(reportRoot);
-      assert.equal(reportFolders.length, phase === 4 ? 0 : 1);
+      assert.equal(reportFolders.length, 1);
       if (phase === 4) assert.match(log, /already reached its successful-page limit/);
-      const reportDirectory = phase === 4
-        ? summaries.at(-1).reportDirectory : path.join(reportRoot, reportFolders[0]);
+      const reportDirectory = path.join(reportRoot, reportFolders[0]);
       const report = JSON.parse(
         await fs.readFile(path.join(reportDirectory, 'scanData.json'), 'utf8'),
       );

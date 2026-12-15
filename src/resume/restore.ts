@@ -86,6 +86,11 @@ export async function loadLocalCheckpoint(
   }
 
   const entryUrl = new URL(configuration.entryUrl);
+  if (typeof configuration.initialRunToken !== 'string' ||
+    !/^[\w.-]+$/.test(configuration.initialRunToken) ||
+    ['.', '..'].includes(configuration.initialRunToken)) {
+    throw new Error('Invalid saved report run token.');
+  }
   if (configuration.reportDirectory !== undefined &&
     (typeof configuration.reportDirectory !== 'string' || !configuration.reportDirectory.trim())) {
     throw new Error('Invalid saved report directory.');
