@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { performance } from 'node:perf_hooks';
 import { ScanProgressTracker } from '../dist/resume/progress.js';
 
 async function fixture(t) {
@@ -23,6 +24,63 @@ const findings = {
   mustFix: { totalItems: 1, rules: { 'image-alt': { items: [{ html: '<img>' }] } } },
   passed: { totalItems: 2, rules: { 'document-title': { items: [{ html: '<title>Page 1</title>' }] } } },
 };
+
+test('active scan duration survives checkpoints and excludes time between attempts', async t => {
+  const { directory, tracker } = await fixture(t);
+  let clock = 0;
+  t.mock.method(performance, 'now', () => clock);
+  tracker.startScanTimer();
+  const firstStart = tracker.getScanStartedAt().toISOString();
+  clock = 20 * 60_000;
+  const snapshot = path.join(directory, 'snapshot.sqlite');
+  await tracker.saveSnapshot(snapshot);
+  const saved = new DatabaseSync(snapshot, { readOnly: true });
+  assert.equal(saved.prepare('SELECT active_duration_ms FROM scan_metadata').get().active_duration_ms, 20 * 60_000);
+  saved.close();
+  tracker.close();
+
+  clock = 30 * 60_000;
+  const restored = path.join(directory, 'restored');
+  await fs.mkdir(restored);
+  await fs.copyFile(snapshot, path.join(restored, 'progress.sqlite'));
+  const resumed = await ScanProgressTracker.open('scan-001', restored);
+  try {
+    assert.equal(resumed.getActiveScanDurationMs(), 20 * 60_000);
+    assert.equal(resumed.getScanStartedAt().toISOString(), firstStart);
+    resumed.startScanTimer();
+    resumed.startScanTimer();
+    clock = 35 * 60_000;
+    resumed.stopScanTimer();
+    assert.equal(resumed.getActiveScanDurationMs(), 25 * 60_000);
+    clock += 10 * 60_000;
+    resumed.stopScanTimer();
+    assert.equal(resumed.getActiveScanDurationMs(), 25 * 60_000);
+    await resumed.saveSnapshot(path.join(restored, 'final.sqlite'));
+    const final = new DatabaseSync(path.join(restored, 'final.sqlite'), { readOnly: true });
+    assert.equal(final.prepare('SELECT active_duration_ms FROM scan_metadata').get().active_duration_ms, 25 * 60_000);
+    final.close();
+  } finally {
+    resumed.close();
+  }
+});
+
+test('earlier development databases begin recording time without inventing past duration', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-untimed-progress-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const database = new DatabaseSync(path.join(directory, 'progress.sqlite'));
+  database.exec("CREATE TABLE scan_metadata (scan_id TEXT PRIMARY KEY); INSERT INTO scan_metadata VALUES ('scan-001'); PRAGMA user_version = 1;");
+  database.close();
+  const tracker = await ScanProgressTracker.open('scan-001', directory);
+  try {
+    assert.equal(tracker.getActiveScanDurationMs(), 0);
+    assert.equal(tracker.getScanStartedAt(), undefined);
+    tracker.startScanTimer();
+    assert.ok(tracker.getScanStartedAt() instanceof Date);
+    tracker.stopScanTimer();
+  } finally {
+    tracker.close();
+  }
+});
 
 test('discovered and interrupted pages persist when the database is reopened', async t => {
   const { directory, tracker } = await fixture(t);

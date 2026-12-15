@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
+import { performance } from 'node:perf_hooks';
 
 export type PageProgressStatus = 'pending' | 'in_progress' | 'scanned' | 'failed' | 'excluded';
 
@@ -27,6 +28,9 @@ type SavedFindings = {
 
 /** One local database per scan. Crawlee remains responsible for its work queue. */
 export class ScanProgressTracker {
+  private scanTimerStartedAt: number | undefined;
+  private retainedDurationMs = 0;
+
   private constructor(
     private readonly database: DatabaseSync,
     private readonly scanId: string,
@@ -47,7 +51,11 @@ export class ScanProgressTracker {
         PRAGMA journal_mode = DELETE;
         PRAGMA synchronous = FULL;
         PRAGMA busy_timeout = 5000;
-        CREATE TABLE IF NOT EXISTS scan_metadata (scan_id TEXT NOT NULL PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS scan_metadata (
+          scan_id TEXT NOT NULL PRIMARY KEY,
+          active_duration_ms INTEGER NOT NULL DEFAULT 0,
+          started_at TEXT
+        );
         CREATE TABLE IF NOT EXISTS pages (
           url TEXT PRIMARY KEY,
           status TEXT NOT NULL CHECK (status IN ('pending', 'in_progress', 'scanned', 'failed', 'excluded')),
@@ -62,12 +70,28 @@ export class ScanProgressTracker {
         );
       `);
       const savedIdentity = database.prepare('SELECT scan_id FROM scan_metadata').get();
+
       if (savedIdentity && savedIdentity.scan_id !== scanId) {
         throw new Error('Progress database belongs to a different scan ID.');
       }
+
+      const metadataColumns = database.prepare('PRAGMA table_info(scan_metadata)').all();
+
+      if (!metadataColumns.some(column => column.name === 'active_duration_ms')) {
+        database.exec('ALTER TABLE scan_metadata ADD COLUMN active_duration_ms INTEGER NOT NULL DEFAULT 0');
+      }
+
+      if (!metadataColumns.some(column => column.name === 'started_at')) {
+        database.exec('ALTER TABLE scan_metadata ADD COLUMN started_at TEXT');
+      }
+
       database.prepare('INSERT OR IGNORE INTO scan_metadata (scan_id) VALUES (?)').run(scanId);
       database.exec('PRAGMA user_version = 1');
-      return new ScanProgressTracker(database, scanId, workingDirectory);
+
+      const tracker = new ScanProgressTracker(database, scanId, workingDirectory);
+      tracker.retainedDurationMs = Number(database.prepare('SELECT active_duration_ms FROM scan_metadata').get()?.active_duration_ms ?? 0);
+
+      return tracker;
     } catch (error) {
       database.close();
       throw error;
@@ -214,6 +238,40 @@ export class ScanProgressTracker {
       .all() as unknown as PageProgress[];
   }
 
+  startScanTimer(): void {
+    if (this.scanTimerStartedAt !== undefined) {
+      return;
+    }
+
+    this.write(() => this.database.prepare(
+      'UPDATE scan_metadata SET started_at = COALESCE(started_at, ?) WHERE scan_id = ?',
+    ).run(new Date().toISOString(), this.scanId));
+
+    this.scanTimerStartedAt = performance.now();
+  }
+
+  getActiveScanDurationMs(): number {
+    return this.retainedDurationMs + (this.scanTimerStartedAt === undefined
+      ? 0 : Math.max(0, Math.floor(performance.now() - this.scanTimerStartedAt)));
+  }
+
+  getScanStartedAt(): Date | undefined {
+    const value = this.database.prepare('SELECT started_at FROM scan_metadata').get()?.started_at;
+    return typeof value === 'string' ? new Date(value) : undefined;
+  }
+
+  stopScanTimer(): void {
+    this.retainedDurationMs = this.getActiveScanDurationMs();
+    this.scanTimerStartedAt = undefined;
+    this.saveScanDuration();
+  }
+
+  private saveScanDuration(): void {
+    this.write(() => this.database.prepare(
+      'UPDATE scan_metadata SET active_duration_ms = ? WHERE scan_id = ?',
+    ).run(this.getActiveScanDurationMs(), this.scanId));
+  }
+
   async readFindings(page: PageProgress): Promise<Record<string, unknown> & { pageTitle: string }> {
     if (
       !page.findings_file ||
@@ -244,6 +302,7 @@ export class ScanProgressTracker {
       throw this.failure;
     }
 
+    this.saveScanDuration();
     await backup(this.database, destination);
   }
 

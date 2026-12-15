@@ -135,8 +135,9 @@ const combineRun = async (details: Data, deviceToScan: string) => {
     ? new URL(entryUrl)
     : new URL(pathToFileURL(entryUrl));
 
+  envDetails.scanProgress?.startScanTimer();
   const scanDetails = {
-    startTime: new Date(),
+    startTime: envDetails.scanProgress?.getScanStartedAt() ?? new Date(),
     endTime: new Date(),
     crawlType: type,
     requestUrl: finalUrl,
@@ -328,6 +329,7 @@ const combineRun = async (details: Data, deviceToScan: string) => {
   }
 
   scanDetails.endTime = new Date();
+  envDetails.scanProgress?.stopScanTimer();
   scanDetails.urlsCrawled = urlsCrawledObj;
 
   if (scanDetails.urlsCrawled) {

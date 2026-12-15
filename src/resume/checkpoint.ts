@@ -135,6 +135,7 @@ export class ScanCheckpointCoordinator {
     if (pool) {
       await this.waitForIdle(pool);
     }
+    this.progress.stopScanTimer();
     await this.publishCheckpoint('final');
   }
 

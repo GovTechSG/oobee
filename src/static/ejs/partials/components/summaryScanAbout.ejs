@@ -13,6 +13,9 @@
 %>
 <h2><%= t('summary.aboutScan') %></h2>
 <ul class="p-0" style="list-style: none">
+  <% if (typeof activeScanDurationMs === 'number' && Number.isFinite(activeScanDurationMs)) { %>
+    <li><%= t('aboutScan.activeScanDuration', { seconds: (activeScanDurationMs / 1000).toFixed(1) }) %></li>
+  <% } %>
   <li class="svg-container">
     <svg
       aria-label="<%= t('summary.startTime') %>"

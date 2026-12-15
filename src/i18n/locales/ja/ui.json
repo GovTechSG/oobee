@@ -218,6 +218,7 @@
   },
   "aboutScan": {
     "title": "このスキャンについて",
+    "activeScanDuration": "累積スキャン実行時間: {{seconds}} 秒",
     "advancedEnabled": "詳細スキャンオプションが有効です",
     "includeScreenshots": "スクリーンショットを含める",
     "allowSubdomains": "スキャンでサブドメインを許可",

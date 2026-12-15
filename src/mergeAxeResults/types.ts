@@ -61,6 +61,7 @@ export type AllIssues = {
   siteName: string;
   startTime: Date;
   endTime: Date;
+  activeScanDurationMs?: number;
   urlScanned: string;
   scanType: string;
   deviceChosen: string;

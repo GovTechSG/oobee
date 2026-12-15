@@ -391,6 +391,7 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
         `Checkpointed scan finished: scanId=${restoredCheckpoint?.configuration.scanId ?? resumeRequest.scanId}, ` +
         `scanned=${counts.scanned}, failed=${counts.failed}, pending=${counts.pending}, interrupted=${counts.in_progress}, ` +
         `excluded=${counts.excluded}, remainingPageAllowance=${Math.max(0, data.maxRequestsPerCrawl - counts.scanned)}, ` +
+        `activeScanDurationMs=${data.scanProgress.getActiveScanDurationMs()}, ` +
         `reportDirectory=${getStoragePath(data.randomToken)}.`,
       );
     }

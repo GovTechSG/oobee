@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { Script } from 'node:vm';
+import { performance } from 'node:perf_hooks';
 import { chromium, webkit } from 'playwright';
 import JSZip from 'jszip';
 
@@ -52,7 +53,9 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
       newContext: async () => ({
         newPage: async () => ({
           goto: async url => {
-            assert.match(await fs.readFile(fileURLToPath(url), 'utf8'), /<html/i);
+            const summary = await fs.readFile(fileURLToPath(url), 'utf8');
+            assert.match(summary, /<html/i);
+            if (trackProgress) assert.match(summary, /Total active scan time: 1500\.0 seconds/);
           },
           emulateMedia: async options => assert.equal(options.media, 'print'),
           pdf: async options => {
@@ -146,6 +149,11 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
       );
       progress.recordFailure(notScanned[0].url, 403, 'Forbidden');
       progress.discover('https://example.test/pending');
+      let clock = 0;
+      t.mock.method(performance, 'now', () => clock);
+      progress.startScanTimer();
+      clock = 25 * 60_000;
+      progress.stopScanTimer();
       progress.close();
       progress = await ScanProgressTracker.open('report-fixture', working);
       assert.equal(await fs.stat(dataset).catch(() => null), null, 'No report dataset is required');
@@ -185,6 +193,8 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
     const html = await fs.readFile(path.join(directory, 'report.html'), 'utf8');
     const embeddedData = decodePayload(html, 'scanDataRaw');
     const embeddedItems = decodePayload(html, 'scanItemsRaw1');
+    assert.equal(embeddedData.activeScanDurationMs, trackProgress ? 25 * 60_000 : undefined);
+    if (trackProgress) assert.match(html, /Total active scan time: 1500\.0 seconds/);
     assert.equal(embeddedData.totalPagesScanned, 2);
     assert.equal(embeddedData.totalPagesNotScanned, 1);
     assert.equal(embeddedData.totalItems, 4);

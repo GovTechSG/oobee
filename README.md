@@ -814,6 +814,32 @@ For the default interruption demo, verbose logs show `Resume checkpoint validate
 
 Use one active worker per scan ID. Restore always starts from the published checkpoint; newer local working files are not reused. Resume can be repeated after interruptions or completion while eligible work and successful-page allowance remain. Retained successes are reused, and the original successful-page limit applies across every attempt. Start a new scan with a fresh checkpoint location to evaluate previously successful pages again. The standalone report command is documented below. Checkpoints retain findings JSON; screenshot and DOM capture assets are not included.
 
+### Active scan duration across resumes
+
+Checkpointed reports add the active scanning time retained from previous attempts
+and the current attempt. For example, 20 minutes of scanning, a 10-minute wait,
+and a five-minute resume produces **25 minutes** of total active scan time.
+Concurrent page handlers share one attempt timer; their individual durations are
+not added together.
+
+SQLite's `scan_metadata` stores `scan_id`, `started_at` (the first measured scan
+start) and `active_duration_ms` (accumulated active milliseconds). Each checkpoint
+includes that timing in its SQLite backup. The final checkpoint freezes the timer
+before report generation; reports expose `activeScanDurationMs` in `scanData.json`,
+the embedded HTML data, the HTML About panel and PDF summary. The console's
+`Elapsed Time` uses this value for checkpointed scans. `startTime` and `endTime`
+retain the actual first-start/latest-finish dates, so subtracting them includes
+waiting time and is not the active duration.
+
+The timer covers the crawl attempt, including its queue/browser setup and
+periodic checkpoint work, but excludes initial CLI/profile/connectivity setup,
+report generation and gaps between attempts. A hard
+crash can lose time after the last published checkpoint, just as it can lose
+unpublished page outcomes. Earlier development checkpoints without timing start
+counting measured time on their next attempt; past durations cannot be reconstructed.
+The saved `scanDuration` / `-l` limit still applies per invocation; the cumulative
+report metric does not change that runtime limit.
+
 ### Resume in cloud workers
 
 Oobee reads and writes local files through `--checkpoint-dir`. The wrapper owns

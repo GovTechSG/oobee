@@ -195,10 +195,15 @@ export async function loadLocalCheckpoint(
   let pages: PageProgress[];
 
   try {
+    const metadata = database.prepare('SELECT * FROM scan_metadata').get();
     if (
       database.prepare('PRAGMA user_version').get()?.user_version !== 1 ||
       database.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok' ||
-      database.prepare('SELECT scan_id FROM scan_metadata').get()?.scan_id !== scanId
+      metadata?.scan_id !== scanId ||
+      (metadata.active_duration_ms !== undefined &&
+        (!Number.isSafeInteger(metadata.active_duration_ms) || Number(metadata.active_duration_ms) < 0)) ||
+      (metadata.started_at !== undefined && metadata.started_at !== null &&
+        (typeof metadata.started_at !== 'string' || !Number.isFinite(Date.parse(metadata.started_at))))
     ) {
       throw new Error('Invalid progress database schema, integrity or scan ID.');
     }

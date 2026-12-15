@@ -495,6 +495,7 @@ const generateArtifacts = async (
     siteName: resolvedSiteName,
     startTime: scanDetails.startTime ? scanDetails.startTime : new Date(),
     endTime: scanDetails.endTime ? scanDetails.endTime : new Date(),
+    ...(scanProgress && { activeScanDurationMs: scanProgress.getActiveScanDurationMs() }),
     urlScanned: resolvedUrlScanned,
     scanType,
     totalLinksFetchedFromSitemaps: constants.sitemapFetchedLinks?.totalLinksFetchedFromSitemaps ?? 0,
@@ -624,7 +625,7 @@ const generateArtifacts = async (
     `Pages Scanned: ${allIssues.totalPagesScanned}`,
     `Start Time: ${allIssues.startTime}`,
     `End Time: ${allIssues.endTime}`,
-    `Elapsed Time: ${(new Date(allIssues.endTime).getTime() - new Date(allIssues.startTime).getTime()) / 1000}s`,
+    `Elapsed Time: ${(allIssues.activeScanDurationMs ?? (new Date(allIssues.endTime).getTime() - new Date(allIssues.startTime).getTime())) / 1000}s`,
     `Device: ${allIssues.deviceChosen}`,
     `Viewport: ${allIssues.viewport}`,
     `Scan Type: ${allIssues.scanType}`,
@@ -676,7 +677,7 @@ const generateArtifacts = async (
   consoleLogger.info(`Start Time: ${allIssues.startTime}`);
   consoleLogger.info(`End Time: ${allIssues.endTime}`);
   const elapsedSeconds =
-    (new Date(allIssues.endTime).getTime() - new Date(allIssues.startTime).getTime()) / 1000;
+    (allIssues.activeScanDurationMs ?? (new Date(allIssues.endTime).getTime() - new Date(allIssues.startTime).getTime())) / 1000;
   consoleLogger.info(`Elapsed Time: ${elapsedSeconds}s`);
   consoleLogger.info(`Device: ${allIssues.deviceChosen}`);
   consoleLogger.info(`Viewport: ${allIssues.viewport}`);

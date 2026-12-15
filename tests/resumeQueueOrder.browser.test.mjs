@@ -63,9 +63,17 @@ async function generatedCheckpointDirectory(reports) {
 async function checkpoint(directory) {
   const pointer = JSON.parse(await fs.readFile(path.join(directory, 'latest.json'), 'utf8'));
   const folder = path.join(directory, pointer.checkpointDirectory);
+  const database = new DatabaseSync(path.join(folder, 'progress.sqlite'), { readOnly: true });
+  let timing;
+  try {
+    timing = database.prepare('SELECT active_duration_ms, started_at FROM scan_metadata').get();
+  } finally {
+    database.close();
+  }
   return {
     pointer,
     folder,
+    timing,
     pages: readPages(path.join(folder, 'progress.sqlite')),
     discovery: JSON.parse(await fs.readFile(path.join(folder, 'crawlee-queues.json'), 'utf8')),
   };
@@ -298,8 +306,12 @@ test(
           await fs.readFile(path.join(reports, folders[0], 'scanData.json'), 'utf8'),
         );
         assert.equal(report.totalPagesScanned, 5);
+        assert.equal(report.activeScanDurationMs, saved.timing.active_duration_ms);
+        assert.ok(report.activeScanDurationMs > 0);
+        assert.equal(new Date(report.startTime).toISOString(), saved.timing.started_at);
         assert.deepEqual(report.pagesScanned.map(page => page.url).sort(), [...expected].sort());
         if (phase === 2) {
+          assert.ok(saved.timing.active_duration_ms > retained.timing.active_duration_ms);
           assert.deepEqual(
             visits[phase].filter(url => /^\/page-\d+$/.test(url)),
             ['/page-3', '/page-4', '/page-5'],
