@@ -26,7 +26,7 @@ import {
   isRefusedRedirectTarget,
   getUrlCheckMessage,
 } from './constants/common.js';
-import constants, { ScannerTypes } from './constants/constants.js';
+import constants, { ResumeScanRequestMode, ScannerTypes } from './constants/constants.js';
 import { cliOptions, messageOptions } from './constants/cliFunctions.js';
 import combineRun from './combine.js';
 import { Answers } from './index.js';
@@ -74,7 +74,7 @@ const options = yargs
     resumeRequest = buildResumeRequest(argvs as unknown as ResumeCliArgs);
 
     const cliOptionsAllowedToBeOmittedForResume = new Set(
-      resumeRequest?.mode === 'resume' ? ['u'] : [],
+      resumeRequest?.mode === ResumeScanRequestMode.ResumeScan ? ['u'] : [],
     );
 
     const missingRequiredCliOptions = Object.entries(cliOptions)
@@ -214,7 +214,7 @@ const options = yargs
     return true;
   })
   .check(argvs => {
-    if (resumeRequest?.mode === 'resume') return true;
+    if (resumeRequest?.mode === ResumeScanRequestMode.ResumeScan) return true;
     const scanner = String(argvs.scanner ?? '');
 
     if (argvs.strategy && scanner !== ScannerTypes.WEBSITE && scanner !== ScannerTypes.CUSTOM && scanner !== ScannerTypes.INTELLIGENT && scanner !== ScannerTypes.SITEMAP && scanner !== ScannerTypes.LOCALFILE) {
@@ -234,7 +234,7 @@ const options = yargs
     return duration;
   })
   .check(argvs => {
-    if (resumeRequest?.mode === 'resume') return true;
+    if (resumeRequest?.mode === ResumeScanRequestMode.ResumeScan) return true;
     if (argvs.scanner !== ScannerTypes.WEBSITE && argvs.scanner !== ScannerTypes.CUSTOM && argvs.scanner !== ScannerTypes.INTELLIGENT && argvs.scanner !== ScannerTypes.SITEMAP && argvs.scanner !== ScannerTypes.LOCALFILE && argvs.strategy) {
       throw new Error(tc('messages.strategyScanTypes'));
     }
@@ -364,7 +364,7 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
           configurationPath: path.join(restoredCheckpoint.directory, 'scan-config.json'),
           workingDirectory: restoredCheckpoint.workingDirectory,
         };
-      } else if (resumeRequest.mode === 'start') {
+      } else if (resumeRequest.mode === ResumeScanRequestMode.StartNewScan) {
         state = await initializeScanState(resumeRequest, argvs, data, appVersion);
       } else {
         throw new Error('No local checkpoint loaded for resume.');
@@ -444,7 +444,7 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
     if (data.checkpointProgressTracker && resumeRequest) {
       const counts = { pending: 0, in_progress: 0, scanned: 0, failed: 0, excluded: 0 };
       for (const page of data.checkpointProgressTracker.getPages()) counts[page.status]++;
-      const scanId = resumeRequest.mode === 'start' ? resumeRequest.scanId : restoredCheckpoint?.configuration.scanId;
+      const scanId = resumeRequest.mode === ResumeScanRequestMode.StartNewScan ? resumeRequest.scanId : restoredCheckpoint?.configuration.scanId;
       consoleLogger.info(
         `Checkpointed scan finished: scanId=${scanId}, ` +
         `scanned=${counts.scanned}, failed=${counts.failed}, pending=${counts.pending}, interrupted=${counts.in_progress}, ` +
@@ -501,7 +501,7 @@ const optionsAnswer: Answers = {
   websiteTag: options.websiteTag,
 };
 
-if (resumeRequest?.mode === 'resume') {
+if (resumeRequest?.mode === ResumeScanRequestMode.ResumeScan) {
   try {
     const { loadLocalCheckpoint } = await import('./resume/restoreLocalCheckpoint.js');
 
