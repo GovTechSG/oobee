@@ -269,11 +269,17 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
 
     if (shouldReuseSavedReportDirectory) {
       const savedScanConfiguration = restoredCheckpoint.configuration;
+      const savedReportOutputRoot = savedScanConfiguration.scanOptions.exportDirectory;
+      const originalScanRunToken = savedScanConfiguration.initialRunToken;
 
-      constants.exportDirectory = savedScanConfiguration.reportDirectory ?? path.resolve(
-        savedScanConfiguration.scanOptions.exportDirectory ?? path.join(process.cwd(), 'results'),
-        savedScanConfiguration.initialRunToken,
-      );
+      const reportDirectoryForResume =
+        savedScanConfiguration.reportDirectory ??
+        path.resolve(
+          savedReportOutputRoot ?? path.join(process.cwd(), 'results'),
+          originalScanRunToken,
+        );
+
+      constants.exportDirectory = reportDirectoryForResume;
     }
   } catch (e) {
     const errorDetails = e instanceof Error ? `${e.message}\n${e.stack ?? ''}` : String(e);
