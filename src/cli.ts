@@ -264,11 +264,15 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
   let data;
   try {
     data = await prepareData(updatedArgvs);
-    if (restoredCheckpoint && !options.exportDirectory) {
-      const saved = restoredCheckpoint.configuration;
-      constants.exportDirectory = saved.reportDirectory ?? path.resolve(
-        saved.scanOptions.exportDirectory ?? path.join(process.cwd(), 'results'),
-        saved.initialRunToken,
+
+    const shouldReuseSavedReportDirectory = restoredCheckpoint !== undefined && !options.exportDirectory;
+
+    if (shouldReuseSavedReportDirectory) {
+      const savedScanConfiguration = restoredCheckpoint.configuration;
+
+      constants.exportDirectory = savedScanConfiguration.reportDirectory ?? path.resolve(
+        savedScanConfiguration.scanOptions.exportDirectory ?? path.join(process.cwd(), 'results'),
+        savedScanConfiguration.initialRunToken,
       );
     }
   } catch (e) {
@@ -283,18 +287,24 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
 
   // A validated local-sitemap checkpoint already contains its complete URL list.
   // Replacement tasks need not recreate the previous attempt's source XML/TXT.
-  const res = restoredCheckpoint?.configuration.scanOptions.scanner === ScannerTypes.LOCALFILE &&
-    restoredCheckpoint.discovery.sitemapFetchSummary
-    ? { status: statuses.success.code, url: data.entryUrl, httpStatus: undefined }
-    : await checkUrl(
-    data.type,
-    data.entryUrl,
-    data.browser,
-    data.userDataDirectory ?? '',
-    data.playwrightDeviceDetailsObject,
-    data.extraHTTPHeaders,
-    data.fileTypes,
-  );
+  const canReuseSavedLocalSitemap =
+    restoredCheckpoint?.configuration.scanOptions.scanner === ScannerTypes.LOCALFILE &&
+    Boolean(restoredCheckpoint.discovery.sitemapFetchSummary);
+
+  const res = canReuseSavedLocalSitemap ?
+    {
+      status: statuses.success.code,
+      url: data.entryUrl,
+      httpStatus: undefined
+    } : await checkUrl(
+      data.type,
+      data.entryUrl,
+      data.browser,
+      data.userDataDirectory ?? '',
+      data.playwrightDeviceDetailsObject,
+      data.extraHTTPHeaders,
+      data.fileTypes,
+    );
 
   if (res.httpStatus)
     consoleLogger.info(`Connectivity Check HTTP Response Code: ${res.httpStatus}`);
@@ -346,7 +356,9 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
 
       if (restoredCheckpoint) {
         const { restoreLocalCheckpoint } = await import('./resume/restoreLocalCheckpoint.js');
+
         await restoreLocalCheckpoint(restoredCheckpoint);
+
         state = {
           configuration: restoredCheckpoint.configuration,
           configurationPath: path.join(restoredCheckpoint.directory, 'scan-config.json'),
@@ -363,26 +375,50 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
         configurationPath,
         workingDirectory,
       } = state;
+
       const { CheckpointProgressTracker } = await import('./resume/checkpointProgressTracker.js');
-      data.checkpointProgressTracker = await CheckpointProgressTracker.open(configuration.scanId, workingDirectory);
+
+      data.checkpointProgressTracker = await CheckpointProgressTracker.open(
+        configuration.scanId,
+        workingDirectory,
+      );
+
       const { ScanDiscoveryQueue } = await import('./resume/scanDiscoveryQueue.js');
-      data.scanDiscovery = await ScanDiscoveryQueue.open(configuration.scanId, workingDirectory,
+
+      data.scanDiscovery = await ScanDiscoveryQueue.open(
+        configuration.scanId,
+        workingDirectory,
         restoredCheckpoint?.discovery.queues[0].name ??
-        (configuration.scanOptions.scanner === ScannerTypes.INTELLIGENT ? 'crawlIntelligent-sitemap' :
-          configuration.scanOptions.scanner === ScannerTypes.LOCALFILE ? 'crawlLocalFile' :
-          configuration.scanOptions.scanner === ScannerTypes.SITEMAP ? 'crawlSitemap' : 'crawlDomain'),
+          (configuration.scanOptions.scanner === ScannerTypes.INTELLIGENT
+            ? 'crawlIntelligent-sitemap'
+            : configuration.scanOptions.scanner === ScannerTypes.LOCALFILE
+              ? 'crawlLocalFile'
+              : configuration.scanOptions.scanner === ScannerTypes.SITEMAP
+                ? 'crawlSitemap'
+                : 'crawlDomain'),
         configuration.scanOptions.scanner === ScannerTypes.INTELLIGENT
-          ? restoredCheckpoint?.discovery.queues[1]?.name ?? 'crawlIntelligent-discovery' : undefined);
+          ? restoredCheckpoint?.discovery.queues[1]?.name ?? 'crawlIntelligent-discovery'
+          : undefined,
+      );
+
       data.scanDiscovery.sitemapFetchSummary = restoredCheckpoint?.discovery.sitemapFetchSummary;
       data.scanDiscovery.intelligentCrawl = restoredCheckpoint?.discovery.intelligentCrawl;
+
       const { ScanCheckpointCoordinator } = await import('./resume/scanCheckpointCoordinator.js');
-      data.scanCheckpoint = new ScanCheckpointCoordinator(configuration, data.checkpointProgressTracker, data.scanDiscovery,
-        restoredCheckpoint?.manifest.outcomeCount);
+
+      data.scanCheckpoint = new ScanCheckpointCoordinator(
+        configuration,
+        data.checkpointProgressTracker,
+        data.scanDiscovery,
+        restoredCheckpoint?.manifest.outcomeCount,
+      );
+
       consoleLogger.info(
         `Checkpointed scan ${restoredCheckpoint ? 'restored' : 'initialized'}: scanId=${configuration.scanId}, ` +
         `scanner=${configuration.scanOptions.scanner}, maxPages=${configuration.scanOptions.maxpages}, ` +
         `checkpointEveryOutcomes=${configuration.checkpointEveryOutcomes}, checkpointDirectory=${configuration.checkpoint.directory}.`,
       );
+
       consoleLogger.info(
         `Checkpoint storage ready: scanId=${configuration.scanId}, configurationPath=${configurationPath}, ` +
         `workingDirectory=${workingDirectory}, progressDatabasePath=${path.join(workingDirectory, 'progress.sqlite')}, ` +
@@ -390,7 +426,9 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
       );
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
+
       consoleLogger.error(`Error initializing scan state: ${errorMessage}`);
+
       await data.scanDiscovery?.close();
       data.checkpointProgressTracker?.close();
       await cleanUpAndExit(1, data.randomToken);
@@ -466,26 +504,42 @@ const optionsAnswer: Answers = {
 if (resumeRequest?.mode === 'resume') {
   try {
     const { loadLocalCheckpoint } = await import('./resume/restoreLocalCheckpoint.js');
+
     const restoredCheckpoint = await loadLocalCheckpoint(resumeRequest.checkpoint.directory);
-    validateResumeScanOptions(options as ResumeCliArgs, restoredCheckpoint.configuration);
+
+    validateResumeScanOptions(
+      options as ResumeCliArgs,
+      restoredCheckpoint.configuration,
+    );
+
     const savedSuccessfulPages = restoredCheckpoint.manifest.pages.scanned;
     const successfulPageLimit = restoredCheckpoint.configuration.scanOptions.maxpages;
 
     if (savedSuccessfulPages >= successfulPageLimit) {
-      printMessage([
-        `Scan ${restoredCheckpoint.configuration.scanId} has already reached its successful-page limit ` +
-        `(${savedSuccessfulPages}/${successfulPageLimit}). Regenerating reports from saved findings; no pages will be scanned.`,
-      ], messageOptions);
+      printMessage(
+        [
+          `Scan ${restoredCheckpoint.configuration.scanId} has already reached its successful-page limit ` +
+            `(${savedSuccessfulPages}/${successfulPageLimit}). Regenerating reports from saved findings; no pages will be scanned.`,
+        ],
+        messageOptions,
+      );
 
       const { generateReportsFromCheckpoint } = await import('./resume/generateReportsFromCheckpoint.js');
-      await generateReportsFromCheckpoint(restoredCheckpoint, options.exportDirectory, options.nameEmail);
+
+      await generateReportsFromCheckpoint(
+        restoredCheckpoint,
+        options.exportDirectory,
+        options.nameEmail,
+      );
+
       await cleanUpAndExit(0);
     } else {
       const scanAnswers = {
         ...restoredCheckpoint.configuration.scanOptions,
         url: restoredCheckpoint.configuration.entryUrl,
         nameEmail: options.nameEmail,
-        exportDirectory: options.exportDirectory ?? restoredCheckpoint.configuration.scanOptions.exportDirectory,
+        exportDirectory:
+          options.exportDirectory ?? restoredCheckpoint.configuration.scanOptions.exportDirectory,
       } as Answers;
 
       if (scanAnswers.websiteTag) {
@@ -497,6 +551,7 @@ if (resumeRequest?.mode === 'resume') {
     }
   } catch (error) {
     consoleLogger.error(error instanceof Error ? error.message : String(error));
+
     await cleanUpAndExit(1);
   }
 } else {
