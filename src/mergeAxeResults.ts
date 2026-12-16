@@ -617,10 +617,18 @@ const generateArtifacts = async (
 
   const labelKey = scanType.toLowerCase() === 'custom' ? 'CustomFlowLabel' : 'Label';
   const labelValue = allIssues.customFlowLabel || 'N/A';
-  const elapsedSeconds =
-    (allIssues.activeScanDurationMs ?? (new Date(allIssues.endTime).getTime() - new Date(allIssues.startTime).getTime())) / 1000;
-  const scanDurationMessage = allIssues.activeScanDurationMs !== undefined
-    ? `Total active scan time: ${formatScanDuration(allIssues.activeScanDurationMs)}`
+
+  const checkpointScanActiveDurationMs = allIssues.activeScanDurationMs;
+  const hasCheckpointScanActiveDuration = checkpointScanActiveDurationMs !== undefined;
+
+  const scanWithoutResumeElapsedDurationMs = new Date(allIssues.endTime).getTime() - new Date(allIssues.startTime).getTime();
+
+  const elapsedSeconds = (
+    hasCheckpointScanActiveDuration ? checkpointScanActiveDurationMs : scanWithoutResumeElapsedDurationMs
+  ) / 1000;
+
+  const scanDurationMessage = hasCheckpointScanActiveDuration
+    ? `Total active scan time: ${formatScanDuration(checkpointScanActiveDurationMs)}`
     : `Elapsed Time: ${elapsedSeconds}s`;
 
   printMessage([
