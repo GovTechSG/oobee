@@ -394,8 +394,9 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
     if (data.scanProgress && resumeRequest) {
       const counts = { pending: 0, in_progress: 0, scanned: 0, failed: 0, excluded: 0 };
       for (const page of data.scanProgress.getPages()) counts[page.status]++;
+      const scanId = resumeRequest.mode === 'start' ? resumeRequest.scanId : restoredCheckpoint?.configuration.scanId;
       consoleLogger.info(
-        `Checkpointed scan finished: scanId=${restoredCheckpoint?.configuration.scanId ?? resumeRequest.scanId}, ` +
+        `Checkpointed scan finished: scanId=${scanId}, ` +
         `scanned=${counts.scanned}, failed=${counts.failed}, pending=${counts.pending}, interrupted=${counts.in_progress}, ` +
         `excluded=${counts.excluded}, remainingPageAllowance=${Math.max(0, data.maxRequestsPerCrawl - counts.scanned)}, ` +
         `activeScanDurationMs=${data.scanProgress.getActiveScanDurationMs()}, ` +
@@ -453,7 +454,7 @@ const optionsAnswer: Answers = {
 if (resumeRequest?.mode === 'resume') {
   try {
     const { loadLocalCheckpoint } = await import('./resume/restore.js');
-    const restoredCheckpoint = await loadLocalCheckpoint(resumeRequest.scanId, resumeRequest.checkpoint.directory);
+    const restoredCheckpoint = await loadLocalCheckpoint(resumeRequest.checkpoint.directory);
     validateResumeScanOptions(options as ResumeCliArgs, restoredCheckpoint.configuration);
     const savedSuccessfulPages = restoredCheckpoint.manifest.pages.scanned;
     const successfulPageLimit = restoredCheckpoint.configuration.scanOptions.maxpages;

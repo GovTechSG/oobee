@@ -128,8 +128,6 @@ test(
         path.join(repository, 'dist/cli.js'),
         '-k',
         'GovTech Accessibility:accessibility@tech.gov.sg',
-        '--scan-id',
-        'retry-demo',
         '--checkpoint-dir',
         scanDirectory,
         '-e',

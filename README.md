@@ -345,7 +345,7 @@ The help text and CLI messages are shown in Japanese when your terminal or OS la
 ```shell
 Oobee version: <version>
 Usage: npm run cli -- -c <crawler> -d <device> -w <viewport> -u <url> OPTIONS
-Resume: npm run cli -- -c <crawler> --checkpoint-dir <path> [--scan-id <id>]
+Resume: npm run cli -- -c <crawler> --checkpoint-dir <path>
 
 Options:
       --help                         Show help                         [boolean]
@@ -467,9 +467,6 @@ Options:
                                      language.                          [string]
   -z, --websiteTag                   Tag to identify the website in telemetry.
                                      Overrides OOBEE_TAGGED_WEBSITE env var.
-                                                                        [string]
-      --scan-id                      Optional scan identity; generated for new
-                                     scans or read from the checkpoint on resume
                                                                         [string]
       --checkpoint-dir               Local checkpoint location or scan results
                                      folder; use the original -c scanner with an

@@ -9,7 +9,6 @@ import type { SavedScanConfiguration } from './scanState.js';
 
 export type ResumeCliArgs = Omit<Partial<Answers>, 'scanner'> & {
   scanner?: ScannerTypes;
-  'scan-id'?: string;
   'checkpoint-dir'?: string;
   'checkpoint-every-outcomes'?: number;
 };
@@ -38,7 +37,6 @@ export type ResumeRequest =
   | NewScanRequest
   | {
       mode: 'resume';
-      scanId?: string;
       checkpoint: CheckpointLocation;
     };
 
@@ -47,22 +45,12 @@ export function buildResumeRequest(
   args: ResumeCliArgs,
   cwd = process.cwd(),
 ): ResumeRequest | undefined {
-  const hasResumeOptions =
-    [
-      args['scan-id'],
-      args['checkpoint-dir'],
-      args['checkpoint-every-outcomes'],
-    ].some(value => value !== undefined);
+  const hasResumeOptions = args['checkpoint-dir'] !== undefined ||
+    args['checkpoint-every-outcomes'] !== undefined;
 
   if (!hasResumeOptions) return undefined;
   if (!args.scanner) throw new Error('Provide --scanner for checkpointed scans.');
 
-  if (args['scan-id'] !== undefined &&
-    (typeof args['scan-id'] !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(args['scan-id']))) {
-    throw new Error(
-      '--scan-id must contain 1–64 letters, digits, underscores or hyphens, starting with a letter or digit.',
-    );
-  }
   const local = args['checkpoint-dir'];
   if (local === undefined) {
     throw new Error('Provide --checkpoint-dir for checkpointed scans.');
@@ -86,7 +74,7 @@ export function buildResumeRequest(
   if (checkpoint.kind === CheckpointLocationKinds.AbsoluteDirectoryPath && (
     !args.url || existsSync(path.join(checkpoint.directory, 'latest.json'))
   )) {
-    return { mode: 'resume', scanId: args['scan-id'], checkpoint };
+    return { mode: 'resume', checkpoint };
   }
 
   if (!args.scanner || !args.url?.trim()) {
@@ -119,7 +107,7 @@ export function buildResumeRequest(
 
   return {
     mode: 'start',
-    scanId: args['scan-id'] ?? randomUUID(),
+    scanId: randomUUID(),
     checkpoint,
     scan: {
       scanner: args.scanner,

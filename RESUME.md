@@ -28,9 +28,9 @@ Checkpoints support HTML-only Website (`-c website` / `2`), remote Sitemap
 sitemap (`-c localfile` / `5`) scans. Scans without checkpoint options keep their
 existing flow. Custom flows and direct local HTML/PDF files do not support resume.
 
-For a new website scan, supply a fresh local checkpoint directory. `--scan-id` is
-optional: Oobee generates a UUID when omitted and saves it in the scan configuration
-and checkpoint metadata. Supply an explicit ID if your wrapper already manages one.
+For a new website scan, supply a fresh local checkpoint directory. Oobee generates
+an internal scan ID and saves it in the configuration and checkpoint metadata.
+You select a scan to resume using its checkpoint directory; no scan ID input is needed.
 
 Use `--checkpoint-dir auto` on a new scan to group its checkpoints inside the
 generated results folder: `results/<timestamped-scan-folder>/checkpoints/`.
@@ -195,13 +195,12 @@ Reusing an existing checkpoint directory for a new scan is refused. Cloud wrappe
 
 ## Sitemap scans
 
-Start a new remote sitemap scan with its own scan ID and checkpoint directory
+Start a new remote sitemap scan with a fresh checkpoint directory
 (replace the example URL with your sitemap):
 
 ```shell
 npm run cli -- -c sitemap -u https://example.com/sitemap.xml -p 5 -t 1 \
   -k "GovTech Accessibility:accessibility@tech.gov.sg" \
-  --scan-id sitemap-001 \
   --checkpoint-dir auto \
   --checkpoint-every-outcomes 2
 ```
@@ -211,7 +210,6 @@ After interruption or completion, use the same checkpoint-path flow as Website s
 ```shell
 npm run cli -- -c sitemap \
   -k "GovTech Accessibility:accessibility@tech.gov.sg" \
-  --scan-id sitemap-001 \
   --checkpoint-dir ./results/20261211_165351_example.com_289/checkpoints
 ```
 
@@ -260,10 +258,9 @@ npm run build && OOBEE_VERBOSE=true npm run cli -- -c website \
   --checkpoint-dir ./results/20261211_165351_example.com_289/checkpoints
 ```
 
-When `--scan-id` is omitted on resume, Oobee reads it from the published
-`latest.json` and validates the selected snapshot, queue, database and findings
-against that identity. An explicitly supplied ID must match. The checkpoint folder
-name does not need to match the ID. During development, use fresh scans after
+On resume, Oobee reads the internal scan ID from the published `latest.json` and
+validates the selected snapshot, queue, database and findings against that identity.
+The checkpoint folder name does not need to match the ID. During development, use fresh scans after
 checkpoint-format changes; backward compatibility is deferred until release.
 
 Keep the original scanner on every invocation: `-c website` / `2`, `-c sitemap` / `1`, `-c intelligent` / `4`, or `-c localfile` / `5`. A concrete checkpoint path selects resume; `auto` or a fresh destination with a URL starts a checkpointed scan. The former `-c 6` / `-c resume` action is removed. Existing directories without a complete checkpoint are never overwritten. Saved settings remain authoritative. The URL, page limit and checkpoint interval may be omitted on resume or repeated with matching values; conflicting values and a different scanner are rejected before browser setup. Contact details are supplied again unless telemetry is disabled. Optionally use `-e /path/to/reports` to choose the report destination. Resume uses the original saved report directory by default, regenerating cumulative reports instead of appending HTML/CSV file contents. Supplying `-e` keeps the existing custom-output-root behavior. Resumes with remaining page allowance keep normal browser/profile setup and connectivity validation. Browser profiles and login sessions are not included in checkpoints; access needed for authenticated pages must be available again.
@@ -367,9 +364,9 @@ Oobee reads and writes local files through `--checkpoint-dir`. The wrapper owns
 S3 upload/download and starts replacement ECS tasks. Pass a writable local path
 such as `/tmp/oobee-resume/techgov-001`; an S3 URI is not a local checkpoint path.
 
-1. Start a scan with a fresh local checkpoint directory. Use a stable
-   `--scan-id techgov-001` if the wrapper already manages scan identities, and
-   enable `OOBEE_VERBOSE=true` to receive checkpoint notifications.
+1. Start a scan with a fresh local checkpoint directory and enable
+   `OOBEE_VERBOSE=true` to receive checkpoint notifications. Oobee generates its
+   internal scan ID; wrappers read it from the published checkpoint.
 2. On each `Checkpoint published:` log, upload that complete immutable snapshot
    under `checkpoint.snapshots/<checkpoint-id>/`. Keep all its relative paths,
    including configuration, SQLite, queue export, manifest and referenced findings.
@@ -384,7 +381,6 @@ such as `/tmp/oobee-resume/techgov-001`; an S3 URI is not a local checkpoint pat
    ```shell
    OOBEE_VERBOSE=true npm run cli -- -c website \
      -k "GovTech Accessibility:accessibility@tech.gov.sg" \
-     --scan-id techgov-001 \
      --checkpoint-dir /tmp/oobee-resume/techgov-001
    ```
 
@@ -445,7 +441,6 @@ npm run build && npm run cli -- -c localfile \
   -u /absolute/path/to/sitemap.xml \
   -k "GovTech Accessibility:accessibility@tech.gov.sg" \
   -b chrome -d Desktop -p 10 -t 1 -g yes \
-  --scan-id local-sitemap-001 \
   --checkpoint-dir auto \
   --checkpoint-every-outcomes 2
 ```

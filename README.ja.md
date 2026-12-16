@@ -342,7 +342,7 @@ CLI モードは、継続的インテグレーション（CI）環境での実�
 Oobee バージョン: <version>
 使い方: npm run cli -- -c <クローラー> -d <デバイス> -w <ビューポート> -u <url>
 オプション
-再開: npm run cli -- -c <クローラー> --checkpoint-dir <path> [--scan-id <id>]
+再開: npm run cli -- -c <クローラー> --checkpoint-dir <path>
 
 オプション:
       --help                         ヘルプを表示                         [真偽]
@@ -472,9 +472,6 @@ Oobee バージョン: <version>
   -z, --websiteTag                   テレメトリーでウェブサイトを識別するための
                                      タグ。環境変数 OOBEE_TAGGED_WEBSITE
                                      より優先されます。                 [文字列]
-      --scan-id                      任意のスキャン識別子。新規スキャンでは生成
-                                     され、再開時はチェックポイントから読み込ま
-                                     れます                             [文字列]
       --checkpoint-dir               ローカルのチェックポイント保存先またはスキ
                                      ャン結果フォルダー。auto
                                      は新規スキャンの結果フォルダー内に保存しま

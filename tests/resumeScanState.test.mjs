@@ -14,7 +14,6 @@ const { getStoragePath } = await import('../dist/utils.js');
 const startArgs = {
   scanner: ScannerTypes.WEBSITE,
   url: 'https://example.com',
-  'scan-id': 'scan-001',
   'checkpoint-dir': './checkpoints/scan-001',
 };
 
@@ -262,8 +261,8 @@ test('checkpoint selection keeps the scanner required and distinguishes a fresh 
 });
 
 test('checkpointed starts and resume require a non-empty local checkpoint directory', () => {
-  for (const args of [startArgs, { scanner: ScannerTypes.WEBSITE, 'scan-id': 'scan-001' }]) {
-    assert.throws(() => buildResumeRequest({ ...args, 'checkpoint-dir': undefined }), /Provide --checkpoint-dir/);
+  for (const args of [startArgs, { scanner: ScannerTypes.WEBSITE, 'checkpoint-every-outcomes': 2 }]) {
+    assert.throws(() => buildResumeRequest({ ...args, 'checkpoint-dir': undefined, 'checkpoint-every-outcomes': 2 }), /Provide --checkpoint-dir/);
     for (const directory of ['', '   ']) {
       assert.throws(() => buildResumeRequest({ ...args, 'checkpoint-dir': directory }), /must not be empty/);
     }
@@ -271,7 +270,7 @@ test('checkpointed starts and resume require a non-empty local checkpoint direct
 });
 
 test('S3 URIs cannot be used as local checkpoint directories', () => {
-  for (const args of [startArgs, { scanner: ScannerTypes.WEBSITE, 'scan-id': 'scan-001' }]) {
+  for (const args of [startArgs, { scanner: ScannerTypes.WEBSITE, 'checkpoint-every-outcomes': 2 }]) {
     for (const uri of ['s3://bucket/scan-001', 'S3://bucket/scan-001']) {
       assert.throws(
         () => buildResumeRequest({ ...args, 'checkpoint-dir': uri }),
@@ -281,9 +280,9 @@ test('S3 URIs cannot be used as local checkpoint directories', () => {
   }
 });
 
-test('omitted scan IDs are generated once per new request and persisted', async t => {
+test('new scans generate distinct internal IDs and persist them', async t => {
   const { answers, data, directory } = await fixture(t);
-  const args = { ...startArgs, 'scan-id': undefined };
+  const args = { ...startArgs };
   const request = buildResumeRequest(args, directory);
   const another = buildResumeRequest(args, directory);
 
@@ -296,35 +295,13 @@ test('omitted scan IDs are generated once per new request and persisted', async 
   assert.equal(saved.scanId, request.scanId);
 });
 
-test('resume requests can omit the scan ID without reading checkpoints', () => {
+test('resume requests use only the directory without reading checkpoints', () => {
   const request = buildResumeRequest({
-    ...startArgs, scanner: ScannerTypes.WEBSITE, url: undefined, 'scan-id': undefined,
+    ...startArgs, scanner: ScannerTypes.WEBSITE, url: undefined,
   });
   assert.equal(request.mode, 'resume');
-  assert.equal(request.scanId, undefined);
+  assert.equal('scanId' in request, false);
   assert.equal(request.checkpoint.kind, 'local');
-});
-
-test('explicit scan IDs retain their validation and are never silently replaced', () => {
-  for (const scanId of ['', 'invalid/id', 'contains spaces', 'a'.repeat(65)]) {
-    assert.throws(
-      () => buildResumeRequest({
-        ...startArgs,
-        'scan-id': scanId
-      }),
-      /scan-id/
-    );
-    assert.throws(
-      () => buildResumeRequest({
-        ...startArgs,
-        scanner: ScannerTypes.WEBSITE,
-        url: undefined,
-        'scan-id': scanId
-      }),
-      /scan-id/
-    );
-  }
-  assert.equal(buildResumeRequest(startArgs).scanId, 'scan-001');
 });
 
 test('saved configuration survives reopening and uses effective scan settings', async t => {
@@ -333,7 +310,7 @@ test('saved configuration survives reopening and uses effective scan settings', 
   const state = await initializeScanState(request, answers, data, 'test-version');
   const saved = JSON.parse(await fs.readFile(state.configurationPath, 'utf8'));
   assert.equal(saved.schemaVersion, 1);
-  assert.equal(saved.scanId, 'scan-001');
+  assert.equal(saved.scanId, request.scanId);
   assert.equal(saved.oobeeVersion, 'test-version');
   assert.ok(Number.isFinite(Date.parse(saved.createdAt)));
   assert.equal(saved.scanOptions.scanner, ScannerTypes.WEBSITE);

@@ -85,7 +85,7 @@ test('eligible failures recover on the third resume while exclusions and success
   }
   await coordinator.finish();
   for (let resume = 1; resume <= 4; resume++) {
-    const loaded = await loadLocalCheckpoint(scanId, directory);
+    const loaded = await loadLocalCheckpoint(directory);
     const retained = loaded.pages.filter(page => page.status === 'scanned');
     const originals = new Map(
       await Promise.all(
@@ -145,7 +145,7 @@ test('eligible failures recover on the third resume while exclusions and success
       nextCoordinator.recordOutcome(pool, () => true);
     }
     await nextCoordinator.finish();
-    const saved = await loadLocalCheckpoint(scanId, directory);
+    const saved = await loadLocalCheckpoint(directory);
     assert.equal(saved.manifest.pages.scanned, resume < 3 ? 1 : eligible.size + 1);
     assert.equal(saved.manifest.pages.excluded, exclusions.size);
     assert.equal(saved.manifest.outcomeCount, loaded.manifest.outcomeCount + pending.length);

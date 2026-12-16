@@ -205,12 +205,6 @@ for (const localSitemap of [false, true]) test(
         reportRoot,
       ];
 
-      // Local sitemap coverage exercises generated IDs, implicit resume and an
-      // explicitly supplied matching ID. Remote sitemap retains explicit IDs.
-      if (!localSitemap || phase === 2) {
-        args.push('--scan-id', localSitemap ? previous.pointer.scanId : 'sitemap-demo');
-      }
-
       if (!phase) {
         args.push(
           '-c',

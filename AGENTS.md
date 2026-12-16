@@ -56,9 +56,11 @@ Keep source comments and contributor links aligned with that guide.
 - On resume, load saved configuration before normal startup. Validate the supplied
   scanner and any repeated URL, page limit or checkpoint interval against it.
   Saved concurrency, device, browser, rules and report language remain authoritative.
-- `--scan-id` is optional. Generate a UUID for a new scan when omitted; infer it
-  from `latest.json` on resume. An explicit ID must match, and every retained store
-  must agree with the selected identity. Use one active worker per scan.
+- Scan identity is internal. Generate a UUID for a new scan and infer it from
+  `latest.json` on resume; every retained store must agree with that identity.
+  The checkpoint directory selects the scan. Do not expose a scan-ID CLI input.
+  Wrappers read Oobee's ID from its published checkpoint instead of generating one.
+  Use one active worker per scan.
 - Require fresh `-k` contact details unless telemetry is disabled. Do not save
   contact details or cloned browser-profile paths in the reusable configuration.
 - Reuse `FileTypes` for file-type validation and `CheckpointLocationKinds` for

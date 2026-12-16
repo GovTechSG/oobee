@@ -371,11 +371,6 @@ To obtain the JSON files, you need to base64-decode the file followed by gunzip.
     requiresArg: true,
     demandOption: false,
   },
-  'scan-id': {
-    type: 'string',
-    requiresArg: true,
-    describe: 'Optional scan identity; generated for new scans or read from the checkpoint on resume',
-  },
   'checkpoint-dir': {
     type: 'string',
     requiresArg: true,

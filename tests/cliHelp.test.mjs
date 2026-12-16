@@ -98,7 +98,7 @@ describe('dist/cli.js --help', () => {
     for (const lang of SUPPORTED_LANGUAGES) {
       const r = run({}, ['--lang', lang, '--help']);
       assert.equal(r.status, 0, `${lang}: ${r.stderr}`);
-      assert.doesNotMatch(r.stdout, /--resume-preview|--checkpoint-s3/);
+      assert.doesNotMatch(r.stdout, /--resume-preview|--checkpoint-s3|--scan-id/);
       assert.ok(widest(r.stdout) <= 80, `${lang}: widest line is ${widest(r.stdout)} columns`);
     }
   });
@@ -158,17 +158,19 @@ describe('dist/cli.js --help', () => {
     assert.equal(fs.existsSync(checkpointDirectory), false);
   });
 
-  test('the removed resume preview flag is rejected before accessing checkpoints', t => {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'oobee-cli-removed-preview-'));
+  test('removed resume inputs are rejected before accessing checkpoints', t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'oobee-cli-removed-inputs-'));
     t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
     const checkpointDirectory = path.join(directory, 'missing-checkpoint');
-    for (const lang of SUPPORTED_LANGUAGES) {
-      const result = run({}, [
-        '--lang', lang, '-c', 'website', '--resume-preview', '--checkpoint-dir', checkpointDirectory,
-      ]);
-      assert.equal(result.status, 1, result.stderr);
-      assert.match(result.stderr, /resume-preview/);
-      assert.doesNotMatch(result.stdout + result.stderr, /Hello world|resume\.preview|ENOENT/);
+    for (const [option, values] of [['resume-preview', []], ['scan-id', ['job-123']]]) {
+      for (const lang of SUPPORTED_LANGUAGES) {
+        const result = run({}, [
+          '--lang', lang, '-c', 'website', `--${option}`, ...values, '--checkpoint-dir', checkpointDirectory,
+        ]);
+        assert.equal(result.status, 1, result.stderr);
+        assert.ok(result.stderr.includes(option), result.stderr);
+        assert.doesNotMatch(result.stdout + result.stderr, /Hello world|resume\.preview|ENOENT/);
+      }
     }
     assert.equal(fs.existsSync(checkpointDirectory), false);
   });
