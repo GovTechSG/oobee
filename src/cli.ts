@@ -72,19 +72,31 @@ const options = yargs
   })
   .check(argvs => {
     resumeRequest = buildResumeRequest(argvs as unknown as ResumeCliArgs);
-    const cliOptionsAllowedToBeOmittedForResume = new Set(resumeRequest?.mode === 'resume' ? ['u'] : []);
+
+    const cliOptionsAllowedToBeOmittedForResume = new Set(
+      resumeRequest?.mode === 'resume' ? ['u'] : [],
+    );
+
     const missingRequiredCliOptions = Object.entries(cliOptions)
-      .filter(([optionName, optionDefinition]) =>
-        optionDefinition.demandOption &&
-        !cliOptionsAllowedToBeOmittedForResume.has(optionName) &&
-        argvs[optionName] === undefined)
+      .filter(
+        ([optionName, optionDefinition]) =>
+          optionDefinition.demandOption &&
+          !cliOptionsAllowedToBeOmittedForResume.has(optionName) &&
+          argvs[optionName] === undefined,
+      )
       .map(([optionName]) => optionName);
+
     if (missingRequiredCliOptions.length) {
-      throw new Error(tc(
-        missingRequiredCliOptions.length > 1 ? 'messages.missingRequiredArguments' : 'messages.missingRequiredArgument',
-        { arguments: missingRequiredCliOptions.join(', ') },
-      ));
+      throw new Error(
+        tc(
+          missingRequiredCliOptions.length > 1
+            ? 'messages.missingRequiredArguments'
+            : 'messages.missingRequiredArgument',
+          { arguments: missingRequiredCliOptions.join(', ') },
+        ),
+      );
     }
+
     return true;
   })
   .epilogue(getCliExamplesEpilogue())
