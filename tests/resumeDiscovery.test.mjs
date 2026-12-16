@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { ScanDiscoveryQueue } from '../dist/resume/discovery.js';
-import { ScanProgressTracker } from '../dist/resume/progress.js';
+import { CheckpointProgressTracker } from '../dist/resume/progress.js';
 
 async function fixture(t, queueName = 'crawlDomain') {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-discovery-'));
@@ -96,7 +96,7 @@ test('a fresh process reopens native pending work without returning handled page
 
 test('saved axe findings can coexist with unfinished native discovery work', async t => {
   const { directory, state } = await fixture(t);
-  const progress = await ScanProgressTracker.open('scan-001', directory);
+  const progress = await CheckpointProgressTracker.open('scan-001', directory);
   try {
     const url = 'https://example.com/page-1';
     await state.queue.addRequest({ url });

@@ -5,14 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { ScanCheckpointCoordinator } from '../dist/resume/checkpoint.js';
 import { ScanDiscoveryQueue } from '../dist/resume/discovery.js';
-import { ScanProgressTracker } from '../dist/resume/progress.js';
+import { CheckpointProgressTracker } from '../dist/resume/progress.js';
 import { loadLocalCheckpoint, restoreLocalCheckpoint } from '../dist/resume/restore.js';
 
 test('eligible failures recover on the third resume while exclusions and successful findings survive further resumes', async t => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-retry-state-'));
   const working = path.join(directory, 'working');
   const scanId = 'retry-state';
-  let progress = await ScanProgressTracker.open(scanId, working);
+  let progress = await CheckpointProgressTracker.open(scanId, working);
   let discovery = await ScanDiscoveryQueue.open(scanId, working, 'crawlDomain');
   t.after(async () => {
     await discovery.close();
@@ -98,7 +98,7 @@ test('eligible failures recover on the third resume while exclusions and success
     await discovery.close();
     progress.close();
     await restoreLocalCheckpoint(loaded);
-    progress = await ScanProgressTracker.open(scanId, working);
+    progress = await CheckpointProgressTracker.open(scanId, working);
     discovery = await ScanDiscoveryQueue.open(scanId, working, 'crawlDomain');
     const restored = await discovery.saveState();
     const pending = restored.queues[0].requests.filter(item => item.state === 'pending');

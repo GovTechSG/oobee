@@ -95,12 +95,12 @@ const worker = `
   const crawl = config.domain ? crawlDomain : config.sitemapDefaults || config.remote ? crawlSitemap : crawlLocalFile;
   constants.exportDirectory = path.join(config.dir, 'results');
   process.env.CRAWLEE_STORAGE_DIR = constants.exportDirectory;
-  let scanProgress;
+  let checkpointProgressTracker;
   let scanDiscovery;
   let scanCheckpoint;
   if (config.trackProgress) {
-    const { ScanProgressTracker } = await load('resume/progress.js');
-    scanProgress = await ScanProgressTracker.open('discovery-test', path.join(config.dir, 'working'));
+    const { CheckpointProgressTracker } = await load('resume/progress.js');
+    checkpointProgressTracker = await CheckpointProgressTracker.open('discovery-test', path.join(config.dir, 'working'));
     const { ScanDiscoveryQueue } = await load('resume/discovery.js');
     scanDiscovery = await ScanDiscoveryQueue.open('discovery-test', path.join(config.dir, 'working'), config.domain ? 'crawlDomain' : 'crawlSitemap');
     if (config.checkpointDrain) {
@@ -111,7 +111,7 @@ const worker = `
         checkpointEveryOutcomes: 2,
         entryUrl: config.url,
         scanOptions: { scanner: 'Website', maxpages: config.maxPages, fileTypes: FileTypes.HtmlOnly },
-      }, scanProgress, scanDiscovery);
+      }, checkpointProgressTracker, scanDiscovery);
       const record = scanCheckpoint.recordOutcome.bind(scanCheckpoint);
       const observedPools = new WeakSet();
       scanCheckpoint.recordOutcome = (pool, canResume) => {
@@ -121,7 +121,7 @@ const worker = `
           pool.pause = async () => {
             checkpointPauseRequested = true;
             const observation = {
-              acceptedAtPause: scanProgress.getPages().filter(page => page.status === 'scanned').length,
+              acceptedAtPause: checkpointProgressTracker.getPages().filter(page => page.status === 'scanned').length,
               activeAtPause: pool.currentConcurrency,
               maxConcurrencyAtPause: pool.maxConcurrency,
             };
@@ -135,7 +135,7 @@ const worker = `
     }
     if (config.duplicateResumeRequests) {
       // A previous 403 can leave both the original request and its retry record.
-      scanProgress.recordFailure(config.url, 403, 'Previous attempt was forbidden');
+      checkpointProgressTracker.recordFailure(config.url, 403, 'Previous attempt was forbidden');
       await scanDiscovery.queue.addRequest({ url: config.url, label: config.url });
       await scanDiscovery.queue.addRequest({
         url: config.url, label: config.url, uniqueKey: 'ratelimit_' + config.url,
@@ -154,14 +154,14 @@ const worker = `
     fileTypes: FileTypes.HtmlOnly, blacklistedPatterns: [],
     includeScreenshots: false, extraHTTPHeaders: {},
     ...(config.strategy && { strategy: config.strategy }),
-    ...(scanProgress && { scanProgress }),
+    ...(checkpointProgressTracker && { checkpointProgressTracker }),
     ...(scanDiscovery && { scanDiscovery }),
     ...(scanCheckpoint && { scanCheckpoint }),
   });
   fs.writeFileSync(path.join(config.dir, 'outcome.json'), JSON.stringify({
     ...urlsCrawled,
     ...(config.missingNavigationResponse && { suppressedNavigationResponses }),
-    ...(scanProgress && { progress: scanProgress.getPages() }),
+    ...(checkpointProgressTracker && { progress: checkpointProgressTracker.getPages() }),
     ...(scanDiscovery && { discovery: JSON.parse(fs.readFileSync(scanDiscovery.statePath, 'utf8')) }),
     ...(scanCheckpoint && {
       checkpointPauses,
@@ -171,7 +171,7 @@ const worker = `
     }),
   }));
   await scanDiscovery?.close();
-  scanProgress?.close();
+  checkpointProgressTracker?.close();
   // Crawlee's shared local proxy keeps the worker alive after run() resolves.
   process.exit(0);
 `;

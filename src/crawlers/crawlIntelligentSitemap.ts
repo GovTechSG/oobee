@@ -18,7 +18,7 @@ import {
 } from '../constants/common.js';
 import { register, normUrl } from '../utils.js';
 import { isShutdownRequested } from '../shutdownController.js';
-import type { ScanProgressTracker } from '../resume/progress.js';
+import type { CheckpointProgressTracker } from '../resume/progress.js';
 import type { ScanDiscoveryQueue, DiscoveryQueueSnapshot } from '../resume/discovery.js';
 import type { ScanCheckpointCoordinator } from '../resume/checkpoint.js';
 
@@ -40,7 +40,7 @@ const crawlIntelligentSitemap = async (
   safeMode: boolean,
   scanDuration: number,
   ruleset: RuleFlags[] = [],
-  scanProgress?: ScanProgressTracker,
+  checkpointProgressTracker?: CheckpointProgressTracker,
   scanDiscovery?: ScanDiscoveryQueue,
   scanCheckpoint?: ScanCheckpointCoordinator,
 ) => {
@@ -182,7 +182,7 @@ const crawlIntelligentSitemap = async (
     }
   }
 
-  if (scanProgress && scanDiscovery) {
+  if (checkpointProgressTracker && scanDiscovery) {
     const discoveryQueue = scanDiscovery.discoveryQueue;
 
     if (!discoveryQueue) {
@@ -209,7 +209,7 @@ const crawlIntelligentSitemap = async (
           const added = await scanDiscovery.queue.addRequest(request);
 
           if (!added.wasAlreadyPresent) {
-            scanProgress.discover(request.url);
+            checkpointProgressTracker.discover(request.url);
           }
         }
       }
@@ -236,7 +236,7 @@ const crawlIntelligentSitemap = async (
       const added = await discoveryQueue.addRequest({ url, label: url });
 
       if (!added.wasAlreadyPresent) {
-        scanProgress.discover(url);
+        checkpointProgressTracker.discover(url);
       }
     }
 
@@ -275,7 +275,7 @@ const crawlIntelligentSitemap = async (
       fromCrawlIntelligentSitemap,
       datasetFromIntelligent: dataset,
       urlsCrawledFromIntelligent: urlsCrawled,
-      scanProgress,
+      checkpointProgressTracker,
       scanDiscovery,
       scanCheckpoint,
     };

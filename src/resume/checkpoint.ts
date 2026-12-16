@@ -7,7 +7,7 @@ import { setTimeout } from 'node:timers/promises';
 import { consoleLogger } from '../logs.js';
 import type { AutoscaledPool } from 'crawlee';
 import type { ScanDiscoveryQueue } from './discovery.js';
-import type { PageProgress, PageProgressStatus, ScanProgressTracker } from './progress.js';
+import type { PageProgress, PageProgressStatus, CheckpointProgressTracker } from './progress.js';
 import type { SavedScanConfiguration } from './scanState.js';
 
 type CheckpointPool = Pick<AutoscaledPool, 'pause' | 'resume' | 'abort' | 'currentConcurrency'>;
@@ -43,7 +43,7 @@ export class ScanCheckpointCoordinator {
 
   constructor(
     private readonly configuration: SavedScanConfiguration,
-    private readonly progress: ScanProgressTracker,
+    private readonly progress: CheckpointProgressTracker,
     private readonly discovery: ScanDiscoveryQueue,
     restoredOutcomeCount?: number,
   ) {

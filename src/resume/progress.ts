@@ -27,7 +27,7 @@ type SavedFindings = {
 };
 
 /** One local database per scan. Crawlee remains responsible for its work queue. */
-export class ScanProgressTracker {
+export class CheckpointProgressTracker {
   private scanTimerStartedAt: number | undefined;
   private retainedDurationMs = 0;
 
@@ -40,7 +40,7 @@ export class ScanProgressTracker {
   failure: Error | undefined;
 
   /** Read a validated checkpoint for reporting without changing its database. */
-  static openReadOnly(scanId: string, directory: string): ScanProgressTracker {
+  static openReadOnly(scanId: string, directory: string): CheckpointProgressTracker {
     const database = new DatabaseSync(
       path.join(directory, 'progress.sqlite'),
       { readOnly: true }
@@ -53,7 +53,7 @@ export class ScanProgressTracker {
         throw new Error('Progress database belongs to a different scan ID.');
       }
 
-      const tracker = new ScanProgressTracker(database, scanId, directory);
+      const tracker = new CheckpointProgressTracker(database, scanId, directory);
       tracker.retainedDurationMs = Number(metadata.active_duration_ms ?? 0);
 
       return tracker;
@@ -63,7 +63,7 @@ export class ScanProgressTracker {
     }
   }
 
-  static async open(scanId: string, workingDirectory: string): Promise<ScanProgressTracker> {
+  static async open(scanId: string, workingDirectory: string): Promise<CheckpointProgressTracker> {
     await mkdir(path.join(workingDirectory, 'findings'), { recursive: true, mode: 0o700 });
     const database = new DatabaseSync(path.join(workingDirectory, 'progress.sqlite'));
     try {
@@ -112,7 +112,7 @@ export class ScanProgressTracker {
       database.prepare('INSERT OR IGNORE INTO scan_metadata (scan_id) VALUES (?)').run(scanId);
       database.exec('PRAGMA user_version = 1');
 
-      const tracker = new ScanProgressTracker(database, scanId, workingDirectory);
+      const tracker = new CheckpointProgressTracker(database, scanId, workingDirectory);
       tracker.retainedDurationMs = Number(database.prepare('SELECT active_duration_ms FROM scan_metadata').get()?.active_duration_ms ?? 0);
 
       return tracker;

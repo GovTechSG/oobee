@@ -42,7 +42,7 @@ import { writeHTML, writeReportArtifacts } from './mergeAxeResults/reportArtifac
 import populateScanPagesDetail from './mergeAxeResults/scanPages.js';
 import sendWcagBreakdownToSentry from './mergeAxeResults/sentryTelemetry.js';
 import type { AllIssues, PageInfo, RuleInfo } from './mergeAxeResults/types.js';
-import type { ScanProgressTracker } from './resume/progress.js';
+import type { CheckpointProgressTracker } from './resume/progress.js';
 
 export type {
   AllIssues,
@@ -455,8 +455,8 @@ const generateArtifacts = async (
   zip: string = undefined, // optional
   generateJsonFiles = false,
   preferredBrowser?: string,
-  scanProgress?: ScanProgressTracker,
-  checkpointDirectory = scanProgress ? path.dirname(scanProgress.workingDirectory) : undefined,
+  checkpointProgressTracker?: CheckpointProgressTracker,
+  checkpointDirectory = checkpointProgressTracker ? path.dirname(checkpointProgressTracker.workingDirectory) : undefined,
 ) => {
   consoleLogger.info('Generating report artifacts');
 
@@ -497,7 +497,7 @@ const generateArtifacts = async (
     siteName: resolvedSiteName,
     startTime: scanDetails.startTime ? scanDetails.startTime : new Date(),
     endTime: scanDetails.endTime ? scanDetails.endTime : new Date(),
-    ...(scanProgress && { activeScanDurationMs: scanProgress.getActiveScanDurationMs() }),
+    ...(checkpointProgressTracker && { activeScanDurationMs: checkpointProgressTracker.getActiveScanDurationMs() }),
     urlScanned: resolvedUrlScanned,
     scanType,
     totalLinksFetchedFromSitemaps: constants.sitemapFetchedLinks?.totalLinksFetchedFromSitemaps ?? 0,
@@ -576,12 +576,12 @@ const generateArtifacts = async (
 
   const itemsStore = new ItemsStore(storagePath);
 
-  if (scanProgress) {
+  if (checkpointProgressTracker) {
     // Accepted checkpoint findings are also the report input; avoid a second
     // per-page copy in Crawlee's dataset. Never include unreferenced findings.
     try {
-      for (const page of scanProgress.getPages().filter(page => page.status === 'scanned')) {
-        const findings = await scanProgress.readFindings(page);
+      for (const page of checkpointProgressTracker.getPages().filter(page => page.status === 'scanned')) {
+        const findings = await checkpointProgressTracker.readFindings(page);
         await pushResults(
           {
             ...findings,

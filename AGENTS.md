@@ -224,7 +224,7 @@ Keep source comments and contributor links aligned with that guide.
   contents. Exclude the active checkpoint store from ZIPs without removing it from disk.
 - When the retained successful-page limit is already reached,
   `src/resume/generateReportsFromCheckpoint.ts` reads the published database
-  through `ScanProgressTracker.openReadOnly()` and invokes the shared report pipeline.
+  through `CheckpointProgressTracker.openReadOnly()` and invokes the shared report pipeline.
   Do not run a crawler, check website connectivity, rebuild queues or replace working
   state. The PDF writer still launches its reporting browser.
 - Regenerate reports on every completed resume. Preserve attempts, active time,

@@ -56,7 +56,7 @@ import { ViewportSettingsClass } from '../combine.js';
 import { capturePageData } from './pageCapture.js';
 import { registerCrawler, unregisterCrawler, isShutdownRequested } from '../shutdownController.js';
 import { addUrlGuardScript } from './guards/urlGuard.js';
-import type { ScanProgressTracker } from '../resume/progress.js';
+import type { CheckpointProgressTracker } from '../resume/progress.js';
 import type { ScanDiscoveryQueue } from '../resume/discovery.js';
 import type { ScanCheckpointCoordinator } from '../resume/checkpoint.js';
 
@@ -104,7 +104,7 @@ const crawlDomain = async ({
   requestQueueOverride,
   seedEntryUrl = true,
   sitemapPageUrls,
-  scanProgress,
+  checkpointProgressTracker,
   scanDiscovery,
   scanCheckpoint,
 }: {
@@ -132,7 +132,7 @@ const crawlDomain = async ({
   requestQueueOverride?: crawlee.RequestQueue;
   seedEntryUrl?: boolean;
   sitemapPageUrls?: Set<string>;
-  scanProgress?: ScanProgressTracker;
+  checkpointProgressTracker?: CheckpointProgressTracker;
   scanDiscovery?: ScanDiscoveryQueue;
   scanCheckpoint?: ScanCheckpointCoordinator;
 }) => {
@@ -155,13 +155,13 @@ const crawlDomain = async ({
   // Visiting them again just to find links does not count as a new checkpoint outcome.
   const retainedSuccessfulUrls = new Set<string>();
 
-  if (scanProgress) {
+  if (checkpointProgressTracker) {
     // Avoid duplicate page summaries, including those loaded by an earlier Intelligent phase.
     const loadedSuccessfulUrls = new Set(urlsCrawled.scanned.map(page => page.url));
-    for (const saved of scanProgress.getPages().filter(page => page.status === 'scanned')) {
+    for (const saved of checkpointProgressTracker.getPages().filter(page => page.status === 'scanned')) {
       retainedSuccessfulUrls.add(saved.url);
       if (loadedSuccessfulUrls.has(saved.url)) continue;
-      const findings = await scanProgress.readFindings(saved);
+      const findings = await checkpointProgressTracker.readFindings(saved);
       urlsCrawled.scanned.push({
         url: saved.url,
         actualUrl: saved.actual_url || saved.url,
@@ -211,7 +211,7 @@ const crawlDomain = async ({
         skipNavigation,
         label,
       });
-      if (!queueOperation.wasAlreadyPresent) scanProgress?.discover(url);
+      if (!queueOperation.wasAlreadyPresent) checkpointProgressTracker?.discover(url);
     } catch (error) {
       queuedUrlSet.delete(url);
       throw error;
@@ -462,7 +462,7 @@ const crawlDomain = async ({
         strategy: isIpv6Host ? EnqueueStrategy.All : strategy,
         requestQueue,
         // Tracking needs the accepted URLs from every batch, after scope filters.
-        waitForAllRequestsToBeAdded: Boolean(scanProgress),
+        waitForAllRequestsToBeAdded: Boolean(checkpointProgressTracker),
         transformRequestFunction: (req: RequestOptions): RequestOptions | null | false => {
           if (isIpv6Host && !isFollowStrategy(req.url, url, strategy)) return null;
           try {
@@ -490,11 +490,11 @@ const crawlDomain = async ({
         },
       });
 
-      if (scanProgress) {
+      if (checkpointProgressTracker) {
         for (const acceptedRequest of processedRequests) {
           if (acceptedRequest.wasAlreadyPresent) continue;
           const queuedRequest = await requestQueue.getRequest(acceptedRequest.requestId);
-          if (queuedRequest) scanProgress.discover(queuedRequest.url);
+          if (queuedRequest) checkpointProgressTracker.discover(queuedRequest.url);
         }
       }
 
@@ -527,7 +527,7 @@ const crawlDomain = async ({
     if (!scanCheckpoint || retainedSuccessfulUrls.has(request.url) || request.label?.startsWith(CLICK_PASS_LABEL_PREFIX) || checkpointedAttempts.get(request) === request.retryCount) {
       return;
     }
-    const progress = scanProgress?.getPage(request.url);
+    const progress = checkpointProgressTracker?.getPage(request.url);
     if (!progress || progress.status === 'pending' || progress.status === 'in_progress') {
       return;
     }
@@ -654,7 +654,7 @@ const crawlDomain = async ({
       maxRequestRetries: 3,
       preNavigationHooks: [
         async ({ page, request }) => {
-          if (!scanProgress) {
+          if (!checkpointProgressTracker) {
             return;
           }
 
@@ -680,7 +680,7 @@ const crawlDomain = async ({
         },
         async ({ request }) => {
           if (!request.label?.startsWith(CLICK_PASS_LABEL_PREFIX)) {
-            scanProgress?.beginAttempt(request.url);
+            checkpointProgressTracker?.beginAttempt(request.url);
           }
         },
         // asgard-0008: preNavigationHooks copies its headers onto
@@ -756,7 +756,7 @@ const crawlDomain = async ({
           // A loaded DOM without its HTTP response is not evidence of success.
           // Retain an unknown failure for a later resume if neither source has it.
           if (
-            scanProgress && !response && !request.skipNavigation &&
+            checkpointProgressTracker && !response && !request.skipNavigation &&
             !request.label?.startsWith(CLICK_PASS_LABEL_PREFIX)
           ) {
             request.noRetry = true;
@@ -846,14 +846,14 @@ const crawlDomain = async ({
         },
       ],
       errorHandler: async ({ request, response }, error) => {
-        if (scanProgress?.failure) {
+        if (checkpointProgressTracker?.failure) {
           request.noRetry = true;
           isAbortingScanNow = true;
           crawler.autoscaledPool?.abort();
           return;
         }
         if (!request.label?.startsWith(CLICK_PASS_LABEL_PREFIX)) {
-          scanProgress?.recordFailure(request.url, response?.status() ?? 0, error.message, request.loadedUrl || request.url);
+          checkpointProgressTracker?.recordFailure(request.url, response?.status() ?? 0, error.message, request.loadedUrl || request.url);
         }
         const msg = error?.message || '';
         if (msg.includes('ERR_BLOCKED_BY_CLIENT') || msg.includes('ERR_BLOCKED_BY_RESPONSE')) {
@@ -1229,13 +1229,13 @@ const crawlDomain = async ({
 
             // Keep slot claiming and scanned-set updates synchronous. Findings
             // are saved first, then SQLite success is committed inside the slot.
-            const savedFindings = scanProgress
-              ? await scanProgress.saveFindings(request.url, actualUrl, pageStatusCode ?? 0, results)
+            const savedFindings = checkpointProgressTracker
+              ? await checkpointProgressTracker.saveFindings(request.url, actualUrl, pageStatusCode ?? 0, results)
               : undefined;
 
             // Restored original/retry records can finish the same URL together.
             // Recheck after the async findings write, before claiming a page slot.
-            if (scanProgress && scannedUrlSet.has(normUrl(request.url))) {
+            if (checkpointProgressTracker && scannedUrlSet.has(normUrl(request.url))) {
               await enqueueProcess(page, enqueueLinks, browserContext, request);
               return;
             }
@@ -1252,7 +1252,7 @@ const crawlDomain = async ({
               }
 
               if (rateController.claimSlot()) {
-                if (savedFindings) scanProgress?.markScanned(savedFindings);
+                if (savedFindings) checkpointProgressTracker?.markScanned(savedFindings);
                 guiInfoLog(guiInfoStatusTypes.SCANNED, {
                   statusCode: pageStatusCode,
                   message: pageMessage,
@@ -1283,12 +1283,12 @@ const crawlDomain = async ({
 
                 results.url = request.url;
                 results.actualUrl = actualUrl;
-                if (!scanProgress) {
+                if (!checkpointProgressTracker) {
                   await dataset.pushData(results);
                 }
               }
             } else if (rateController.claimSlot()) {
-              if (savedFindings) scanProgress?.markScanned(savedFindings);
+              if (savedFindings) checkpointProgressTracker?.markScanned(savedFindings);
               guiInfoLog(guiInfoStatusTypes.SCANNED, {
                 statusCode: pageStatusCode,
                 message: pageMessage,
@@ -1310,7 +1310,7 @@ const crawlDomain = async ({
               }
               scannedUrlSet.add(normUrl(request.url));
               scannedResolvedUrlSet.add(normUrl(request.url));
-              if (!scanProgress) {
+              if (!checkpointProgressTracker) {
                 await dataset.pushData(results);
               }
             }
@@ -1322,7 +1322,7 @@ const crawlDomain = async ({
             await getUrlsFromRobotsTxt(request.url, browser, userDataDirectory, extraHTTPHeaders, url);
           await enqueueProcess(page, enqueueLinks, browserContext, request);
         } catch (e) {
-          if (scanProgress?.failure) {
+          if (checkpointProgressTracker?.failure) {
             isAbortingScanNow = true;
             activeCrawler.autoscaledPool?.abort();
             throw e;
@@ -1398,19 +1398,19 @@ const crawlDomain = async ({
             throw e;
           }
         } finally {
-          if (scanProgress && !scanProgress.failure && !request.label?.startsWith(CLICK_PASS_LABEL_PREFIX)) {
+          if (checkpointProgressTracker && !checkpointProgressTracker.failure && !request.label?.startsWith(CLICK_PASS_LABEL_PREFIX)) {
             const pageError = urlsCrawled.error.slice(errorsBeforeRequest).find(item => item.url === request.url);
             const excludedPage = urlsCrawled.userExcluded.slice(exclusionsBeforeRequest).find(item => item.url === request.url);
             if (pageError) {
-              scanProgress.recordFailure(request.url, pageStatusCode ?? 0, pageError.metadata || 'Accessibility scan failed', pageError.actualUrl);
+              checkpointProgressTracker.recordFailure(request.url, pageStatusCode ?? 0, pageError.metadata || 'Accessibility scan failed', pageError.actualUrl);
             } else if (excludedPage) {
               if ((excludedPage.httpStatusCode ?? 0) >= 400) {
-                scanProgress.recordFailure(request.url, pageStatusCode ?? 0, excludedPage.metadata || pageMessage, excludedPage.actualUrl);
+                checkpointProgressTracker.recordFailure(request.url, pageStatusCode ?? 0, excludedPage.metadata || pageMessage, excludedPage.actualUrl);
               } else {
-                scanProgress.recordExclusion(request.url, pageStatusCode ?? 0, excludedPage.metadata || 'Page excluded', excludedPage.actualUrl);
+                checkpointProgressTracker.recordExclusion(request.url, pageStatusCode ?? 0, excludedPage.metadata || 'Page excluded', excludedPage.actualUrl);
               }
             } else if (pageStatusCode && pageStatusCode >= 400) {
-              scanProgress.recordFailure(request.url, pageStatusCode, pageMessage || `HTTP ${pageStatusCode}`);
+              checkpointProgressTracker.recordFailure(request.url, pageStatusCode, pageMessage || `HTTP ${pageStatusCode}`);
             }
             recordCheckpointOutcome(request);
           }
@@ -1426,7 +1426,7 @@ const crawlDomain = async ({
           return;
         }
         if (!request.label?.startsWith(CLICK_PASS_LABEL_PREFIX)) {
-          scanProgress?.recordFailure(request.url, pageStatusCode ?? 0, pageMessage, request.loadedUrl || request.url);
+          checkpointProgressTracker?.recordFailure(request.url, pageStatusCode ?? 0, pageMessage, request.loadedUrl || request.url);
           recordCheckpointOutcome(request);
         }
 
@@ -1514,7 +1514,7 @@ const crawlDomain = async ({
           );
 
         if (isSafeBrowsingBlock) {
-          scanProgress?.recordExclusion(request.url, pageStatusCode ?? 0, 'Blocked by Safe Browsing');
+          checkpointProgressTracker?.recordExclusion(request.url, pageStatusCode ?? 0, 'Blocked by Safe Browsing');
           guiInfoLog(guiInfoStatusTypes.SKIPPED, {
             statusCode: pageStatusCode,
             message: pageMessage,
@@ -1699,7 +1699,7 @@ const crawlDomain = async ({
     } while (urlsCrawled.scanned.length > prevScannedCount);
   }
 
-  if (scanProgress?.failure) throw scanProgress.failure;
+  if (checkpointProgressTracker?.failure) throw checkpointProgressTracker.failure;
 
   if (pdfDownloads.length > 0) {
     // wait for pdf downloads to complete

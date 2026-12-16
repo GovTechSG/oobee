@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ScanCheckpointCoordinator } from '../dist/resume/checkpoint.js';
 import { ScanDiscoveryQueue } from '../dist/resume/discovery.js';
-import { ScanProgressTracker } from '../dist/resume/progress.js';
+import { CheckpointProgressTracker } from '../dist/resume/progress.js';
 import { loadLocalCheckpoint, restoreLocalCheckpoint } from '../dist/resume/restore.js';
 import { consoleLogger } from '../dist/logs.js';
 import { filterAxeResults } from '../dist/crawlers/commonCrawlerFunc.js';
@@ -17,7 +17,7 @@ import JSZip from 'jszip';
 async function fixture(t, { unfinishedDiscovery = false, initial = false, scanner = 'Website', fallback = false, reporting = false } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-restore-'));
   const working = path.join(directory, 'working');
-  let progress = await ScanProgressTracker.open('scan-001', working);
+  let progress = await CheckpointProgressTracker.open('scan-001', working);
   const queueName = scanner === 'Intelligent' ? 'crawlIntelligent-sitemap' : scanner === 'LocalFile' ? 'crawlLocalFile' : scanner === 'Sitemap' ? 'crawlSitemap' : 'crawlDomain';
   const discoveryQueueName = scanner === 'Intelligent' ? 'crawlIntelligent-discovery' : undefined;
   let discovery = await ScanDiscoveryQueue.open('scan-001', working, queueName, discoveryQueueName);
@@ -106,7 +106,7 @@ async function fixture(t, { unfinishedDiscovery = false, initial = false, scanne
     await discovery.close();
     progress.close();
     await restoreLocalCheckpoint(loaded);
-    progress = await ScanProgressTracker.open('scan-001', working);
+    progress = await CheckpointProgressTracker.open('scan-001', working);
     discovery = await ScanDiscoveryQueue.open('scan-001', working, queueName, discoveryQueueName);
     discovery.sitemapFetchSummary = loaded.discovery.sitemapFetchSummary;
     discovery.intelligentCrawl = loaded.discovery.intelligentCrawl;
@@ -411,7 +411,7 @@ test('a relocated checkpoint restores without any surviving working files', asyn
   const loaded = await loadLocalCheckpoint(fresh);
   assert.equal(loaded.configuration.checkpoint.directory, fresh);
   await restoreLocalCheckpoint(loaded);
-  const progress = await ScanProgressTracker.open('scan-001', loaded.workingDirectory);
+  const progress = await CheckpointProgressTracker.open('scan-001', loaded.workingDirectory);
   const discovery = await ScanDiscoveryQueue.open(
     'scan-001',
     loaded.workingDirectory,

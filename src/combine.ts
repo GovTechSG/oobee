@@ -135,9 +135,9 @@ const combineRun = async (details: Data, deviceToScan: string) => {
     ? new URL(entryUrl)
     : new URL(pathToFileURL(entryUrl));
 
-  envDetails.scanProgress?.startScanTimer();
+  envDetails.checkpointProgressTracker?.startScanTimer();
   const scanDetails = {
-    startTime: envDetails.scanProgress?.getScanStartedAt() ?? new Date(),
+    startTime: envDetails.checkpointProgressTracker?.getScanStartedAt() ?? new Date(),
     endTime: new Date(),
     crawlType: type,
     requestUrl: finalUrl,
@@ -230,7 +230,7 @@ const combineRun = async (details: Data, deviceToScan: string) => {
         userUrl: url,
         scanDuration: effectiveScanDuration,
         ruleset,
-        scanProgress: envDetails.scanProgress,
+        checkpointProgressTracker: envDetails.checkpointProgressTracker,
         scanDiscovery: envDetails.scanDiscovery,
         scanCheckpoint: envDetails.scanCheckpoint,
       });
@@ -255,7 +255,7 @@ const combineRun = async (details: Data, deviceToScan: string) => {
         strategy,
         scanDuration: effectiveScanDuration,
         ruleset,
-        scanProgress: envDetails.scanProgress,
+        checkpointProgressTracker: envDetails.checkpointProgressTracker,
         scanDiscovery: envDetails.scanDiscovery,
         scanCheckpoint: envDetails.scanCheckpoint,
       });
@@ -288,7 +288,7 @@ const combineRun = async (details: Data, deviceToScan: string) => {
         safeMode,
         effectiveScanDuration,
         ruleset,
-        envDetails.scanProgress,
+        envDetails.checkpointProgressTracker,
         envDetails.scanDiscovery,
         envDetails.scanCheckpoint,
       );
@@ -315,7 +315,7 @@ const combineRun = async (details: Data, deviceToScan: string) => {
         scanDuration: effectiveScanDuration,
         safeMode,
         ruleset,
-        scanProgress: envDetails.scanProgress,
+        checkpointProgressTracker: envDetails.checkpointProgressTracker,
         scanDiscovery: envDetails.scanDiscovery,
         scanCheckpoint: envDetails.scanCheckpoint,
       });
@@ -329,7 +329,7 @@ const combineRun = async (details: Data, deviceToScan: string) => {
   }
 
   scanDetails.endTime = new Date();
-  envDetails.scanProgress?.stopScanTimer();
+  envDetails.checkpointProgressTracker?.stopScanTimer();
   scanDetails.urlsCrawled = urlsCrawledObj;
 
   if (scanDetails.urlsCrawled) {
@@ -361,7 +361,7 @@ const combineRun = async (details: Data, deviceToScan: string) => {
         zip,
         generateJsonFiles,
         browser,
-        envDetails.scanProgress,
+        envDetails.checkpointProgressTracker,
       );
       // Upload results to S3 if environment variables are set
       if (isS3UploadEnabled()) {

@@ -25,7 +25,7 @@ import { DeviceDescriptor } from './types/types.js';
 import { SUPPORTED_LANGUAGES, getLanguage, isSupportedLanguage, setLanguage } from './i18n/index.js';
 import { initCliLanguage, tc } from './i18n/cliText.js';
 import { langFromArgv } from './i18n/detectLocale.js';
-import type { ScanProgressTracker } from './resume/progress.js';
+import type { CheckpointProgressTracker } from './resume/progress.js';
 import type { ScanDiscoveryQueue } from './resume/discovery.js';
 import type { ScanCheckpointCoordinator } from './resume/checkpoint.js';
 
@@ -63,7 +63,7 @@ export type Answers = {
 };
 
 export type Data = {
-  scanProgress?: ScanProgressTracker;
+  checkpointProgressTracker?: CheckpointProgressTracker;
   scanDiscovery?: ScanDiscoveryQueue;
   scanCheckpoint?: ScanCheckpointCoordinator;
   type: ScannerTypes;

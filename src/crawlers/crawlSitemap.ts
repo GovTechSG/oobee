@@ -51,7 +51,7 @@ import { ViewportSettingsClass } from '../combine.js';
 import { capturePageData } from './pageCapture.js';
 import { registerCrawler, unregisterCrawler, isShutdownRequested } from '../shutdownController.js';
 import type { Response } from 'playwright';
-import type { ScanProgressTracker } from '../resume/progress.js';
+import type { CheckpointProgressTracker } from '../resume/progress.js';
 import type { ScanDiscoveryQueue } from '../resume/discovery.js';
 import type { ScanCheckpointCoordinator } from '../resume/checkpoint.js';
 
@@ -82,7 +82,7 @@ const crawlSitemap = async ({
   requestQueueName,
   discoveredPageRequestQueue,
   sitemapPageUrls,
-  scanProgress,
+  checkpointProgressTracker,
   scanDiscovery,
   scanCheckpoint,
 }: {
@@ -111,7 +111,7 @@ const crawlSitemap = async ({
   requestQueueName?: string;
   discoveredPageRequestQueue?: crawlee.RequestQueue;
   sitemapPageUrls?: Set<string>;
-  scanProgress?: ScanProgressTracker;
+  checkpointProgressTracker?: CheckpointProgressTracker;
   scanDiscovery?: ScanDiscoveryQueue;
   scanCheckpoint?: ScanCheckpointCoordinator;
 }) => {
@@ -142,9 +142,9 @@ const crawlSitemap = async ({
   // Visiting already scanned pages just to find links does not count as a new checkpoint outcome.
   const retainedSuccessfulUrls = new Set<string>();
 
-  if (scanProgress) {
-    for (const saved of scanProgress.getPages().filter(page => page.status === 'scanned')) {
-      const findings = await scanProgress.readFindings(saved);
+  if (checkpointProgressTracker) {
+    for (const saved of checkpointProgressTracker.getPages().filter(page => page.status === 'scanned')) {
+      const findings = await checkpointProgressTracker.readFindings(saved);
 
       urlsCrawled.scanned.push(
         {
@@ -165,7 +165,7 @@ const crawlSitemap = async ({
     );
   }
 
-  const remainingBudget = fromCrawlIntelligentSitemap || scanProgress
+  const remainingBudget = fromCrawlIntelligentSitemap || checkpointProgressTracker
     ? Math.max(0, maxRequestsPerCrawl - urlsCrawled.scanned.length)
     : maxRequestsPerCrawl;
 
@@ -212,7 +212,7 @@ const crawlSitemap = async ({
   // RequestList from the sitemap XML — RequestList entries bypass queue dedup.
   // Track previously scanned URLs so we can filter the RequestList upfront and
   // short-circuit the handler for any that slip through.
-  const scannedUrlSet = fromCrawlIntelligentSitemap || scanProgress
+  const scannedUrlSet = fromCrawlIntelligentSitemap || checkpointProgressTracker
     ? new Set<string>(urlsCrawled.scanned.map(item => normUrl(item.url)))
     : null;
   const { playwrightDeviceDetailsObject } = viewportSettings;
@@ -315,7 +315,7 @@ const crawlSitemap = async ({
       const added = await requestQueue.addRequest(source);
 
       if (!added.wasAlreadyPresent) {
-        scanProgress?.discover(source.url);
+        checkpointProgressTracker?.discover(source.url);
       }
     }
 
@@ -338,7 +338,7 @@ const crawlSitemap = async ({
         return;
       }
 
-    const progress = scanProgress?.getPage(request.url);
+    const progress = checkpointProgressTracker?.getPage(request.url);
 
     if (!progress || progress.status === 'pending' || progress.status === 'in_progress') {
       return;
@@ -386,7 +386,7 @@ const crawlSitemap = async ({
       metadata: STATUS_CODE_METADATA[0],
       httpStatusCode: 0,
     });
-    scanProgress?.recordExclusion(
+    checkpointProgressTracker?.recordExclusion(
       requestUrl,
       statusCode ?? 0,
       'Navigation to an internal/metadata address refused',
@@ -447,7 +447,7 @@ const crawlSitemap = async ({
 
           observed?.stop();
 
-          if (scanProgress && !context.response && !context.request.skipNavigation) {
+          if (checkpointProgressTracker && !context.response && !context.request.skipNavigation) {
             context.request.noRetry = true;
             throw new Error(`Missing HTTP navigation response for ${context.request.url}`);
           }
@@ -519,11 +519,11 @@ const crawlSitemap = async ({
       ],
       preNavigationHooks: [
         async ({ page, request }) => {
-          if (!scanProgress) {
+          if (!checkpointProgressTracker) {
             return;
           }
 
-          scanProgress.beginAttempt(request.url);
+          checkpointProgressTracker.beginAttempt(request.url);
           navigationResponses.get(request)?.stop();
 
           const capture = (response: Response) => {
@@ -605,14 +605,14 @@ const crawlSitemap = async ({
         },
       ],
       errorHandler: async ({ request, response }, error) => {
-        if (scanProgress?.failure) {
+        if (checkpointProgressTracker?.failure) {
           request.noRetry = true;
           isAbortingScan = true;
           crawler.autoscaledPool?.abort();
           return;
         }
 
-        scanProgress?.recordFailure(request.url, response?.status() ?? 0, error.message, request.loadedUrl || request.url);
+        checkpointProgressTracker?.recordFailure(request.url, response?.status() ?? 0, error.message, request.loadedUrl || request.url);
         const msg = error?.message || '';
         if (msg.includes('ERR_BLOCKED_BY_CLIENT') || msg.includes('ERR_BLOCKED_BY_RESPONSE')) {
           request.noRetry = true;
@@ -641,7 +641,7 @@ const crawlSitemap = async ({
               selector: `a:not(${disallowedSelectorPatterns})`,
               strategy,
               requestQueue: targetQueue,
-              waitForAllRequestsToBeAdded: Boolean(scanProgress),
+              waitForAllRequestsToBeAdded: Boolean(checkpointProgressTracker),
               transformRequestFunction: (req) => {
                 try {
                   req.url = req.url.replace(/(?<=&|\?)utm_.*?(&|$)/gim, '');
@@ -673,7 +673,7 @@ const crawlSitemap = async ({
               },
             });
 
-            if (scanProgress) {
+            if (checkpointProgressTracker) {
               for (const accepted of processedRequests) {
                 if (accepted.wasAlreadyPresent) {
                   continue;
@@ -682,7 +682,7 @@ const crawlSitemap = async ({
                 const queued = await targetQueue.getRequest(accepted.requestId);
 
                 if (queued) {
-                  scanProgress.discover(queued.url);
+                  checkpointProgressTracker.discover(queued.url);
                 }
               }
             }
@@ -690,7 +690,7 @@ const crawlSitemap = async ({
             scanDiscovery?.setDiscoveryComplete(request, true);
           } catch (error) {
             // Keep unfinished discovery retryable, but never swallow a storage failure.
-            if (scanProgress?.failure) {
+            if (checkpointProgressTracker?.failure) {
               throw error;
             }
           }
@@ -746,7 +746,7 @@ const crawlSitemap = async ({
             metadata: STATUS_CODE_METADATA[1],
             httpStatusCode: 1,
           });
-          scanProgress?.recordExclusion(request.url, pageStatusCode ?? 0, STATUS_CODE_METADATA[1], request.url);
+          checkpointProgressTracker?.recordExclusion(request.url, pageStatusCode ?? 0, STATUS_CODE_METADATA[1], request.url);
           recordCheckpointOutcome(request);
           return;
         }
@@ -766,7 +766,7 @@ const crawlSitemap = async ({
           // waitForPageLoaded so every loaded page still stabilizes the browser
           // context before we return.
           if (scannedUrlSet?.has(normUrl(request.url))) {
-            if (scanProgress && pageStatusCode !== undefined && pageStatusCode < 400) await enqueueIntelligentLinks();
+            if (checkpointProgressTracker && pageStatusCode !== undefined && pageStatusCode < 400) await enqueueIntelligentLinks();
             return;
           }
 
@@ -1019,18 +1019,18 @@ const crawlSitemap = async ({
               // Page/context was destroyed during navigation — handled by outer catch
             }
 
-            const savedFindings = scanProgress
-              ? await scanProgress.saveFindings(request.url, actualUrl, pageStatusCode ?? 0, results)
+            const savedFindings = checkpointProgressTracker
+              ? await checkpointProgressTracker.saveFindings(request.url, actualUrl, pageStatusCode ?? 0, results)
               : undefined;
 
             // Original and retry records can finish together; accept one result per URL.
-            if (scanProgress && scannedUrlSet?.has(normUrl(request.url))) {
+            if (checkpointProgressTracker && scannedUrlSet?.has(normUrl(request.url))) {
               return;
             }
 
             if (rateController.claimSlot()) {
               if (savedFindings) {
-                scanProgress?.markScanned(savedFindings);
+                checkpointProgressTracker?.markScanned(savedFindings);
               }
 
               guiInfoLog(guiInfoStatusTypes.SCANNED, {
@@ -1063,7 +1063,7 @@ const crawlSitemap = async ({
               results.url = request.url;
               results.actualUrl = actualUrl;
 
-              if (!scanProgress) {
+              if (!checkpointProgressTracker) {
                 await dataset.pushData(results);
               }
 
@@ -1113,7 +1113,7 @@ const crawlSitemap = async ({
             }
           }
         } catch (e) {
-          if (scanProgress?.failure) {
+          if (checkpointProgressTracker?.failure) {
             isAbortingScan = true;
             crawler.autoscaledPool?.abort();
             throw e;
@@ -1130,22 +1130,22 @@ const crawlSitemap = async ({
             throw e;
           }
         } finally {
-          if (scanProgress && !scanProgress.failure) {
+          if (checkpointProgressTracker && !checkpointProgressTracker.failure) {
             const pageFailure = urlsCrawled.error.slice(errorsBeforeRequest).find(item => item.url === request.url)
               ?? urlsCrawled.invalid.slice(invalidBeforeRequest).find(item => item.url === request.url);
             const excluded = urlsCrawled.userExcluded.slice(exclusionsBeforeRequest).find(item => item.url === request.url);
             const redirected = urlsCrawled.notScannedRedirects.slice(redirectsBeforeRequest).find(item => item.fromUrl === request.url);
 
             if (pageStatusCode !== undefined && pageStatusCode >= 400) {
-              scanProgress.recordFailure(request.url, pageStatusCode, pageMessage || `HTTP ${pageStatusCode}`, request.loadedUrl || request.url);
+              checkpointProgressTracker.recordFailure(request.url, pageStatusCode, pageMessage || `HTTP ${pageStatusCode}`, request.loadedUrl || request.url);
             } else if (pageFailure) {
-              scanProgress.recordFailure(request.url, pageStatusCode ?? 0, pageFailure.metadata || 'Accessibility scan failed', pageFailure.actualUrl);
+              checkpointProgressTracker.recordFailure(request.url, pageStatusCode ?? 0, pageFailure.metadata || 'Accessibility scan failed', pageFailure.actualUrl);
             } else if (excluded || redirected) {
-              scanProgress.recordExclusion(request.url, pageStatusCode ?? 0,
+              checkpointProgressTracker.recordExclusion(request.url, pageStatusCode ?? 0,
                 excluded?.metadata || 'Redirect target already scanned', excluded?.actualUrl || redirected?.toUrl || request.url);
             }
 
-            if (!fromCrawlIntelligentSitemap && scanProgress.getPage(request.url)?.status === 'scanned') {
+            if (!fromCrawlIntelligentSitemap && checkpointProgressTracker.getPage(request.url)?.status === 'scanned') {
               scanDiscovery?.setDiscoveryComplete(request, true);
             }
 
@@ -1163,13 +1163,13 @@ const crawlSitemap = async ({
           return;
         }
 
-        if (scanProgress?.failure) {
+        if (checkpointProgressTracker?.failure) {
           isAbortingScan = true;
           await crawler.autoscaledPool?.abort();
           return;
         }
 
-        scanProgress?.recordFailure(
+        checkpointProgressTracker?.recordFailure(
           request.url,
           pageStatusCode ?? 0,
           pageMessage, request.loadedUrl || request.url
@@ -1344,7 +1344,7 @@ const crawlSitemap = async ({
   registerCrawler(crawler);
   const stopEnforcer = startConcurrencyEnforcer('sitemap', () => crawler.autoscaledPool, rateController);
   try {
-    if (!scanProgress || remainingBudget > 0) {
+    if (!checkpointProgressTracker || remainingBudget > 0) {
       await crawler.run();
     }
   } finally {

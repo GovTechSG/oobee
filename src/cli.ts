@@ -351,8 +351,8 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
         configurationPath,
         workingDirectory,
       } = state;
-      const { ScanProgressTracker } = await import('./resume/progress.js');
-      data.scanProgress = await ScanProgressTracker.open(configuration.scanId, workingDirectory);
+      const { CheckpointProgressTracker } = await import('./resume/progress.js');
+      data.checkpointProgressTracker = await CheckpointProgressTracker.open(configuration.scanId, workingDirectory);
       const { ScanDiscoveryQueue } = await import('./resume/discovery.js');
       data.scanDiscovery = await ScanDiscoveryQueue.open(configuration.scanId, workingDirectory,
         restoredCheckpoint?.discovery.queues[0].name ??
@@ -364,7 +364,7 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
       data.scanDiscovery.sitemapFetchSummary = restoredCheckpoint?.discovery.sitemapFetchSummary;
       data.scanDiscovery.intelligentCrawl = restoredCheckpoint?.discovery.intelligentCrawl;
       const { ScanCheckpointCoordinator } = await import('./resume/checkpoint.js');
-      data.scanCheckpoint = new ScanCheckpointCoordinator(configuration, data.scanProgress, data.scanDiscovery,
+      data.scanCheckpoint = new ScanCheckpointCoordinator(configuration, data.checkpointProgressTracker, data.scanDiscovery,
         restoredCheckpoint?.manifest.outcomeCount);
       consoleLogger.info(
         `Checkpointed scan ${restoredCheckpoint ? 'restored' : 'initialized'}: scanId=${configuration.scanId}, ` +
@@ -380,7 +380,7 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
       const errorMessage = error instanceof Error ? error.message : String(error);
       consoleLogger.error(`Error initializing scan state: ${errorMessage}`);
       await data.scanDiscovery?.close();
-      data.scanProgress?.close();
+      data.checkpointProgressTracker?.close();
       await cleanUpAndExit(1, data.randomToken);
       return;
     }
@@ -391,15 +391,15 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
 
   try {
     await combineRun(data, screenToScan);
-    if (data.scanProgress && resumeRequest) {
+    if (data.checkpointProgressTracker && resumeRequest) {
       const counts = { pending: 0, in_progress: 0, scanned: 0, failed: 0, excluded: 0 };
-      for (const page of data.scanProgress.getPages()) counts[page.status]++;
+      for (const page of data.checkpointProgressTracker.getPages()) counts[page.status]++;
       const scanId = resumeRequest.mode === 'start' ? resumeRequest.scanId : restoredCheckpoint?.configuration.scanId;
       consoleLogger.info(
         `Checkpointed scan finished: scanId=${scanId}, ` +
         `scanned=${counts.scanned}, failed=${counts.failed}, pending=${counts.pending}, interrupted=${counts.in_progress}, ` +
         `excluded=${counts.excluded}, remainingPageAllowance=${Math.max(0, data.maxRequestsPerCrawl - counts.scanned)}, ` +
-        `activeScanDurationMs=${data.scanProgress.getActiveScanDurationMs()}, ` +
+        `activeScanDurationMs=${data.checkpointProgressTracker.getActiveScanDurationMs()}, ` +
         `reportDirectory=${getStoragePath(data.randomToken)}.`,
       );
     }
@@ -410,7 +410,7 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
       try {
         await data.scanDiscovery?.close();
       } finally {
-        data.scanProgress?.close();
+        data.checkpointProgressTracker?.close();
       }
     }
   }

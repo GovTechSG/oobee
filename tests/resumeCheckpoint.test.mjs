@@ -7,13 +7,13 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { ScanCheckpointCoordinator } from '../dist/resume/checkpoint.js';
 import { ScanDiscoveryQueue } from '../dist/resume/discovery.js';
-import { ScanProgressTracker } from '../dist/resume/progress.js';
+import { CheckpointProgressTracker } from '../dist/resume/progress.js';
 import { consoleLogger } from '../dist/logs.js';
 
 async function fixture(t, interval = 2, intelligent = false) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-checkpoint-'));
   const working = path.join(directory, 'working');
-  const progress = await ScanProgressTracker.open('scan-001', working);
+  const progress = await CheckpointProgressTracker.open('scan-001', working);
   const discovery = await ScanDiscoveryQueue.open('scan-001', working, intelligent ? 'sitemap' : 'crawlDomain', intelligent ? 'discovery' : undefined);
   const configuration = {
     schemaVersion: 1,
