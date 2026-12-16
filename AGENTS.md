@@ -350,7 +350,7 @@ npx tsc --noEmit            # Type-check without emitting
 npm run build               # Compile TypeScript
 ```
 
-- Tests are plain Node test files in `tests/` (`*.test.mjs`), not Jest. `npm run test:unit` lists the unit test files; add a new unit test file to that list in `package.json`, or it will not run.
+- Tests are plain Node test files in `tests/` (`*.test.mjs`), not Jest. `npm run test:unit` uses the quoted Node glob `tests/**/!(*.browser|e2e|localSitemapRedirect).test.mjs` to discover unit tests recursively without a per-file list. New `*.test.mjs` files are included automatically; `*.browser.test.mjs`, `e2e.test.mjs` and the browser-dependent `localSitemapRedirect.test.mjs` remain separate. The quotes let Node expand the pattern consistently across shells. Keep fixtures named without the `.test.mjs` suffix.
 - `tests/e2e.test.mjs` starts real scans against local servers (IPv4, localhost, IPv6, robots, headers, PDFs). Run `npm run build` first. The PDF test needs the veraPDF and JRE that ship with Oobee Desktop (or on `PATH`). Live-site tests only run with `E2E_LIVE=1`. Telemetry is always off in tests.
 - CI: the `PR Tests` workflow (`.github/workflows/pr-tests.yml`) runs `test:unit` and `test:e2e` as two parallel jobs on every pull request. The `lint` job was removed from it because `npm run lint` currently crashes on an eslint/minimatch version mismatch, so lint is not checked in CI.
 - A failing check is never ignored. Re-run failed jobs once only for an infrastructure problem (runner lost, download timeout, hang); otherwise fix the cause. Do not add retries or skip a test to make a check pass.
