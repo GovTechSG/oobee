@@ -18,11 +18,12 @@ export async function generateReportsFromCheckpoint(
   const { configuration, checkpointMetadata, checkpointSnapshotDirectory } = checkpoint;
   const options = configuration.scanOptions;
   const randomToken = configuration.initialRunToken;
+
   const reportDirectory = outputRoot
     ? path.resolve(outputRoot, randomToken)
-    : configuration.reportDirectory ?? path.resolve(
-      options.exportDirectory ?? path.join(process.cwd(), 'results'), randomToken,
-    );
+    : (configuration.reportDirectory ??
+      path.resolve(options.exportDirectory ?? path.join(process.cwd(), 'results'), randomToken));
+
   const previous = {
     exportDirectory: constants.exportDirectory,
     sitemapFetchedLinks: constants.sitemapFetchedLinks,
@@ -31,6 +32,7 @@ export async function generateReportsFromCheckpoint(
   const previousStorageDirectory = process.env.CRAWLEE_STORAGE_DIR;
   const previousWebsiteTag = process.env.OOBEE_TAGGED_WEBSITE;
   const previousLanguage = getLanguage();
+
   const progress = CheckpointProgressTracker.openReadOnly(
     configuration.scanId,
     checkpointSnapshotDirectory,
@@ -54,12 +56,12 @@ export async function generateReportsFromCheckpoint(
     for (const page of progress.getPages()) {
       if (page.status === 'scanned') {
         const findings = await progress.readFindings(page);
-        pagesScanned.push(
-          {
-            url: page.url, actualUrl: page.actual_url || page.url,
-            pageTitle: findings.pageTitle
-          }
-        );
+
+        pagesScanned.push({
+          url: page.url,
+          actualUrl: page.actual_url || page.url,
+          pageTitle: findings.pageTitle,
+        });
       } else if (page.status === 'failed' || page.status === 'excluded') {
         pagesNotScanned.push({
           url: page.url,
@@ -73,14 +75,17 @@ export async function generateReportsFromCheckpoint(
 
     consoleLogger.info(
       `Regenerating checkpoint reports: scanId=${configuration.scanId}, checkpointId=${checkpointMetadata.checkpointId}, ` +
-      `scanned=${pagesScanned.length}, reportDirectory=${reportDirectory}; no pages will be scanned.`,
+        `scanned=${pagesScanned.length}, reportDirectory=${reportDirectory}; no pages will be scanned.`,
     );
 
     const [name, email] = nameEmail?.split(':') ?? [];
+
     // The shared PDF writer can log a failure and return. A previous PDF must
     // not make this recovery attempt appear successful.
     const pdfPath = path.join(reportDirectory, 'summary.pdf');
+
     await rm(pdfPath, { force: true });
+
     await generateArtifacts(
       randomToken,
       configuration.entryUrl,
@@ -108,14 +113,20 @@ export async function generateReportsFromCheckpoint(
       progress,
       configuration.checkpoint.directory,
     );
+
     const pdf = await stat(pdfPath).catch(() => undefined);
+
     if (!pdf?.isFile() || pdf.size === 0) {
-      throw new Error('Checkpoint report recovery failed: summary.pdf was not generated. Check the PDF browser logs.');
+      throw new Error(
+        'Checkpoint report recovery failed: summary.pdf was not generated. Check the PDF browser logs.',
+      );
     }
+
     consoleLogger.info(
       `Checkpoint reports generated: scanId=${configuration.scanId}, checkpointId=${checkpointMetadata.checkpointId}, ` +
-      `activeScanDurationMs=${progress.getActiveScanDurationMs()}, reportDirectory=${reportDirectory}.`,
+        `activeScanDurationMs=${progress.getActiveScanDurationMs()}, reportDirectory=${reportDirectory}.`,
     );
+
     return getStoragePath(randomToken);
   } finally {
     progress.close();
