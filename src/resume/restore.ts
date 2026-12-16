@@ -308,11 +308,13 @@ export async function restoreLocalCheckpoint(checkpoint: LocalCheckpoint): Promi
       );
     }
 
+    // Intelligent's second queue holds links found on main-queue pages and subsequent linked pages.
+    const [mainCrawlQueueSnapshot, discoveredLinksQueueSnapshot] = discovery.queues;
     queue = await ScanDiscoveryQueue.open(
       configuration.scanId,
       staging,
-      discovery.queues[0].name,
-      discovery.queues[1]?.name,
+      mainCrawlQueueSnapshot.name,
+      discoveredLinksQueueSnapshot?.name,
     );
 
     await queue.restore(discovery, pages);
