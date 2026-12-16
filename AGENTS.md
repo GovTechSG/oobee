@@ -73,7 +73,7 @@ Keep source comments and contributor links aligned with that guide.
   dependency or a separate system installation. Run `npm run verify:sqlite` for
   runtime changes; it verifies file persistence and removes its temporary database.
 - `src/resume/savedScanConfiguration.ts` reserves a fresh destination, saves `scan-config.json`
-  and creates `working/` after new-scan validation. Never overwrite existing scan
+  and creates `temporary-scan-state/` after new-scan validation. Never overwrite existing scan
   state or automatically relocate an older scan's files.
 - `--checkpoint-dir auto` resolves to `checkpoints/` inside the generated results
   folder, including when a custom `-e` output root is used.
@@ -91,7 +91,10 @@ Keep source comments and contributor links aligned with that guide.
 - Retain three coordinated stores: `progress.sqlite` for accessibility outcomes,
   `crawlee-queues.json` for discovery work and `findings/<content-hash>.json` for
   complete per-page evaluations. Native Crawlee working storage is under
-  `working/crawlee/`; it is distinct from the portable queue export.
+  `temporary-scan-state/crawlee/`; it is distinct from the portable queue export.
+- `temporary-scan-state/` is local to the current attempt. Wrappers upload complete
+  published snapshots and the latest pointer. Restore rebuilds this temporary folder;
+  do not upload it or migrate surviving legacy `working/` folders automatically.
 - Checkpoints do not bundle browser profiles, login sessions, screenshots or DOM
   capture assets. Resume recreates browser resources through normal setup, so
   required authentication and external assets must be available again.
@@ -199,8 +202,11 @@ Keep source comments and contributor links aligned with that guide.
   Validate schemas, identity, safe paths, SQLite integrity/version, queue roles,
   pending order, manifest counts and every referenced findings hash before replacing
   working state. Newer working files are deliberately discarded.
+- The returned `LocalCheckpoint` uses `checkpointMetadata`, `discoveryQueueSnapshot`,
+  `pageProgressRecords`, `checkpointSnapshotDirectory` and `temporaryScanStateDirectory` for
+  its in-memory fields. Preserve the existing checkpoint files and JSON field names.
 - Prepare restoration in staging, rebuild fresh native queues without old locks,
-  and replace `working/` only after preparation succeeds. Reset native retry data
+  and replace `temporary-scan-state/` only after preparation succeeds. Reset native retry data
   and `rateLimitRetried`/`serverErrorRetried` flags while preserving request identity.
   Keep excluded work handled and retain saved successes.
 - For tracked navigation, capture main-document HTTP responses and use the captured

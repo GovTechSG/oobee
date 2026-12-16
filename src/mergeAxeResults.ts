@@ -456,7 +456,7 @@ const generateArtifacts = async (
   generateJsonFiles = false,
   preferredBrowser?: string,
   checkpointProgressTracker?: CheckpointProgressTracker,
-  checkpointDirectory = checkpointProgressTracker ? path.dirname(checkpointProgressTracker.workingDirectory) : undefined,
+  checkpointDirectory = checkpointProgressTracker ? path.dirname(checkpointProgressTracker.temporaryScanStateDirectory) : undefined,
 ) => {
   consoleLogger.info('Generating report artifacts');
 

@@ -16,7 +16,7 @@ import JSZip from 'jszip';
 
 async function fixture(t, { unfinishedDiscovery = false, initial = false, scanner = 'Website', fallback = false, reporting = false } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-restore-'));
-  const working = path.join(directory, 'working');
+  const working = path.join(directory, 'temporary-scan-state');
   let progress = await CheckpointProgressTracker.open('scan-001', working);
   const queueName = scanner === 'Intelligent' ? 'crawlIntelligent-sitemap' : scanner === 'LocalFile' ? 'crawlLocalFile' : scanner === 'Sitemap' ? 'crawlSitemap' : 'crawlDomain';
   const discoveryQueueName = scanner === 'Intelligent' ? 'crawlIntelligent-discovery' : undefined;
@@ -108,8 +108,8 @@ async function fixture(t, { unfinishedDiscovery = false, initial = false, scanne
     await restoreLocalCheckpoint(loaded);
     progress = await CheckpointProgressTracker.open('scan-001', working);
     discovery = await ScanDiscoveryQueue.open('scan-001', working, queueName, discoveryQueueName);
-    discovery.sitemapFetchSummary = loaded.discovery.sitemapFetchSummary;
-    discovery.intelligentCrawl = loaded.discovery.intelligentCrawl;
+    discovery.sitemapFetchSummary = loaded.discoveryQueueSnapshot.sitemapFetchSummary;
+    discovery.intelligentCrawl = loaded.discoveryQueueSnapshot.intelligentCrawl;
     return { progress, discovery };
   }
   return { directory, working, progress, discovery, restore, checkpoint };
@@ -125,10 +125,10 @@ test('restore uses the published state, retains findings and recovers pending na
   );
   const pointerBefore = await fs.readFile(path.join(directory, 'latest.json'), 'utf8');
   const loaded = await loadLocalCheckpoint(directory);
-  assert.equal(loaded.pages.filter(page => page.status === 'scanned').length, 2);
-  const retained = loaded.pages.filter(page => page.status === 'scanned');
+  assert.equal(loaded.pageProgressRecords.filter(page => page.status === 'scanned').length, 2);
+  const retained = loaded.pageProgressRecords.filter(page => page.status === 'scanned');
   const originals = await Promise.all(
-    retained.map(page => fs.readFile(path.join(loaded.directory, page.findings_file))),
+    retained.map(page => fs.readFile(path.join(loaded.checkpointSnapshotDirectory, page.findings_file))),
   );
   const restored = await restore(loaded);
   assert.equal(restored.progress.getPage(page3).status, 'pending');
@@ -156,14 +156,14 @@ test('restore uses the published state, retains findings and recovers pending na
     loaded.configuration,
     restored.progress,
     restored.discovery,
-    loaded.manifest.outcomeCount,
+    loaded.checkpointMetadata.outcomeCount,
   );
   await coordinator.initialize();
   assert.equal(await fs.readFile(path.join(directory, 'latest.json'), 'utf8'), pointerBefore);
   await coordinator.finish();
   const final = await loadLocalCheckpoint(directory);
-  assert.equal(final.manifest.outcomeCount, 2);
-  assert.equal(final.manifest.pages.scanned, 2);
+  assert.equal(final.checkpointMetadata.outcomeCount, 2);
+  assert.equal(final.checkpointMetadata.pages.scanned, 2);
 });
 
 for (const [scanner, selector] of [['Website', '2'], ['Sitemap', '1'], ['LocalFile', '5'], ['Intelligent', '4']])
@@ -252,7 +252,7 @@ test(`${scanner}: completed CLI resumes rebuild reports without crawling or chan
     const archive = await JSZip.loadAsync(await fs.readFile(path.join(config.reportDirectory, 'oobee-scan-results.zip')));
     assert.ok(Object.keys(archive.files).some(file => file.endsWith('report.html')));
     assert.ok(!Object.keys(archive.files).some(file => file.startsWith('checkpoints/')));
-    assert.equal(await fs.stat(path.join(scanDirectory, 'working')).catch(() => null), null);
+    assert.equal(await fs.stat(path.join(scanDirectory, 'temporary-scan-state')).catch(() => null), null);
     await fs.writeFile(path.join(config.reportDirectory, 'report.html'), 'Interrupted report write');
   }
 
@@ -319,20 +319,20 @@ test('sitemap checkpoints restore all pending seeds, saved successes and origina
   const loaded = await loadLocalCheckpoint(directory);
 
   assert.equal(loaded.configuration.scanOptions.scanner, 'Sitemap');
-  assert.equal(loaded.discovery.queues[0].name, 'crawlSitemap');
-  assert.equal(loaded.discovery.sitemapFetchSummary.totalLinksFetchedFromSitemaps, 4);
+  assert.equal(loaded.discoveryQueueSnapshot.queues[0].name, 'crawlSitemap');
+  assert.equal(loaded.discoveryQueueSnapshot.sitemapFetchSummary.totalLinksFetchedFromSitemaps, 4);
 
   const restored = await restore(loaded);
 
   assert.equal(restored.progress.getPages().filter(page => page.status === 'scanned').length, 2);
   assert.equal((await restored.discovery.queue.getInfo()).pendingRequestCount, 2);
 
-  const coordinator = new ScanCheckpointCoordinator(loaded.configuration, restored.progress, restored.discovery, loaded.manifest.outcomeCount);
+  const coordinator = new ScanCheckpointCoordinator(loaded.configuration, restored.progress, restored.discovery, loaded.checkpointMetadata.outcomeCount);
   await coordinator.finish();
   const next = await loadLocalCheckpoint(directory);
 
-  assert.deepEqual(next.discovery.sitemapFetchSummary, loaded.discovery.sitemapFetchSummary);
-  assert.equal(next.manifest.outcomeCount, 2);
+  assert.deepEqual(next.discoveryQueueSnapshot.sitemapFetchSummary, loaded.discoveryQueueSnapshot.sitemapFetchSummary);
+  assert.equal(next.checkpointMetadata.outcomeCount, 2);
 });
 
 test('invalid retained sitemap counts are refused before replacing working state', async t => {
@@ -342,7 +342,7 @@ test('invalid retained sitemap counts are refused before replacing working state
   } = await fixture(t, { scanner: 'Sitemap' });
 
   const loaded = await loadLocalCheckpoint(directory);
-  const queueFile = path.join(loaded.directory, 'crawlee-queues.json');
+  const queueFile = path.join(loaded.checkpointSnapshotDirectory, 'crawlee-queues.json');
   const queue = JSON.parse(await fs.readFile(queueFile, 'utf8'));
   queue.sitemapFetchSummary.totalLinksFetchedFromSitemaps = -1;
   await fs.writeFile(queueFile, JSON.stringify(queue));
@@ -367,7 +367,7 @@ test('initial checkpoint restores just the pending seed before any periodic publ
   const { directory, restore } = await fixture(t, { initial: true });
   const loaded = await loadLocalCheckpoint(directory);
   const restored = await restore(loaded);
-  assert.equal(loaded.manifest.outcomeCount, 0);
+  assert.equal(loaded.checkpointMetadata.outcomeCount, 0);
   assert.equal(
     (await restored.discovery.queue.fetchNextRequest()).url,
     loaded.configuration.entryUrl,
@@ -377,7 +377,7 @@ test('initial checkpoint restores just the pending seed before any periodic publ
 test('missing or invalid pending order is rejected before working state changes', async t => {
   const state = await fixture(t, { scanner: 'Sitemap' });
   const loaded = await loadLocalCheckpoint(state.directory);
-  const file = path.join(loaded.directory, 'crawlee-queues.json');
+  const file = path.join(loaded.checkpointSnapshotDirectory, 'crawlee-queues.json');
   const original = await fs.readFile(file, 'utf8');
   const snapshot = JSON.parse(original);
   const pending = snapshot.queues[0].pendingRequestIds;
@@ -411,10 +411,10 @@ test('a relocated checkpoint restores without any surviving working files', asyn
   const loaded = await loadLocalCheckpoint(fresh);
   assert.equal(loaded.configuration.checkpoint.directory, fresh);
   await restoreLocalCheckpoint(loaded);
-  const progress = await CheckpointProgressTracker.open('scan-001', loaded.workingDirectory);
+  const progress = await CheckpointProgressTracker.open('scan-001', loaded.temporaryScanStateDirectory);
   const discovery = await ScanDiscoveryQueue.open(
     'scan-001',
-    loaded.workingDirectory,
+    loaded.temporaryScanStateDirectory,
     'crawlDomain',
   );
   try {
@@ -424,12 +424,12 @@ test('a relocated checkpoint restores without any surviving working files', asyn
       loaded.configuration,
       progress,
       discovery,
-      loaded.manifest.outcomeCount,
+      loaded.checkpointMetadata.outcomeCount,
     );
     const pool = { currentConcurrency: 0, async pause() {}, resume() {}, async abort() {} };
     coordinator.recordOutcome(pool, () => true);
     await coordinator.finish();
-    assert.equal((await loadLocalCheckpoint(fresh)).manifest.outcomeCount, 3);
+    assert.equal((await loadLocalCheckpoint(fresh)).checkpointMetadata.outcomeCount, 3);
   } finally {
     await discovery.close();
     progress.close();
@@ -442,7 +442,7 @@ test('missing or corrupted findings are refused before working files or latest p
   const before = await fs.readFile(path.join(directory, 'latest.json'), 'utf8');
   const marker = path.join(working, 'keep-me.txt');
   await fs.writeFile(marker, 'newer working files');
-  const file = path.join(loaded.directory, loaded.pages[0].findings_file);
+  const file = path.join(loaded.checkpointSnapshotDirectory, loaded.pageProgressRecords[0].findings_file);
   const original = await fs.readFile(file);
   await fs.writeFile(file, '{}');
   await assert.rejects(loadLocalCheckpoint(directory), /Invalid saved findings/);
@@ -458,21 +458,21 @@ test('identity, unsupported formats, manifest counts and unsafe pointer paths ar
   const loaded = await loadLocalCheckpoint(directory);
 
   for (const name of ['scan-config.json', 'crawlee-queues.json', 'checkpoint.json']) {
-    const file = path.join(loaded.directory, name);
+    const file = path.join(loaded.checkpointSnapshotDirectory, name);
     const original = await fs.readFile(file, 'utf8');
     await fs.writeFile(file, JSON.stringify({ ...JSON.parse(original), schemaVersion: 99 }));
     await assert.rejects(loadLocalCheckpoint(directory), /Unsupported schema/);
     await fs.writeFile(file, original);
   }
-  const configurationFile = path.join(loaded.directory, 'scan-config.json');
+  const configurationFile = path.join(loaded.checkpointSnapshotDirectory, 'scan-config.json');
   const configurationBefore = await fs.readFile(configurationFile, 'utf8');
   for (const initialRunToken of ['../outside', '.', '..', undefined]) {
     await fs.writeFile(configurationFile, JSON.stringify({ ...loaded.configuration, initialRunToken }));
     await assert.rejects(loadLocalCheckpoint(directory), /Invalid saved report run token/);
   }
   await fs.writeFile(configurationFile, configurationBefore);
-  const manifestPath = path.join(loaded.directory, 'checkpoint.json');
-  await fs.writeFile(manifestPath, JSON.stringify({ ...loaded.manifest, findingsCount: 999 }));
+  const manifestPath = path.join(loaded.checkpointSnapshotDirectory, 'checkpoint.json');
+  await fs.writeFile(manifestPath, JSON.stringify({ ...loaded.checkpointMetadata, findingsCount: 999 }));
   await assert.rejects(loadLocalCheckpoint(directory), /counts/);
   const latestPath = path.join(directory, 'latest.json');
   const pointer = JSON.parse(await fs.readFile(latestPath, 'utf8'));
@@ -487,7 +487,7 @@ test('local sitemap checkpoints restore without the original source file', async
   const state = await fixture(t, { scanner: 'LocalFile' });
   const loaded = await loadLocalCheckpoint(state.directory);
   assert.equal(loaded.configuration.scanOptions.scanner, 'LocalFile');
-  assert.equal(loaded.discovery.queues[0].name, 'crawlLocalFile');
+  assert.equal(loaded.discoveryQueueSnapshot.queues[0].name, 'crawlLocalFile');
   const restored = await state.restore(loaded);
   assert.equal(restored.progress.getPages().filter(page => page.status === 'scanned').length, 2);
   assert.equal((await restored.discovery.queue.getInfo()).pendingRequestCount, 2);
@@ -528,14 +528,14 @@ test('inferred identity is still checked against every retained metadata store',
   const loaded = await loadLocalCheckpoint(state.directory);
 
   for (const name of ['checkpoint.json', 'scan-config.json', 'crawlee-queues.json']) {
-    const file = path.join(loaded.directory, name);
+    const file = path.join(loaded.checkpointSnapshotDirectory, name);
     const original = await fs.readFile(file, 'utf8');
     await fs.writeFile(file, JSON.stringify({ ...JSON.parse(original), scanId: 'different-scan' }));
     await assert.rejects(loadLocalCheckpoint(state.directory), /Scan ID mismatch/);
     await fs.writeFile(file, original);
   }
 
-  const database = new DatabaseSync(path.join(loaded.directory, 'progress.sqlite'));
+  const database = new DatabaseSync(path.join(loaded.checkpointSnapshotDirectory, 'progress.sqlite'));
 
   try {
     database.prepare('UPDATE scan_metadata SET scan_id = ?').run('different-scan');
@@ -562,17 +562,17 @@ test('inferred identity refuses malformed or absent IDs in the published pointer
 test('intelligent restore preserves the phase and sitemap plan, including domain-only fallback', async t => {
   const state = await fixture(t, { scanner: 'Intelligent' });
   const loaded = await loadLocalCheckpoint(state.directory);
-  assert.equal(loaded.discovery.intelligentCrawl.phase, 'sitemap');
-  assert.deepEqual(loaded.discovery.intelligentCrawl.sitemapUrls, ['https://example.com/sitemap.xml']);
+  assert.equal(loaded.discoveryQueueSnapshot.intelligentCrawl.phase, 'sitemap');
+  assert.deepEqual(loaded.discoveryQueueSnapshot.intelligentCrawl.sitemapUrls, ['https://example.com/sitemap.xml']);
   const restored = await state.restore(loaded);
-  assert.deepEqual((await restored.discovery.saveState()).intelligentCrawl, loaded.discovery.intelligentCrawl);
-  assert.deepEqual(loaded.discovery.queues.map(queue => queue.role), ['sitemap', 'discovery']);
+  assert.deepEqual((await restored.discovery.saveState()).intelligentCrawl, loaded.discoveryQueueSnapshot.intelligentCrawl);
+  assert.deepEqual(loaded.discoveryQueueSnapshot.queues.map(queue => queue.role), ['sitemap', 'discovery']);
   const fallbackState = await fixture(t, { scanner: 'Intelligent', fallback: true });
   const fallback = await loadLocalCheckpoint(fallbackState.directory);
-  assert.equal(fallback.discovery.intelligentCrawl.phase, 'domain');
-  assert.equal(fallback.discovery.queues[0].totalRequests, 0);
-  assert.equal(fallback.discovery.sitemapFetchSummary, undefined);
-  const file = path.join(fallback.directory, 'crawlee-queues.json');
+  assert.equal(fallback.discoveryQueueSnapshot.intelligentCrawl.phase, 'domain');
+  assert.equal(fallback.discoveryQueueSnapshot.queues[0].totalRequests, 0);
+  assert.equal(fallback.discoveryQueueSnapshot.sitemapFetchSummary, undefined);
+  const file = path.join(fallback.checkpointSnapshotDirectory, 'crawlee-queues.json');
   const snapshot = JSON.parse(await fs.readFile(file, 'utf8'));
   snapshot.intelligentCrawl.sitemapUrls = ['https://example.com/sitemap.xml'];
   await fs.writeFile(file, JSON.stringify(snapshot));
@@ -582,7 +582,7 @@ test('intelligent restore preserves the phase and sitemap plan, including domain
 test('missing and invalid intelligent phase metadata is rejected before replacing working files', async t => {
   const state = await fixture(t, { scanner: 'Intelligent' });
   const loaded = await loadLocalCheckpoint(state.directory);
-  const file = path.join(loaded.directory, 'crawlee-queues.json');
+  const file = path.join(loaded.checkpointSnapshotDirectory, 'crawlee-queues.json');
   const original = JSON.parse(await fs.readFile(file, 'utf8'));
   for (const intelligentCrawl of [undefined, null, { phase: 'other', sitemapUrls: [] },
     { phase: 'sitemap', sitemapUrls: [] }, { phase: 'domain', sitemapUrls: ['file:///tmp/local.xml'] }]) {
@@ -609,8 +609,8 @@ test('intelligent restore reopens sitemap failures in their own queue before dis
   discovery.intelligentCrawl.phase = 'domain';
   await checkpoint.finish();
   const loaded = await loadLocalCheckpoint(state.directory);
-  assert.equal(loaded.discovery.queues[0].pendingRequests, 0);
-  assert.equal(loaded.discovery.queues[1].pendingRequests, 1);
+  assert.equal(loaded.discoveryQueueSnapshot.queues[0].pendingRequests, 0);
+  assert.equal(loaded.discoveryQueueSnapshot.queues[1].pendingRequests, 1);
   const restored = await state.restore(loaded);
   const sitemapRequest = await restored.discovery.queue.fetchNextRequest();
   assert.equal(sitemapRequest.url, failedUrl);
@@ -622,7 +622,7 @@ test('intelligent restore reopens sitemap failures in their own queue before dis
 test('intelligent snapshots require two distinct queue names and correctly assigned roles', async t => {
   const state = await fixture(t, { scanner: 'Intelligent' });
   const loaded = await loadLocalCheckpoint(state.directory);
-  const file = path.join(loaded.directory, 'crawlee-queues.json');
+  const file = path.join(loaded.checkpointSnapshotDirectory, 'crawlee-queues.json');
   const original = JSON.parse(await fs.readFile(file, 'utf8'));
   for (const queues of [original.queues.slice(0, 1),
     original.queues.map(queue => ({ ...queue, role: 'discovery' })),

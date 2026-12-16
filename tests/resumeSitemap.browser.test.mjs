@@ -258,7 +258,7 @@ for (const localSitemap of [false, true]) test(
               if (interrupted) return;
               try {
                 if (
-                  rows(path.join(scanDirectory, 'working/progress.sqlite')).filter(
+                  rows(path.join(scanDirectory, 'temporary-scan-state/progress.sqlite')).filter(
                     page => page.status === 'scanned',
                   ).length >= 3
                 ) {
@@ -326,7 +326,7 @@ for (const localSitemap of [false, true]) test(
         assert.ok(interrupted, log);
         assert.notEqual(code, 0);
         assert.equal(
-          rows(path.join(scanDirectory, 'working/progress.sqlite'), false).filter(
+          rows(path.join(scanDirectory, 'temporary-scan-state/progress.sqlite'), false).filter(
             page => page.status === 'scanned',
           ).length,
           3,

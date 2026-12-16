@@ -113,7 +113,7 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
       },
     ];
     const dataset = path.join(directory, 'datasets', 'crawlee');
-    const working = path.join(directory, 'checkpoints', 'working');
+    const working = path.join(directory, 'checkpoints', 'temporary-scan-state');
     let progress = trackProgress
       ? await CheckpointProgressTracker.open('report-fixture', working)
       : undefined;

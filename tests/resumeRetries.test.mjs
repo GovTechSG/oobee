@@ -10,7 +10,7 @@ import { loadLocalCheckpoint, restoreLocalCheckpoint } from '../dist/resume/rest
 
 test('eligible failures recover on the third resume while exclusions and successful findings survive further resumes', async t => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-retry-state-'));
-  const working = path.join(directory, 'working');
+  const working = path.join(directory, 'temporary-scan-state');
   const scanId = 'retry-state';
   let progress = await CheckpointProgressTracker.open(scanId, working);
   let discovery = await ScanDiscoveryQueue.open(scanId, working, 'crawlDomain');
@@ -86,12 +86,12 @@ test('eligible failures recover on the third resume while exclusions and success
   await coordinator.finish();
   for (let resume = 1; resume <= 4; resume++) {
     const loaded = await loadLocalCheckpoint(directory);
-    const retained = loaded.pages.filter(page => page.status === 'scanned');
+    const retained = loaded.pageProgressRecords.filter(page => page.status === 'scanned');
     const originals = new Map(
       await Promise.all(
         retained.map(async page => [
           page.url,
-          await fs.readFile(path.join(loaded.directory, page.findings_file)),
+          await fs.readFile(path.join(loaded.checkpointSnapshotDirectory, page.findings_file)),
         ]),
       ),
     );
@@ -116,7 +116,7 @@ test('eligible failures recover on the third resume while exclusions and success
       loaded.configuration,
       progress,
       discovery,
-      loaded.manifest.outcomeCount,
+      loaded.checkpointMetadata.outcomeCount,
     );
     await nextCoordinator.initialize();
     for (
@@ -146,14 +146,14 @@ test('eligible failures recover on the third resume while exclusions and success
     }
     await nextCoordinator.finish();
     const saved = await loadLocalCheckpoint(directory);
-    assert.equal(saved.manifest.pages.scanned, resume < 3 ? 1 : eligible.size + 1);
-    assert.equal(saved.manifest.pages.excluded, exclusions.size);
-    assert.equal(saved.manifest.outcomeCount, loaded.manifest.outcomeCount + pending.length);
+    assert.equal(saved.checkpointMetadata.pages.scanned, resume < 3 ? 1 : eligible.size + 1);
+    assert.equal(saved.checkpointMetadata.pages.excluded, exclusions.size);
+    assert.equal(saved.checkpointMetadata.outcomeCount, loaded.checkpointMetadata.outcomeCount + pending.length);
     for (const page of retained) {
       const current = progress.getPage(page.url);
       assert.deepEqual(current, page);
       assert.deepEqual(
-        await fs.readFile(path.join(saved.directory, current.findings_file)),
+        await fs.readFile(path.join(saved.checkpointSnapshotDirectory, current.findings_file)),
         originals.get(page.url),
       );
     }

@@ -82,7 +82,7 @@ results/20261211_165351_example.com_289/
         crawlee-queues.json
         findings/
           <hash>.json
-    working/
+    temporary-scan-state/
       progress.sqlite
       crawlee-queues.json
       crawlee/
@@ -102,9 +102,15 @@ results/20261211_165351_example.com_289/
 
 `scan-config.json` records the scan ID, creation time, original scanner and CLI settings, effective browser and page limit, resolved entry URL, initial run token, concrete report directory and checkpoint location/interval. The existing scan and report generation continue normally; reports still use their existing results directory.
 
-`working/progress.sqlite` tracks known URLs as `pending`, `in_progress`, `scanned`, `failed` or `excluded`, including navigation attempt counts, actual HTTP status, reason and findings reference. Domain discovery adds URLs as they become known; it does not know every URL at startup. HTTP failures such as 403, 404, 429 and 500 are recorded as failed; HTTP 410 is excluded. Policy exclusions, such as unsupported content, remain separate from HTTP failures.
+`temporary-scan-state/` holds the local files used during the current scan attempt.
+At each checkpoint, Oobee copies the required state into `checkpoint.snapshots/`.
+Cloud wrappers upload the published snapshot and latest pointer; they do not need
+to upload `temporary-scan-state/`. Resume rebuilds this folder from the selected
+published snapshot. Existing `working/` folders are not moved automatically.
 
-`working/findings/<hash>.json` retains one page's axe result payload, including passed results, with its scan ID, URL, resolved URL and scan time. Oobee finishes writing the JSON before SQLite marks the page scanned. SQLite references identify the accepted findings; files without a reference are not accepted page results. Failed pages have no successful findings reference.
+`temporary-scan-state/progress.sqlite` tracks known URLs as `pending`, `in_progress`, `scanned`, `failed` or `excluded`, including navigation attempt counts, actual HTTP status, reason and findings reference. Domain discovery adds URLs as they become known; it does not know every URL at startup. HTTP failures such as 403, 404, 429 and 500 are recorded as failed; HTTP 410 is excluded. Policy exclusions, such as unsupported content, remain separate from HTTP failures.
+
+`temporary-scan-state/findings/<hash>.json` retains one page's axe result payload, including passed results, with its scan ID, URL, resolved URL and scan time. Oobee finishes writing the JSON before SQLite marks the page scanned. SQLite references identify the accepted findings; files without a reference are not accepted page results. Failed pages have no successful findings reference.
 
 For checkpoint-enabled scans, these accepted findings are also the input to
 `generateArtifacts()`. New successes and retained results are not copied into
@@ -113,9 +119,9 @@ rows, including passed findings; missing accepted files stop report generation.
 Ordinary scans continue writing and reading their existing Crawlee dataset.
 Crawlee may still create empty dataset/metadata folders during setup.
 
-`working/crawlee/` contains Crawlee's native discovery queue, persisted as requests are added and processed. The caller supplies the queue name: Website uses `crawlDomain`, and Sitemap uses `crawlSitemap`. It is separate from the existing report dataset, so normal results-folder cleanup does not remove this queue. Each request retains its URL, unique key, label/user data, retries and handled marker.
+`temporary-scan-state/crawlee/` contains Crawlee's native discovery queue, persisted as requests are added and processed. The caller supplies the queue name: Website uses `crawlDomain`, and Sitemap uses `crawlSitemap`. It is separate from the existing report dataset, so normal results-folder cleanup does not remove this queue. Each request retains its URL, unique key, label/user data, retries and handled marker.
 
-`working/crawlee-queues.json` is a readable export refreshed during checkpoint publication: after the starting URL is queued, at periodic crawl boundaries and when the crawl ends. It includes queue counts and request records tagged `pending` or `handled`. These are Crawlee work states: a handled request can have failed its accessibility scan, and a pending request can already have saved findings while discovery is unfinished. Separate retry requests can share a URL, so queue counts can differ from SQLite's unique-URL counts.
+`temporary-scan-state/crawlee-queues.json` is a readable export refreshed during checkpoint publication: after the starting URL is queued, at periodic crawl boundaries and when the crawl ends. It includes queue counts and request records tagged `pending` or `handled`. These are Crawlee work states: a handled request can have failed its accessibility scan, and a pending request can already have saved findings while discovery is unfinished. Separate retry requests can share a URL, so queue counts can differ from SQLite's unique-URL counts.
 
 Its `schemaVersion: 1` identifies our exported queue format, independently of the SQLite schema version, Crawlee version and Oobee version. During development, the format remains version 1 and requires saved pending-request order. Start fresh scans when the development format changes; backward compatibility is deferred until production release. Unsupported schema versions are rejected.
 
@@ -151,7 +157,7 @@ To inspect the exported queue after a scan:
 ```shell
 node --input-type=module -e "
   import { readFileSync } from 'node:fs';
-  const state = JSON.parse(readFileSync('./results/20261211_165351_example.com_289/checkpoints/working/crawlee-queues.json', 'utf8'));
+  const state = JSON.parse(readFileSync('./results/20261211_165351_example.com_289/checkpoints/temporary-scan-state/crawlee-queues.json', 'utf8'));
   console.table(state.queues.flatMap(queue => queue.requests.map(item => ({
     url: item.request.url,
     queueState: item.state,
@@ -165,7 +171,7 @@ To inspect progress after a scan (no separate SQLite CLI installation needed):
 ```shell
 node --input-type=module -e "
   import { DatabaseSync } from 'node:sqlite';
-  const db = new DatabaseSync('./results/20261211_165351_example.com_289/checkpoints/working/progress.sqlite', { readOnly: true });
+  const db = new DatabaseSync('./results/20261211_165351_example.com_289/checkpoints/temporary-scan-state/progress.sqlite', { readOnly: true });
   console.table(db.prepare('SELECT url, status, attempts, http_status, findings_file FROM pages').all());
   db.close();
 "
@@ -301,7 +307,7 @@ a fresh explicit destination groups reports and a `checkpoints/` child together.
 The flow is:
 
 1. Read `latest.json` and validate the referenced checkpoint's identity, supported schema versions, SQLite integrity, queue/count consistency and each referenced findings file's content hash.
-2. If the retained successful count has reached the saved page limit, regenerate reports directly from its saved findings without running a crawler, checking website connectivity, changing working state or publishing another checkpoint. The PDF writer still launches its reporting browser. Otherwise prepare a fresh working directory from that checkpoint. Rebuild the native Crawlee queue through its public API, without restoring stale request locks. Only replace `working/` after preparation succeeds. Existing snapshots and the latest pointer stay unchanged during restoration.
+2. If the retained successful count has reached the saved page limit, regenerate reports directly from its saved findings without running a crawler, checking website connectivity, changing working state or publishing another checkpoint. The PDF writer still launches its reporting browser. Otherwise prepare a fresh working directory from that checkpoint. Rebuild the native Crawlee queue through its public API, without restoring stale request locks. Only replace `temporary-scan-state/` after preparation succeeds. Existing snapshots and the latest pointer stay unchanged during restoration.
 3. Load successful page summaries and skip their axe scans; reports read the saved findings directly. Continue pending/interrupted requests and eligible failed URLs. Excluded URLs, including HTTP 410, stay excluded. A successful page with unfinished discovery can be visited to discover links without repeating axe.
 4. Enforce the original successful-page limit across retained and new successes. Continue checkpoint outcome counts from the restored checkpoint; discovery-only visits do not add outcomes. New periodic/final checkpoints retain all accepted findings.
 5. Generate reports through the existing pipeline, including retained and newly successful pages.
@@ -324,7 +330,7 @@ upload the regenerated reports normally. The website and original XML/TXT sitema
 are not needed. A browser remains required to render the PDF.
 
 This reporting path reads the published SQLite database without modifying it. It
-does not restore `working/`, retry failed pages, advance `latest.json`, create a
+does not restore `temporary-scan-state/`, retry failed pages, advance `latest.json`, create a
 new checkpoint or add active scan time. Report dates come from the saved scan
 start and selected checkpoint creation time. Missing or corrupt checkpoint
 findings cause an error before reporting starts. Report-generation failures exit
@@ -419,7 +425,7 @@ The checkpoint interval counts outcomes, including failed attempts and retries;
 `C140` can therefore coexist with a 100-successful-page limit. Use `checkpoint.json`
 or SQLite to distinguish successful pages, failures, pending work and exclusions.
 
-Deferred restore optimization: benchmark restore time and total findings size with 1,000+ pages. Consider validating and copying each findings JSON into staging in a single source-file read to reduce disk I/O. Retain the current checks and ensure every referenced findings file is validated before replacing `working/`.
+Deferred restore optimization: benchmark restore time and total findings size with 1,000+ pages. Consider validating and copying each findings JSON into staging in a single source-file read to reduce disk I/O. Retain the current checks and ensure every referenced findings file is validated before replacing `temporary-scan-state/`.
 
 Deferred correctness work: revisit large-data handling for both resumed reports
 and independent result merging.

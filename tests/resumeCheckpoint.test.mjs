@@ -12,7 +12,7 @@ import { consoleLogger } from '../dist/logs.js';
 
 async function fixture(t, interval = 2, intelligent = false) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-checkpoint-'));
-  const working = path.join(directory, 'working');
+  const working = path.join(directory, 'temporary-scan-state');
   const progress = await CheckpointProgressTracker.open('scan-001', working);
   const discovery = await ScanDiscoveryQueue.open('scan-001', working, intelligent ? 'sitemap' : 'crawlDomain', intelligent ? 'discovery' : undefined);
   const configuration = {

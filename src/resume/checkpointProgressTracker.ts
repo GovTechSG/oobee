@@ -34,7 +34,7 @@ export class CheckpointProgressTracker {
   private constructor(
     private readonly database: DatabaseSync,
     private readonly scanId: string,
-    readonly workingDirectory: string,
+    readonly temporaryScanStateDirectory: string,
   ) {}
 
   failure: Error | undefined;
@@ -63,9 +63,9 @@ export class CheckpointProgressTracker {
     }
   }
 
-  static async open(scanId: string, workingDirectory: string): Promise<CheckpointProgressTracker> {
-    await mkdir(path.join(workingDirectory, 'findings'), { recursive: true, mode: 0o700 });
-    const database = new DatabaseSync(path.join(workingDirectory, 'progress.sqlite'));
+  static async open(scanId: string, temporaryScanStateDirectory: string): Promise<CheckpointProgressTracker> {
+    await mkdir(path.join(temporaryScanStateDirectory, 'findings'), { recursive: true, mode: 0o700 });
+    const database = new DatabaseSync(path.join(temporaryScanStateDirectory, 'progress.sqlite'));
     try {
       const version = database.prepare('PRAGMA user_version').get()?.user_version;
       if (version !== 0 && version !== 1) {
@@ -112,7 +112,7 @@ export class CheckpointProgressTracker {
       database.prepare('INSERT OR IGNORE INTO scan_metadata (scan_id) VALUES (?)').run(scanId);
       database.exec('PRAGMA user_version = 1');
 
-      const tracker = new CheckpointProgressTracker(database, scanId, workingDirectory);
+      const tracker = new CheckpointProgressTracker(database, scanId, temporaryScanStateDirectory);
       tracker.retainedDurationMs = Number(database.prepare('SELECT active_duration_ms FROM scan_metadata').get()?.active_duration_ms ?? 0);
 
       return tracker;
@@ -181,7 +181,7 @@ export class CheckpointProgressTracker {
       })}\n`;
       const digest = createHash('sha256').update(payload).digest('hex');
       const findingsFile = `findings/${digest}.json`;
-      const destination = path.join(this.workingDirectory, findingsFile);
+      const destination = path.join(this.temporaryScanStateDirectory, findingsFile);
       temporaryPath = `${destination}.${randomUUID()}.tmp`;
       const handle = await open(temporaryPath, 'wx', 0o600);
       try {
@@ -304,7 +304,7 @@ export class CheckpointProgressTracker {
       throw new Error(`Invalid saved findings reference for ${page.url}`);
     }
 
-    const payload = JSON.parse(await readFile(path.join(this.workingDirectory, page.findings_file), 'utf8'));
+    const payload = JSON.parse(await readFile(path.join(this.temporaryScanStateDirectory, page.findings_file), 'utf8'));
     if (
       payload.schemaVersion !== 1 ||
       payload.scanId !== this.scanId ||

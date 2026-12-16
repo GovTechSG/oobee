@@ -121,7 +121,7 @@ for (const customOutput of [false, true]) {
     const checkpointDirectory = path.join(reportDirectory, 'checkpoints');
     assert.deepEqual(state.configuration.checkpoint, { kind: 'local', directory: checkpointDirectory });
     assert.equal(state.configurationPath, path.join(checkpointDirectory, 'scan-config.json'));
-    assert.equal(state.workingDirectory, path.join(checkpointDirectory, 'working'));
+    assert.equal(state.temporaryScanStateDirectory, path.join(checkpointDirectory, 'temporary-scan-state'));
     assert.equal(state.configuration.reportDirectory, reportDirectory);
     assert.equal(await fs.readFile(path.join(reportDirectory, 'existing-report.txt'), 'utf8'), 'keep');
     await assert.rejects(initializeScanState(request, answers, data, 'test'), /already exists/);
@@ -136,7 +136,7 @@ test('an explicit new-scan directory groups reports and checkpoints without a ge
   assert.equal(state.configuration.reportDirectory, reportDirectory);
   assert.equal(getStoragePath(data.randomToken), reportDirectory);
   assert.equal(state.configuration.checkpoint.directory, path.join(reportDirectory, 'checkpoints'));
-  assert.equal(state.workingDirectory, path.join(reportDirectory, 'checkpoints', 'working'));
+  assert.equal(state.temporaryScanStateDirectory, path.join(reportDirectory, 'checkpoints', 'temporary-scan-state'));
   assert.equal(await fs.stat(path.join(directory, 'results', data.randomToken)).catch(() => null), null);
   await fs.writeFile(path.join(state.configuration.checkpoint.directory, 'latest.json'), '{}');
   for (const input of [reportDirectory, state.configuration.checkpoint.directory]) {
@@ -154,7 +154,7 @@ test('an explicit report override preserves the separate checkpoint directory us
   constants.exportDirectory = reportDirectory;
   const state = await initializeScanState(request, { ...answers, exportDirectory: outputRoot }, data, 'test');
   assert.equal(state.configuration.checkpoint.directory, request.checkpoint.directory);
-  assert.equal(state.workingDirectory, path.join(request.checkpoint.directory, 'working'));
+  assert.equal(state.temporaryScanStateDirectory, path.join(request.checkpoint.directory, 'temporary-scan-state'));
   assert.equal(state.configuration.reportDirectory, reportDirectory);
   assert.equal(getStoragePath(data.randomToken), reportDirectory);
 });
@@ -329,15 +329,15 @@ test('saved configuration survives reopening and uses effective scan settings', 
   }
   assert.deepEqual(answers, originalAnswers);
   assert.deepEqual((await fs.readdir(request.checkpoint.directory)).sort(), ['checkpoints']);
-  assert.deepEqual((await fs.readdir(state.configuration.checkpoint.directory)).sort(), ['scan-config.json', 'working']);
-  assert.deepEqual(await fs.readdir(state.workingDirectory), []);
+  assert.deepEqual((await fs.readdir(state.configuration.checkpoint.directory)).sort(), ['scan-config.json', 'temporary-scan-state']);
+  assert.deepEqual(await fs.readdir(state.temporaryScanStateDirectory), []);
 });
 
 test('another start cannot overwrite existing configuration or working files', async t => {
   const { request, answers, data } = await fixture(t);
   const first = await initializeScanState(request, answers, data, 'test-version');
   const before = await fs.readFile(first.configurationPath, 'utf8');
-  const findingsPath = path.join(first.workingDirectory, 'retained.json');
+  const findingsPath = path.join(first.temporaryScanStateDirectory, 'retained.json');
   await fs.writeFile(findingsPath, 'retained findings');
   await assert.rejects(
     initializeScanState({ ...request, scanId: 'different-scan' }, answers, data, 'test-version'),

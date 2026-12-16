@@ -217,7 +217,7 @@ export class ScanCheckpointCoordinator {
       for (const file of findings) {
         const target = path.join(staging, file);
         await copyFile(
-          path.join(this.progress.workingDirectory, file),
+          path.join(this.progress.temporaryScanStateDirectory, file),
           target,
           constants.COPYFILE_EXCL,
         );

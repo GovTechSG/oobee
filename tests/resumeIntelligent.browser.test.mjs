@@ -236,7 +236,7 @@ test(
               try {
                 const ready =
                   phase === 0
-                    ? rows(path.join(scanDirectory, 'working/progress.sqlite')).filter(
+                    ? rows(path.join(scanDirectory, 'temporary-scan-state/progress.sqlite')).filter(
                         (page) => page.status === 'scanned',
                       ).length >= 3
                     : await snapshot(scanDirectory).then(

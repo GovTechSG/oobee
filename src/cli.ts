@@ -289,7 +289,7 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
   // Replacement tasks need not recreate the previous attempt's source XML/TXT.
   const canReuseSavedLocalSitemap =
     restoredCheckpoint?.configuration.scanOptions.scanner === ScannerTypes.LOCALFILE &&
-    Boolean(restoredCheckpoint.discovery.sitemapFetchSummary);
+    Boolean(restoredCheckpoint.discoveryQueueSnapshot.sitemapFetchSummary);
 
   const res = canReuseSavedLocalSitemap ?
     {
@@ -361,8 +361,11 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
 
         state = {
           configuration: restoredCheckpoint.configuration,
-          configurationPath: path.join(restoredCheckpoint.directory, 'scan-config.json'),
-          workingDirectory: restoredCheckpoint.workingDirectory,
+          configurationPath: path.join(
+            restoredCheckpoint.checkpointSnapshotDirectory,
+            'scan-config.json',
+          ),
+          temporaryScanStateDirectory: restoredCheckpoint.temporaryScanStateDirectory,
         };
       } else if (resumeRequest.mode === ResumeScanRequestMode.StartNewScan) {
         state = await initializeScanState(resumeRequest, argvs, data, appVersion);
@@ -373,22 +376,22 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
       const {
         configuration,
         configurationPath,
-        workingDirectory,
+        temporaryScanStateDirectory,
       } = state;
 
       const { CheckpointProgressTracker } = await import('./resume/checkpointProgressTracker.js');
 
       data.checkpointProgressTracker = await CheckpointProgressTracker.open(
         configuration.scanId,
-        workingDirectory,
+        temporaryScanStateDirectory,
       );
 
       const { ScanDiscoveryQueue } = await import('./resume/scanDiscoveryQueue.js');
 
       data.scanDiscovery = await ScanDiscoveryQueue.open(
         configuration.scanId,
-        workingDirectory,
-        restoredCheckpoint?.discovery.queues[0].name ??
+        temporaryScanStateDirectory,
+        restoredCheckpoint?.discoveryQueueSnapshot.queues[0].name ??
           (configuration.scanOptions.scanner === ScannerTypes.INTELLIGENT
             ? 'crawlIntelligent-sitemap'
             : configuration.scanOptions.scanner === ScannerTypes.LOCALFILE
@@ -397,12 +400,14 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
                 ? 'crawlSitemap'
                 : 'crawlDomain'),
         configuration.scanOptions.scanner === ScannerTypes.INTELLIGENT
-          ? restoredCheckpoint?.discovery.queues[1]?.name ?? 'crawlIntelligent-discovery'
+          ? restoredCheckpoint?.discoveryQueueSnapshot.queues[1]?.name ?? 'crawlIntelligent-discovery'
           : undefined,
       );
 
-      data.scanDiscovery.sitemapFetchSummary = restoredCheckpoint?.discovery.sitemapFetchSummary;
-      data.scanDiscovery.intelligentCrawl = restoredCheckpoint?.discovery.intelligentCrawl;
+      data.scanDiscovery.sitemapFetchSummary =
+        restoredCheckpoint?.discoveryQueueSnapshot.sitemapFetchSummary;
+      data.scanDiscovery.intelligentCrawl =
+        restoredCheckpoint?.discoveryQueueSnapshot.intelligentCrawl;
 
       const { ScanCheckpointCoordinator } = await import('./resume/scanCheckpointCoordinator.js');
 
@@ -410,7 +415,7 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
         configuration,
         data.checkpointProgressTracker,
         data.scanDiscovery,
-        restoredCheckpoint?.manifest.outcomeCount,
+        restoredCheckpoint?.checkpointMetadata.outcomeCount,
       );
 
       consoleLogger.info(
@@ -421,7 +426,7 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
 
       consoleLogger.info(
         `Checkpoint storage ready: scanId=${configuration.scanId}, configurationPath=${configurationPath}, ` +
-        `workingDirectory=${workingDirectory}, progressDatabasePath=${path.join(workingDirectory, 'progress.sqlite')}, ` +
+        `temporaryScanStateDirectory=${temporaryScanStateDirectory}, progressDatabasePath=${path.join(temporaryScanStateDirectory, 'progress.sqlite')}, ` +
         `discoveryStorageDirectory=${data.scanDiscovery.storageDirectory}, discoveryStatePath=${data.scanDiscovery.statePath}.`,
       );
     } catch (error) {
@@ -512,7 +517,7 @@ if (resumeRequest?.mode === ResumeScanRequestMode.ResumeScan) {
       restoredCheckpoint.configuration,
     );
 
-    const savedSuccessfulPages = restoredCheckpoint.manifest.pages.scanned;
+    const savedSuccessfulPages = restoredCheckpoint.checkpointMetadata.pages.scanned;
     const successfulPageLimit = restoredCheckpoint.configuration.scanOptions.maxpages;
 
     if (savedSuccessfulPages >= successfulPageLimit) {

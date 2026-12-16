@@ -15,7 +15,7 @@ export async function generateReportsFromCheckpoint(
   outputRoot?: string,
   nameEmail?: string,
 ): Promise<string> {
-  const { configuration, manifest, directory } = checkpoint;
+  const { configuration, checkpointMetadata, checkpointSnapshotDirectory } = checkpoint;
   const options = configuration.scanOptions;
   const randomToken = configuration.initialRunToken;
   const reportDirectory = outputRoot
@@ -31,12 +31,15 @@ export async function generateReportsFromCheckpoint(
   const previousStorageDirectory = process.env.CRAWLEE_STORAGE_DIR;
   const previousWebsiteTag = process.env.OOBEE_TAGGED_WEBSITE;
   const previousLanguage = getLanguage();
-  const progress = CheckpointProgressTracker.openReadOnly(configuration.scanId, directory);
+  const progress = CheckpointProgressTracker.openReadOnly(
+    configuration.scanId,
+    checkpointSnapshotDirectory,
+  );
 
   try {
     constants.exportDirectory = reportDirectory;
     constants.cliZipFileName = 'oobee-scan-results.zip';
-    constants.sitemapFetchedLinks = checkpoint.discovery.sitemapFetchSummary ?? null;
+    constants.sitemapFetchedLinks = checkpoint.discoveryQueueSnapshot.sitemapFetchSummary ?? null;
     process.env.CRAWLEE_STORAGE_DIR = reportDirectory;
 
     if (options.websiteTag) {
@@ -69,7 +72,7 @@ export async function generateReportsFromCheckpoint(
     }
 
     consoleLogger.info(
-      `Regenerating checkpoint reports: scanId=${configuration.scanId}, checkpointId=${manifest.checkpointId}, ` +
+      `Regenerating checkpoint reports: scanId=${configuration.scanId}, checkpointId=${checkpointMetadata.checkpointId}, ` +
       `scanned=${pagesScanned.length}, reportDirectory=${reportDirectory}; no pages will be scanned.`,
     );
 
@@ -89,7 +92,7 @@ export async function generateReportsFromCheckpoint(
       undefined,
       {
         startTime: progress.getScanStartedAt() ?? new Date(configuration.createdAt),
-        endTime: new Date(manifest.createdAt),
+        endTime: new Date(checkpointMetadata.createdAt),
         deviceChosen: options.deviceChosen,
         isIncludeScreenshots: options.additional !== 'none',
         isAllowSubdomains: options.strategy,
@@ -110,7 +113,7 @@ export async function generateReportsFromCheckpoint(
       throw new Error('Checkpoint report recovery failed: summary.pdf was not generated. Check the PDF browser logs.');
     }
     consoleLogger.info(
-      `Checkpoint reports generated: scanId=${configuration.scanId}, checkpointId=${manifest.checkpointId}, ` +
+      `Checkpoint reports generated: scanId=${configuration.scanId}, checkpointId=${checkpointMetadata.checkpointId}, ` +
       `activeScanDurationMs=${progress.getActiveScanDurationMs()}, reportDirectory=${reportDirectory}.`,
     );
     return getStoragePath(randomToken);

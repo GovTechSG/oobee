@@ -63,21 +63,21 @@ export class ScanDiscoveryQueue {
     private readonly storage: MemoryStorage,
     private readonly scanId: string,
     private readonly queueName: string,
-    workingDirectory: string,
+    temporaryScanStateDirectory: string,
     readonly discoveryQueue?: RequestQueue,
     private readonly discoveryQueueName?: string,
   ) {
-    this.storageDirectory = path.join(workingDirectory, 'crawlee');
-    this.statePath = path.join(workingDirectory, 'crawlee-queues.json');
+    this.storageDirectory = path.join(temporaryScanStateDirectory, 'crawlee');
+    this.statePath = path.join(temporaryScanStateDirectory, 'crawlee-queues.json');
   }
 
-  static async open(scanId: string, workingDirectory: string, queueName: string,
+  static async open(scanId: string, temporaryScanStateDirectory: string, queueName: string,
     discoveryQueueName?: string): Promise<ScanDiscoveryQueue> {
     if (discoveryQueueName === queueName) {
       throw new Error('Intelligent queues must have distinct names.');
     }
 
-    const storageDirectory = path.join(workingDirectory, 'crawlee');
+    const storageDirectory = path.join(temporaryScanStateDirectory, 'crawlee');
     await mkdir(storageDirectory, { recursive: true, mode: 0o700 });
     const storage = new ResumeMemoryStorage({
       localDataDirectory: storageDirectory,
@@ -97,7 +97,7 @@ export class ScanDiscoveryQueue {
       storage,
       scanId,
       queueName,
-      workingDirectory,
+      temporaryScanStateDirectory,
       discoveryQueue,
       discoveryQueueName
     );

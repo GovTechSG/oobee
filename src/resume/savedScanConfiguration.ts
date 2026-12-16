@@ -43,7 +43,7 @@ export async function initializeScanState(
   const scanDirectory = checkpoint.directory;
   const reservationDirectory = explicitResultsDirectory ?? scanDirectory;
   const configurationPath = path.join(scanDirectory, 'scan-config.json');
-  const workingDirectory = path.join(scanDirectory, 'working');
+  const temporaryScanStateDirectory = path.join(scanDirectory, 'temporary-scan-state');
 
   await mkdir(path.dirname(reservationDirectory), { recursive: true });
   try {
@@ -90,12 +90,12 @@ export async function initializeScanState(
     },
   };
 
-  await mkdir(workingDirectory, { mode: 0o700 });
+  await mkdir(temporaryScanStateDirectory, { mode: 0o700 });
   await writeFile(configurationPath, `${JSON.stringify(configuration, null, 2)}\n`, {
     flag: 'wx',
     mode: 0o600,
   });
   if (explicitResultsDirectory) constants.exportDirectory = reportDirectory;
 
-  return { configuration, configurationPath, workingDirectory };
+  return { configuration, configurationPath, temporaryScanStateDirectory };
 }

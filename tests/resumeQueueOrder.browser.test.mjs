@@ -225,7 +225,7 @@ test(
               try {
                 scanDirectory ??= await generatedCheckpointDirectory(reports);
                 if (
-                  readPages(path.join(scanDirectory, 'working/progress.sqlite')).filter(
+                  readPages(path.join(scanDirectory, 'temporary-scan-state/progress.sqlite')).filter(
                     page => page.status === 'scanned',
                   ).length >= 3
                 ) {
