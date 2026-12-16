@@ -152,6 +152,9 @@ Keep source comments and contributor links aligned with that guide.
 - Use `RESUME_SCHEMA_VERSION` in `src/resume/resumeSchemaVersion.ts` for all resume
   JSON version declarations, writers and validation. Version the JSON bundle together
   and reject unsupported versions; SQLite's schema version remains separate.
+- Use `RESUME_SQLITE_SCHEMA_VERSION` for SQLite `user_version` writes and checks.
+  Opening a tracking database also accepts `UNVERSIONED_SQLITE_SCHEMA_VERSION` (`0`);
+  published checkpoint restore requires the current SQLite schema version.
 - Restoring scheduling order does not guarantee completion order under concurrency.
   Discovery visits read the website's current links; undiscovered links that have
   disappeared cannot be reconstructed from the checkpoint. Preserve the saved

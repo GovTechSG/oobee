@@ -8,7 +8,7 @@ import { ScanDiscoveryQueue, type DiscoveryQueueSnapshot } from './scanDiscovery
 import type { CheckpointManifest, LatestCheckpoint } from './scanCheckpointCoordinator.js';
 import type { PageProgress, PageProgressStatus } from './checkpointProgressTracker.js';
 import type { SavedScanConfiguration } from './savedScanConfiguration.js';
-import { RESUME_SCHEMA_VERSION } from './resumeSchemaVersion.js';
+import { RESUME_SCHEMA_VERSION, RESUME_SQLITE_SCHEMA_VERSION } from './resumeSchemaVersion.js';
 
 export type LocalCheckpoint = {
   configuration: SavedScanConfiguration;
@@ -412,7 +412,7 @@ function readAndValidateProgressDatabase(
     const metadata = database.prepare('SELECT * FROM scan_metadata').get();
 
     const hasInvalidProgressDatabase =
-      database.prepare('PRAGMA user_version').get()?.user_version !== 1 ||
+      database.prepare('PRAGMA user_version').get()?.user_version !== RESUME_SQLITE_SCHEMA_VERSION ||
       database.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok' ||
       metadata?.scan_id !== scanId ||
       (metadata.active_duration_ms !== undefined &&

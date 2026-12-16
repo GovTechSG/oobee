@@ -3,7 +3,11 @@ import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { performance } from 'node:perf_hooks';
-import { RESUME_SCHEMA_VERSION } from './resumeSchemaVersion.js';
+import {
+  RESUME_SCHEMA_VERSION,
+  RESUME_SQLITE_SCHEMA_VERSION,
+  UNVERSIONED_SQLITE_SCHEMA_VERSION,
+} from './resumeSchemaVersion.js';
 
 export type PageProgressStatus = 'pending' | 'in_progress' | 'scanned' | 'failed' | 'excluded';
 
@@ -73,10 +77,13 @@ export class CheckpointProgressTracker {
     const database = new DatabaseSync(path.join(temporaryScanStateDirectory, 'progress.sqlite'));
 
     try {
-      const version = database.prepare('PRAGMA user_version').get()?.user_version;
+      const databaseSchemaVersion = database.prepare('PRAGMA user_version').get()?.user_version;
+      const isSupportedDatabaseSchemaVersion =
+        databaseSchemaVersion === UNVERSIONED_SQLITE_SCHEMA_VERSION ||
+        databaseSchemaVersion === RESUME_SQLITE_SCHEMA_VERSION;
 
-      if (version !== 0 && version !== 1) {
-        throw new Error(`Unsupported progress database schema: ${version}`);
+      if (!isSupportedDatabaseSchemaVersion) {
+        throw new Error(`Unsupported progress database schema: ${databaseSchemaVersion}`);
       }
 
       database.exec(`
@@ -121,7 +128,7 @@ export class CheckpointProgressTracker {
       }
 
       database.prepare('INSERT OR IGNORE INTO scan_metadata (scan_id) VALUES (?)').run(scanId);
-      database.exec('PRAGMA user_version = 1');
+      database.exec(`PRAGMA user_version = ${RESUME_SQLITE_SCHEMA_VERSION}`);
 
       const tracker = new CheckpointProgressTracker(database, scanId, temporaryScanStateDirectory);
       tracker.retainedDurationMs = Number(
