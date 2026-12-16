@@ -43,7 +43,7 @@ npm run lint
 npm run test:unit
 ```
 
-- See [README.md](./README.md) for how to run a scan, and [Generate reports from the command line](./README.md#generate-reports-from-the-command-line-resume-milestone-12) for previewing report (EJS) changes without a full scan.
+- See [README.md](./README.md) for how to run a scan, and [Generate reports from the command line](./RESUME.md#generate-reports-from-the-command-line) for previewing report (EJS) changes without a full scan.
 - If you change the English docs (`README.md`, `INTEGRATION.md`), update the Japanese docs (`README.ja.md`, `INTEGRATION.ja.md`) in the same pull request, or say in the pull request that a translation is still needed.
 - If you change CLI options or `cli.json`, regenerate the CLI help in both READMEs: `npm run build && node scripts/updateReadmeCliHelp.mjs`.
 
