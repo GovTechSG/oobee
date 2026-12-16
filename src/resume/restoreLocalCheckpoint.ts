@@ -8,6 +8,7 @@ import { ScanDiscoveryQueue, type DiscoveryQueueSnapshot } from './scanDiscovery
 import type { CheckpointManifest, LatestCheckpoint } from './scanCheckpointCoordinator.js';
 import type { PageProgress, PageProgressStatus } from './checkpointProgressTracker.js';
 import type { SavedScanConfiguration } from './savedScanConfiguration.js';
+import { RESUME_SCHEMA_VERSION } from './resumeSchemaVersion.js';
 
 export type LocalCheckpoint = {
   configuration: SavedScanConfiguration;
@@ -156,7 +157,7 @@ async function readVersionedJson<T extends { schemaVersion: number; scanId: stri
   scanId?: string,
 ): Promise<T> {
   const value = JSON.parse(await readFile(file, 'utf8'));
-  const isSupportedSchemaVersion = value?.schemaVersion === 1;
+  const isSupportedSchemaVersion = value?.schemaVersion === RESUME_SCHEMA_VERSION;
 
   if (!isSupportedSchemaVersion) {
     throw new Error(`Unsupported schema version in ${file}`);
@@ -473,7 +474,7 @@ async function validateSavedFindings(
 
     const hasInvalidSavedFindings =
       savedFindingsFile !== `findings/${digest}.json` ||
-      saved.schemaVersion !== 1 ||
+      saved.schemaVersion !== RESUME_SCHEMA_VERSION ||
       saved.scanId !== scanId ||
       saved.url !== page.url ||
       !saved.findings;

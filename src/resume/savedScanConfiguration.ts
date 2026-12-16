@@ -4,6 +4,7 @@ import type { Answers, Data } from '../index.js';
 import type { NewScanWithResumeRequest } from './resumeScanRequest.js';
 import { getStoragePath } from '../utils.js';
 import constants, { ResumeCheckpointLocationType } from '../constants/constants.js';
+import { RESUME_SCHEMA_VERSION } from './resumeSchemaVersion.js';
 
 type SavedScanOptions = Omit<
   Answers,
@@ -11,7 +12,7 @@ type SavedScanOptions = Omit<
 >;
 
 export type SavedScanConfiguration = {
-  schemaVersion: 1;
+  schemaVersion: typeof RESUME_SCHEMA_VERSION;
   scanId: string;
   createdAt: string;
   oobeeVersion: string;
@@ -70,7 +71,7 @@ export async function initializeScanState(
   } = answers;
 
   const configuration: SavedScanConfiguration = {
-    schemaVersion: 1,
+    schemaVersion: RESUME_SCHEMA_VERSION,
     scanId: request.scanId,
     createdAt: new Date().toISOString(),
     oobeeVersion,

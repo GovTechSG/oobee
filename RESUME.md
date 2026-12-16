@@ -123,7 +123,7 @@ Crawlee may still create empty dataset/metadata folders during setup.
 
 `temporary-scan-state/crawlee-queues.json` is a readable export refreshed during checkpoint publication: after the starting URL is queued, at periodic crawl boundaries and when the crawl ends. It includes queue counts and request records tagged `pending` or `handled`. These are Crawlee work states: a handled request can have failed its accessibility scan, and a pending request can already have saved findings while discovery is unfinished. Separate retry requests can share a URL, so queue counts can differ from SQLite's unique-URL counts.
 
-Its `schemaVersion: 1` identifies our exported queue format, independently of the SQLite schema version, Crawlee version and Oobee version. During development, the format remains version 1 and requires saved pending-request order. Start fresh scans when the development format changes; backward compatibility is deferred until production release. Unsupported schema versions are rejected.
+The resume JSON files share `schemaVersion: 1`, independently of the SQLite schema version, Crawlee version and Oobee version. During development, the format remains version 1 and requires saved pending-request order. Start fresh scans when the development format changes; backward compatibility is deferred until production release. Unsupported schema versions are rejected.
 
 Each queue must include `pendingRequestIds`. This array lists native
 request IDs in scheduling order, including Crawlee's prefetched buffer. Resume

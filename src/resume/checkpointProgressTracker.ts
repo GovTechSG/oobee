@@ -3,6 +3,7 @@ import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { performance } from 'node:perf_hooks';
+import { RESUME_SCHEMA_VERSION } from './resumeSchemaVersion.js';
 
 export type PageProgressStatus = 'pending' | 'in_progress' | 'scanned' | 'failed' | 'excluded';
 
@@ -171,7 +172,7 @@ export class CheckpointProgressTracker {
     let temporaryPath: string | undefined;
     try {
       const payload = `${JSON.stringify({
-        schemaVersion: 1,
+        schemaVersion: RESUME_SCHEMA_VERSION,
         scanId: this.scanId,
         url,
         actualUrl,
@@ -306,7 +307,7 @@ export class CheckpointProgressTracker {
 
     const payload = JSON.parse(await readFile(path.join(this.temporaryScanStateDirectory, page.findings_file), 'utf8'));
     if (
-      payload.schemaVersion !== 1 ||
+      payload.schemaVersion !== RESUME_SCHEMA_VERSION ||
       payload.scanId !== this.scanId ||
       payload.url !== page.url ||
       !payload.findings

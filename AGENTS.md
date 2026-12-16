@@ -149,6 +149,9 @@ Keep source comments and contributor links aligned with that guide.
   `schemaVersion` and SQLite `PRAGMA user_version` are separate contracts. Reject
   unsupported formats and missing required pending-order data; do not add silent
   legacy fallbacks. Use fresh test artifacts when changing the format.
+- Use `RESUME_SCHEMA_VERSION` in `src/resume/resumeSchemaVersion.ts` for all resume
+  JSON version declarations, writers and validation. Version the JSON bundle together
+  and reject unsupported versions; SQLite's schema version remains separate.
 - Restoring scheduling order does not guarantee completion order under concurrency.
   Discovery visits read the website's current links; undiscovered links that have
   disappeared cannot be reconstructed from the checkpoint. Preserve the saved

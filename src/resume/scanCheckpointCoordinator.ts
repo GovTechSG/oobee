@@ -9,12 +9,13 @@ import type { AutoscaledPool } from 'crawlee';
 import type { ScanDiscoveryQueue } from './scanDiscoveryQueue.js';
 import type { PageProgress, PageProgressStatus, CheckpointProgressTracker } from './checkpointProgressTracker.js';
 import type { SavedScanConfiguration } from './savedScanConfiguration.js';
+import { RESUME_SCHEMA_VERSION } from './resumeSchemaVersion.js';
 
 type CheckpointPool = Pick<AutoscaledPool, 'pause' | 'resume' | 'abort' | 'currentConcurrency'>;
 
 export type CheckpointManifest = {
-  // Versions our checkpoint metadata format, independently of SQLite and queue JSON.
-  schemaVersion: 1;
+  // Shared version for the resume JSON bundle; SQLite is versioned separately.
+  schemaVersion: typeof RESUME_SCHEMA_VERSION;
   scanId: string;
   checkpointId: string;
   createdAt: string;
@@ -25,7 +26,7 @@ export type CheckpointManifest = {
 };
 
 export type LatestCheckpoint = {
-  schemaVersion: 1;
+  schemaVersion: typeof RESUME_SCHEMA_VERSION;
   scanId: string;
   checkpointId: string;
   checkpointDirectory: string;
@@ -224,7 +225,7 @@ export class ScanCheckpointCoordinator {
         await this.syncFile(target);
       }
       const manifest: CheckpointManifest = {
-        schemaVersion: 1,
+        schemaVersion: RESUME_SCHEMA_VERSION,
         scanId,
         checkpointId,
         createdAt: new Date().toISOString(),
@@ -236,7 +237,7 @@ export class ScanCheckpointCoordinator {
       await this.writeJson(path.join(staging, 'checkpoint.json'), manifest);
       await rename(staging, destination);
       const latest: LatestCheckpoint = {
-        schemaVersion: 1,
+        schemaVersion: RESUME_SCHEMA_VERSION,
         scanId,
         checkpointId,
         checkpointDirectory: relativeDirectory,

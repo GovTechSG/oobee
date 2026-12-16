@@ -6,6 +6,7 @@ import type { Request, RequestOptions } from 'crawlee';
 import type { PageProgress } from './checkpointProgressTracker.js';
 import { consoleLogger } from '../logs.js';
 import { getPendingRequestIdsInQueueOrder } from './pendingRequestOrder.js';
+import { RESUME_SCHEMA_VERSION } from './resumeSchemaVersion.js';
 
 class ResumeMemoryStorage extends MemoryStorage {
   override requestQueue(id: string, options: Parameters<MemoryStorage['requestQueue']>[1] = {}) {
@@ -30,7 +31,7 @@ export type IntelligentCrawlState = {
 export type DiscoveryQueueSnapshot = {
   // Version of our JSON snapshot format; keep v1 during development before release.
   // See RESUME.md, "Restore a local checkpoint", for compatibility guidance.
-  schemaVersion: 1;
+  schemaVersion: typeof RESUME_SCHEMA_VERSION;
   scanId: string;
   capturedAt: string;
   // Optional reporting metadata; restore must not refetch a changed sitemap to rebuild its work list.
@@ -159,7 +160,7 @@ export class ScanDiscoveryQueue {
     }
 
     const snapshot: DiscoveryQueueSnapshot = {
-      schemaVersion: 1,
+      schemaVersion: RESUME_SCHEMA_VERSION,
       scanId: this.scanId,
       capturedAt: new Date().toISOString(),
       ...(this.sitemapFetchSummary && { sitemapFetchSummary: this.sitemapFetchSummary }),
