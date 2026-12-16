@@ -1176,7 +1176,8 @@ export const zipResults = async (zipName: string, resultsPath: string, checkpoin
       if (isRoot && (item === 'datasets' || item === 'request_queues' || item === 'key_value_stores')) continue;
       const fullPath = path.join(folderPath, item);
       // Retained scan state lives beside reports when --checkpoint-dir auto is used.
-      if (checkpointDirectory && path.resolve(fullPath) === path.resolve(checkpointDirectory)) {
+      const isResumeScanCheckpointDirectory = checkpointDirectory && path.resolve(fullPath) === path.resolve(checkpointDirectory);
+      if (isResumeScanCheckpointDirectory) {
         continue;
       }
       const stats = await fs.stat(fullPath);
