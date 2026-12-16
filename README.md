@@ -1463,8 +1463,8 @@ console.log(merged.scanData.mergeMetadata);
   are rebuilt from the selected results using the installed Oobee scoring code.
   Report-level display metadata comes from the latest input; the time range spans
   all inputs. `storagePath` is cleared for a future report caller to supply.
-- Devices, viewport labels/dimensions and enabled-check settings must match. This
-  POC uses URL identity and rejects Custom-flow reports, whose separate steps can
+- Devices, viewport labels/dimensions and enabled-check settings must match. The
+  merger uses URL identity and rejects Custom-flow reports, whose separate steps can
   share a URL. Query strings and redirect aliases retain their distinct identities.
 - Use full `scanItems.json` files, rather than summaries or the HTML's light payload.
   Current exports omit passed items. The merger recovers per-page/per-rule passed

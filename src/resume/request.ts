@@ -93,7 +93,7 @@ export function buildResumeRequest(
     throw new Error('A new scan requires --scanner and --url.');
   }
   if (args.scanner === ScannerTypes.CUSTOM) {
-    throw new Error('Custom flow resume is outside this POC.');
+    throw new Error('Custom flow resume is not supported.');
   }
   if (![ScannerTypes.WEBSITE, ScannerTypes.SITEMAP, ScannerTypes.LOCALFILE, ScannerTypes.INTELLIGENT].includes(args.scanner)) {
     throw new Error(

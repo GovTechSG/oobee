@@ -19,7 +19,7 @@ async function fixture(t, interval = 2, intelligent = false) {
     schemaVersion: 1,
     scanId: 'scan-001',
     createdAt: new Date().toISOString(),
-    oobeeVersion: 'poc-test',
+    oobeeVersion: 'test-version',
     checkpoint: {
       kind: 'local',
       directory,

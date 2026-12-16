@@ -330,11 +330,11 @@ test('explicit scan IDs retain their validation and are never silently replaced'
 test('saved configuration survives reopening and uses effective scan settings', async t => {
   const { request, answers, data, directory } = await fixture(t);
   const originalAnswers = structuredClone(answers);
-  const state = await initializeScanState(request, answers, data, 'poc-test');
+  const state = await initializeScanState(request, answers, data, 'test-version');
   const saved = JSON.parse(await fs.readFile(state.configurationPath, 'utf8'));
   assert.equal(saved.schemaVersion, 1);
   assert.equal(saved.scanId, 'scan-001');
-  assert.equal(saved.oobeeVersion, 'poc-test');
+  assert.equal(saved.oobeeVersion, 'test-version');
   assert.ok(Number.isFinite(Date.parse(saved.createdAt)));
   assert.equal(saved.scanOptions.scanner, ScannerTypes.WEBSITE);
   assert.equal(saved.scanOptions.maxpages, 100);
@@ -358,12 +358,12 @@ test('saved configuration survives reopening and uses effective scan settings', 
 
 test('another start cannot overwrite existing configuration or working files', async t => {
   const { request, answers, data } = await fixture(t);
-  const first = await initializeScanState(request, answers, data, 'poc-test');
+  const first = await initializeScanState(request, answers, data, 'test-version');
   const before = await fs.readFile(first.configurationPath, 'utf8');
   const findingsPath = path.join(first.workingDirectory, 'retained.json');
   await fs.writeFile(findingsPath, 'retained findings');
   await assert.rejects(
-    initializeScanState({ ...request, scanId: 'different-scan' }, answers, data, 'poc-test'),
+    initializeScanState({ ...request, scanId: 'different-scan' }, answers, data, 'test-version'),
     /Scan directory already exists/,
   );
   assert.equal(await fs.readFile(first.configurationPath, 'utf8'), before);
@@ -373,8 +373,8 @@ test('another start cannot overwrite existing configuration or working files', a
 test('concurrent starts reserve the directory for exactly one caller', async t => {
   const { request, answers, data } = await fixture(t);
   const results = await Promise.allSettled([
-    initializeScanState(request, answers, data, 'poc-test'),
-    initializeScanState(request, answers, data, 'poc-test'),
+    initializeScanState(request, answers, data, 'test-version'),
+    initializeScanState(request, answers, data, 'test-version'),
   ]);
   assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
   assert.match(results.find(result => result.status === 'rejected').reason.message, /already exists/);
