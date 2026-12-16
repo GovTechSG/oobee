@@ -151,8 +151,12 @@ const crawlDomain = async ({
     urlsCrawled = { ...constants.urlsCrawledObj };
   }
 
+  // These pages count towards the page limit.
+  // Visiting them again just to find links does not count as a new checkpoint outcome.
   const retainedSuccessfulUrls = new Set<string>();
+
   if (scanProgress) {
+    // Avoid duplicate page summaries, including those loaded by an earlier Intelligent phase.
     const loadedSuccessfulUrls = new Set(urlsCrawled.scanned.map(page => page.url));
     for (const saved of scanProgress.getPages().filter(page => page.status === 'scanned')) {
       retainedSuccessfulUrls.add(saved.url);

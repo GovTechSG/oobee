@@ -139,6 +139,7 @@ const crawlSitemap = async ({
     urlsCrawled = { ...constants.urlsCrawledObj };
   }
 
+  // Visiting already scanned pages just to find links does not count as a new checkpoint outcome.
   const retainedSuccessfulUrls = new Set<string>();
 
   if (scanProgress) {
