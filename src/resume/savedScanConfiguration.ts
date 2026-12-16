@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Answers, Data } from '../index.js';
-import type { NewScanRequest } from './resumeScanRequest.js';
+import type { NewScanWithResumeRequest } from './resumeScanRequest.js';
 import { getStoragePath } from '../utils.js';
 import constants, { ResumeCheckpointLocationType } from '../constants/constants.js';
 
@@ -25,7 +25,7 @@ export type SavedScanConfiguration = {
 
 /** Create initial metadata only; no progress, findings or checkpoint is published. */
 export async function initializeScanState(
-  request: NewScanRequest,
+  request: NewScanWithResumeRequest,
   answers: Answers,
   preparedScanData: Data,
   oobeeVersion: string,
