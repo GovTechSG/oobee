@@ -23,14 +23,20 @@ For the short start/resume example, see [the main README](./README.md#resume-sca
 
 ## Start a scan and retain progress
 
-Checkpoints support HTML-only Website (`-c website` / `2`), remote Sitemap
-(`-c sitemap` / `1`), Intelligent (`-c intelligent` / `4`) and local XML/TXT
-sitemap (`-c localfile` / `5`) scans. Scans without checkpoint options keep their
-existing flow. Custom flows and direct local HTML/PDF files do not support resume.
+Checkpoints support these HTML-only scan types:
+
+- Website (`-c website` / `2`)
+- Remote Sitemap (`-c sitemap` / `1`)
+- Intelligent (`-c intelligent` / `4`)
+- Local XML/TXT sitemap (`-c localfile` / `5`)
+
+> [!NOTE]
+> Scans without checkpoint options keep their existing flow. Custom flows and
+> direct local HTML/PDF files do not support resume.
 
 For a new website scan, supply a fresh local checkpoint directory. Oobee generates
 an internal scan ID and saves it in the configuration and checkpoint metadata.
-You select a scan to resume using its checkpoint directory; no scan ID input is needed.
+You select a scan to resume using its checkpoint directory.
 
 Use `--checkpoint-dir auto` on a new scan to group its checkpoints inside the
 generated results folder: `results/<timestamped-scan-folder>/checkpoints/`.
