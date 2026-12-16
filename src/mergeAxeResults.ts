@@ -42,7 +42,7 @@ import { writeHTML, writeReportArtifacts } from './mergeAxeResults/reportArtifac
 import populateScanPagesDetail from './mergeAxeResults/scanPages.js';
 import sendWcagBreakdownToSentry from './mergeAxeResults/sentryTelemetry.js';
 import type { AllIssues, PageInfo, RuleInfo } from './mergeAxeResults/types.js';
-import type { CheckpointProgressTracker } from './resume/progress.js';
+import type { CheckpointProgressTracker } from './resume/checkpointProgressTracker.js';
 
 export type {
   AllIssues,

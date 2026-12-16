@@ -24,9 +24,9 @@ import { guiInfoLog } from '../logs.js';
 import crawlSitemap from './crawlSitemap.js';
 import { getPdfStoragePath, getStoragePath, register } from '../utils.js';
 import { capturePageData } from './pageCapture.js';
-import type { CheckpointProgressTracker } from '../resume/progress.js';
-import type { ScanDiscoveryQueue } from '../resume/discovery.js';
-import type { ScanCheckpointCoordinator } from '../resume/checkpoint.js';
+import type { CheckpointProgressTracker } from '../resume/checkpointProgressTracker.js';
+import type { ScanDiscoveryQueue } from '../resume/scanDiscoveryQueue.js';
+import type { ScanCheckpointCoordinator } from '../resume/scanCheckpointCoordinator.js';
 
 export const crawlLocalFile = async ({
   url,

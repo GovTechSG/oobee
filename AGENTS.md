@@ -49,7 +49,7 @@ Keep source comments and contributor links aligned with that guide.
 - Keep `-c` required and use the original scanner name or value: Sitemap `1`,
   Website `2`, Custom `3`, Intelligent `4`, LocalFile `5`. Resume is selected by the
   checkpoint location; it is not a `ScannerTypes` value or a separate CLI command.
-- `src/resume/request.ts` validates parsed arguments. A fresh path or `auto` with a
+- `src/resume/resumeScanRequest.ts` validates parsed arguments. A fresh path or `auto` with a
   URL starts a tracked scan. A concrete path with a published pointer selects
   resume, including when original scan arguments are repeated. A concrete path
   without a URL attempts resume and fails if its checkpoint is missing.
@@ -72,7 +72,7 @@ Keep source comments and contributor links aligned with that guide.
 - Require Node.js >=24.22.1 and use built-in `node:sqlite`. Do not add an npm SQLite
   dependency or a separate system installation. Run `npm run verify:sqlite` for
   runtime changes; it verifies file persistence and removes its temporary database.
-- `src/resume/scanState.ts` reserves a fresh destination, saves `scan-config.json`
+- `src/resume/savedScanConfiguration.ts` reserves a fresh destination, saves `scan-config.json`
   and creates `working/` after new-scan validation. Never overwrite existing scan
   state or automatically relocate an older scan's files.
 - `--checkpoint-dir auto` resolves to `checkpoints/` inside the generated results
@@ -98,7 +98,7 @@ Keep source comments and contributor links aligned with that guide.
 
 ### Accessibility progress and findings
 
-- `src/resume/progress.ts` owns the SQLite connection and findings files. Preserve
+- `src/resume/checkpointProgressTracker.ts` owns the SQLite connection and findings files. Preserve
   `scan_metadata` identity/timing and page statuses: `pending`, `in_progress`,
   `scanned`, `failed` and `excluded`.
 - Record pending URLs only after Crawlee accepts them. When tracking is enabled,
@@ -123,7 +123,7 @@ Keep source comments and contributor links aligned with that guide.
 
 ### Discovery state and queue order
 
-- `src/resume/discovery.ts` uses named native `RequestQueue` instances with a
+- `src/resume/scanDiscoveryQueue.ts` uses named native `RequestQueue` instances with a
   dedicated persistent `MemoryStorage` and `Configuration`. Supply these queues
   to `createCrawleeSubFolders()`; preserve ordinary scan storage and do not change
   the process-wide `CRAWLEE_STORAGE_DIR` to configure the resume store.
@@ -135,7 +135,7 @@ Keep source comments and contributor links aligned with that guide.
   finishes. Queue handling and accessibility success are separate: a handled page
   can have failed its evaluation, and a scanned page can still need discovery.
   Replay unfinished discovery using saved findings without another axe evaluation.
-- `src/resume/queueOrder.ts` combines the prefetched queue head with the storage
+- `src/resume/pendingRequestOrder.ts` combines the prefetched queue head with the storage
   head at drained boundaries. Keep its protected Crawlee API adapter isolated and
   verify it when upgrading Crawlee; do not consume or handle requests during capture.
 - `ResumeMemoryStorage` reuses cached native clients so forefront priority and
@@ -173,7 +173,7 @@ Keep source comments and contributor links aligned with that guide.
 
 ### Checkpoint publication and recovery
 
-- `src/resume/checkpoint.ts` publishes an initial checkpoint for a new scan,
+- `src/resume/scanCheckpointCoordinator.ts` publishes an initial checkpoint for a new scan,
   periodic checkpoints after the configured number of terminal page-attempt
   outcomes, and final state before reports. Resume continues the saved count and
   does not publish another initial checkpoint.
@@ -195,7 +195,7 @@ Keep source comments and contributor links aligned with that guide.
 - Snapshots under `checkpoint.snapshots/C<outcomes>-<uuid>/` are cumulative and
   immutable. Publication failure preserves the previous pointer and stops the
   tracked scan; an unreferenced complete snapshot may remain after pointer failure.
-- `src/resume/restore.ts` follows only `latest.json` and its published snapshot.
+- `src/resume/restoreLocalCheckpoint.ts` follows only `latest.json` and its published snapshot.
   Validate schemas, identity, safe paths, SQLite integrity/version, queue roles,
   pending order, manifest counts and every referenced findings hash before replacing
   working state. Newer working files are deliberately discarded.

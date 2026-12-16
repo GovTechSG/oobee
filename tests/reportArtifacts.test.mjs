@@ -22,7 +22,7 @@ const { default: constants, ScannerTypes } = await import('../dist/constants/con
 const { filterAxeResults } = await import('../dist/crawlers/commonCrawlerFunc.js');
 const { mergeScanResults } = await import('../dist/mergeAxeResults/mergeScanResults.js');
 const { generateReports } = await import('../dist/mergeAxeResults/generateReports.js');
-const { CheckpointProgressTracker } = await import('../dist/resume/progress.js');
+const { CheckpointProgressTracker } = await import('../dist/resume/checkpointProgressTracker.js');
 const { consoleLogger } = await import('../dist/logs.js');
 const { formatScanDuration } = await import('../dist/utils.js');
 

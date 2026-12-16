@@ -5,9 +5,9 @@ import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { ScanCheckpointCoordinator } from '../dist/resume/checkpoint.js';
-import { ScanDiscoveryQueue } from '../dist/resume/discovery.js';
-import { CheckpointProgressTracker } from '../dist/resume/progress.js';
+import { ScanCheckpointCoordinator } from '../dist/resume/scanCheckpointCoordinator.js';
+import { ScanDiscoveryQueue } from '../dist/resume/scanDiscoveryQueue.js';
+import { CheckpointProgressTracker } from '../dist/resume/checkpointProgressTracker.js';
 import { consoleLogger } from '../dist/logs.js';
 
 async function fixture(t, interval = 2, intelligent = false) {

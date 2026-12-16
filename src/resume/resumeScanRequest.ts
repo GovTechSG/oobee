@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import constants, { ResumeCheckpointLocationType, FileTypes, ScannerTypes } from '../constants/constants.js';
 import type { Answers } from '../index.js';
 import { isFilePath } from '../constants/common.js';
-import type { SavedScanConfiguration } from './scanState.js';
+import type { SavedScanConfiguration } from './savedScanConfiguration.js';
 
 export type ResumeCliArgs = Omit<Partial<Answers>, 'scanner'> & {
   scanner?: ScannerTypes;

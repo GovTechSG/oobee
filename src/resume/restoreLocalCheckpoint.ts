@@ -4,10 +4,10 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { consoleLogger } from '../logs.js';
 import { ResumeCheckpointLocationType, FileTypes, ScannerTypes } from '../constants/constants.js';
-import { ScanDiscoveryQueue, type DiscoveryQueueSnapshot } from './discovery.js';
-import type { CheckpointManifest, LatestCheckpoint } from './checkpoint.js';
-import type { PageProgress } from './progress.js';
-import type { SavedScanConfiguration } from './scanState.js';
+import { ScanDiscoveryQueue, type DiscoveryQueueSnapshot } from './scanDiscoveryQueue.js';
+import type { CheckpointManifest, LatestCheckpoint } from './scanCheckpointCoordinator.js';
+import type { PageProgress } from './checkpointProgressTracker.js';
+import type { SavedScanConfiguration } from './savedScanConfiguration.js';
 
 export type LocalCheckpoint = {
   configuration: SavedScanConfiguration;

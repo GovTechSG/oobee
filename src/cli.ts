@@ -31,9 +31,9 @@ import { cliOptions, messageOptions } from './constants/cliFunctions.js';
 import combineRun from './combine.js';
 import { Answers } from './index.js';
 import { consoleLogger } from './logs.js';
-import { buildResumeRequest, validateResumeScanOptions, type ResumeCliArgs, type ResumeRequest } from './resume/request.js';
-import { initializeScanState } from './resume/scanState.js';
-import type { LocalCheckpoint } from './resume/restore.js';
+import { buildResumeRequest, validateResumeScanOptions, type ResumeCliArgs, type ResumeRequest } from './resume/resumeScanRequest.js';
+import { initializeScanState } from './resume/savedScanConfiguration.js';
+import type { LocalCheckpoint } from './resume/restoreLocalCheckpoint.js';
 
 import { getLanguage, setLanguage } from './i18n/index.js';
 import {
@@ -333,7 +333,7 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
       let state: Awaited<ReturnType<typeof initializeScanState>>;
 
       if (restoredCheckpoint) {
-        const { restoreLocalCheckpoint } = await import('./resume/restore.js');
+        const { restoreLocalCheckpoint } = await import('./resume/restoreLocalCheckpoint.js');
         await restoreLocalCheckpoint(restoredCheckpoint);
         state = {
           configuration: restoredCheckpoint.configuration,
@@ -351,9 +351,9 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
         configurationPath,
         workingDirectory,
       } = state;
-      const { CheckpointProgressTracker } = await import('./resume/progress.js');
+      const { CheckpointProgressTracker } = await import('./resume/checkpointProgressTracker.js');
       data.checkpointProgressTracker = await CheckpointProgressTracker.open(configuration.scanId, workingDirectory);
-      const { ScanDiscoveryQueue } = await import('./resume/discovery.js');
+      const { ScanDiscoveryQueue } = await import('./resume/scanDiscoveryQueue.js');
       data.scanDiscovery = await ScanDiscoveryQueue.open(configuration.scanId, workingDirectory,
         restoredCheckpoint?.discovery.queues[0].name ??
         (configuration.scanOptions.scanner === ScannerTypes.INTELLIGENT ? 'crawlIntelligent-sitemap' :
@@ -363,7 +363,7 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
           ? restoredCheckpoint?.discovery.queues[1]?.name ?? 'crawlIntelligent-discovery' : undefined);
       data.scanDiscovery.sitemapFetchSummary = restoredCheckpoint?.discovery.sitemapFetchSummary;
       data.scanDiscovery.intelligentCrawl = restoredCheckpoint?.discovery.intelligentCrawl;
-      const { ScanCheckpointCoordinator } = await import('./resume/checkpoint.js');
+      const { ScanCheckpointCoordinator } = await import('./resume/scanCheckpointCoordinator.js');
       data.scanCheckpoint = new ScanCheckpointCoordinator(configuration, data.checkpointProgressTracker, data.scanDiscovery,
         restoredCheckpoint?.manifest.outcomeCount);
       consoleLogger.info(
@@ -453,7 +453,7 @@ const optionsAnswer: Answers = {
 
 if (resumeRequest?.mode === 'resume') {
   try {
-    const { loadLocalCheckpoint } = await import('./resume/restore.js');
+    const { loadLocalCheckpoint } = await import('./resume/restoreLocalCheckpoint.js');
     const restoredCheckpoint = await loadLocalCheckpoint(resumeRequest.checkpoint.directory);
     validateResumeScanOptions(options as ResumeCliArgs, restoredCheckpoint.configuration);
     const savedSuccessfulPages = restoredCheckpoint.manifest.pages.scanned;

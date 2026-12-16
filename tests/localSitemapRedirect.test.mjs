@@ -99,12 +99,12 @@ const worker = `
   let scanDiscovery;
   let scanCheckpoint;
   if (config.trackProgress) {
-    const { CheckpointProgressTracker } = await load('resume/progress.js');
+    const { CheckpointProgressTracker } = await load('resume/checkpointProgressTracker.js');
     checkpointProgressTracker = await CheckpointProgressTracker.open('discovery-test', path.join(config.dir, 'working'));
-    const { ScanDiscoveryQueue } = await load('resume/discovery.js');
+    const { ScanDiscoveryQueue } = await load('resume/scanDiscoveryQueue.js');
     scanDiscovery = await ScanDiscoveryQueue.open('discovery-test', path.join(config.dir, 'working'), config.domain ? 'crawlDomain' : 'crawlSitemap');
     if (config.checkpointDrain) {
-      const { ScanCheckpointCoordinator } = await load('resume/checkpoint.js');
+      const { ScanCheckpointCoordinator } = await load('resume/scanCheckpointCoordinator.js');
       scanCheckpoint = new ScanCheckpointCoordinator({
         schemaVersion: 1, scanId: 'discovery-test',
         checkpoint: { kind: 'local', directory: config.dir },

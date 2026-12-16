@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { ScanCheckpointCoordinator } from '../dist/resume/checkpoint.js';
-import { ScanDiscoveryQueue } from '../dist/resume/discovery.js';
-import { CheckpointProgressTracker } from '../dist/resume/progress.js';
-import { loadLocalCheckpoint, restoreLocalCheckpoint } from '../dist/resume/restore.js';
+import { ScanCheckpointCoordinator } from '../dist/resume/scanCheckpointCoordinator.js';
+import { ScanDiscoveryQueue } from '../dist/resume/scanDiscoveryQueue.js';
+import { CheckpointProgressTracker } from '../dist/resume/checkpointProgressTracker.js';
+import { loadLocalCheckpoint, restoreLocalCheckpoint } from '../dist/resume/restoreLocalCheckpoint.js';
 
 test('eligible failures recover on the third resume while exclusions and successful findings survive further resumes', async t => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-retry-state-'));

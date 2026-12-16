@@ -25,9 +25,9 @@ import { DeviceDescriptor } from './types/types.js';
 import { SUPPORTED_LANGUAGES, getLanguage, isSupportedLanguage, setLanguage } from './i18n/index.js';
 import { initCliLanguage, tc } from './i18n/cliText.js';
 import { langFromArgv } from './i18n/detectLocale.js';
-import type { CheckpointProgressTracker } from './resume/progress.js';
-import type { ScanDiscoveryQueue } from './resume/discovery.js';
-import type { ScanCheckpointCoordinator } from './resume/checkpoint.js';
+import type { CheckpointProgressTracker } from './resume/checkpointProgressTracker.js';
+import type { ScanDiscoveryQueue } from './resume/scanDiscoveryQueue.js';
+import type { ScanCheckpointCoordinator } from './resume/scanCheckpointCoordinator.js';
 
 export type Answers = {
   headless: boolean;

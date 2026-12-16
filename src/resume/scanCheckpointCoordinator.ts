@@ -6,9 +6,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
 import { consoleLogger } from '../logs.js';
 import type { AutoscaledPool } from 'crawlee';
-import type { ScanDiscoveryQueue } from './discovery.js';
-import type { PageProgress, PageProgressStatus, CheckpointProgressTracker } from './progress.js';
-import type { SavedScanConfiguration } from './scanState.js';
+import type { ScanDiscoveryQueue } from './scanDiscoveryQueue.js';
+import type { PageProgress, PageProgressStatus, CheckpointProgressTracker } from './checkpointProgressTracker.js';
+import type { SavedScanConfiguration } from './savedScanConfiguration.js';
 
 type CheckpointPool = Pick<AutoscaledPool, 'pause' | 'resume' | 'abort' | 'currentConcurrency'>;
 

@@ -51,9 +51,9 @@ import { ViewportSettingsClass } from '../combine.js';
 import { capturePageData } from './pageCapture.js';
 import { registerCrawler, unregisterCrawler, isShutdownRequested } from '../shutdownController.js';
 import type { Response } from 'playwright';
-import type { CheckpointProgressTracker } from '../resume/progress.js';
-import type { ScanDiscoveryQueue } from '../resume/discovery.js';
-import type { ScanCheckpointCoordinator } from '../resume/checkpoint.js';
+import type { CheckpointProgressTracker } from '../resume/checkpointProgressTracker.js';
+import type { ScanDiscoveryQueue } from '../resume/scanDiscoveryQueue.js';
+import type { ScanCheckpointCoordinator } from '../resume/scanCheckpointCoordinator.js';
 
 const crawlSitemap = async ({
   sitemapUrl,

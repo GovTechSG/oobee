@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Answers, Data } from '../index.js';
-import type { NewScanRequest } from './request.js';
+import type { NewScanRequest } from './resumeScanRequest.js';
 import { getStoragePath } from '../utils.js';
 import constants, { ResumeCheckpointLocationType } from '../constants/constants.js';
 

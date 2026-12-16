@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { performance } from 'node:perf_hooks';
-import { CheckpointProgressTracker } from '../dist/resume/progress.js';
+import { CheckpointProgressTracker } from '../dist/resume/checkpointProgressTracker.js';
 
 async function fixture(t) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-progress-'));

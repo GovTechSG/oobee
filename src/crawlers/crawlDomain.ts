@@ -56,9 +56,9 @@ import { ViewportSettingsClass } from '../combine.js';
 import { capturePageData } from './pageCapture.js';
 import { registerCrawler, unregisterCrawler, isShutdownRequested } from '../shutdownController.js';
 import { addUrlGuardScript } from './guards/urlGuard.js';
-import type { CheckpointProgressTracker } from '../resume/progress.js';
-import type { ScanDiscoveryQueue } from '../resume/discovery.js';
-import type { ScanCheckpointCoordinator } from '../resume/checkpoint.js';
+import type { CheckpointProgressTracker } from '../resume/checkpointProgressTracker.js';
+import type { ScanDiscoveryQueue } from '../resume/scanDiscoveryQueue.js';
+import type { ScanCheckpointCoordinator } from '../resume/scanCheckpointCoordinator.js';
 
 const ALLOWED_NAV_PROTOCOLS = new Set(['http:', 'https:']);
 const CLICK_PASS_LABEL_PREFIX = '__clickpass__';

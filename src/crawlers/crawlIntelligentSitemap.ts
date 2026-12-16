@@ -18,9 +18,9 @@ import {
 } from '../constants/common.js';
 import { register, normUrl } from '../utils.js';
 import { isShutdownRequested } from '../shutdownController.js';
-import type { CheckpointProgressTracker } from '../resume/progress.js';
-import type { ScanDiscoveryQueue, DiscoveryQueueSnapshot } from '../resume/discovery.js';
-import type { ScanCheckpointCoordinator } from '../resume/checkpoint.js';
+import type { CheckpointProgressTracker } from '../resume/checkpointProgressTracker.js';
+import type { ScanDiscoveryQueue, DiscoveryQueueSnapshot } from '../resume/scanDiscoveryQueue.js';
+import type { ScanCheckpointCoordinator } from '../resume/scanCheckpointCoordinator.js';
 
 const crawlIntelligentSitemap = async (
   url: string,

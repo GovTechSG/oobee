@@ -4,8 +4,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { ScanDiscoveryQueue } from '../dist/resume/discovery.js';
-import { CheckpointProgressTracker } from '../dist/resume/progress.js';
+import { ScanDiscoveryQueue } from '../dist/resume/scanDiscoveryQueue.js';
+import { CheckpointProgressTracker } from '../dist/resume/checkpointProgressTracker.js';
 
 async function fixture(t, queueName = 'crawlDomain') {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-discovery-'));
@@ -71,7 +71,7 @@ test('a fresh process reopens native pending work without returning handled page
   await state.queue.addRequest({ url: 'https://example.com/page-2', userData: { label: 'retained-link' } });
   await state.saveState();
   await state.close();
-  const moduleUrl = new URL('../dist/resume/discovery.js', import.meta.url).href;
+  const moduleUrl = new URL('../dist/resume/scanDiscoveryQueue.js', import.meta.url).href;
   const worker = `
     import { ScanDiscoveryQueue } from ${JSON.stringify(moduleUrl)};
     const state = await ScanDiscoveryQueue.open('scan-001', process.argv[1], 'crawlDomain');

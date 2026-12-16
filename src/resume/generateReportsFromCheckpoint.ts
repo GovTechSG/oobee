@@ -6,8 +6,8 @@ import generateArtifacts, { type PageInfo } from '../mergeAxeResults.js';
 import { getStoragePath } from '../utils.js';
 import { getLanguage, setLanguage } from '../i18n/index.js';
 import { consoleLogger } from '../logs.js';
-import { CheckpointProgressTracker } from './progress.js';
-import type { LocalCheckpoint } from './restore.js';
+import { CheckpointProgressTracker } from './checkpointProgressTracker.js';
+import type { LocalCheckpoint } from './restoreLocalCheckpoint.js';
 
 /** Rebuild reports from published findings without restoring or running a crawler. */
 export async function generateReportsFromCheckpoint(
