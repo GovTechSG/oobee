@@ -140,8 +140,6 @@
     "reports:generate": "node --use-system-ca --max-old-space-size=10000 dist/runGenerateReports.js",
     "reports:regenerate-html-only": "node --use-system-ca --max-old-space-size=10000 dist/runGenerateReports.js --html-only",
     "verify:sqlite": "node scripts/verify-sqlite.mjs",
-    "demo:resume-interruption": "node --use-system-ca scripts/demo-resume-interruption.mjs",
-    "demo:resume-fixture": "node scripts/resume-fixture.mjs",
     "test": "npm run test:unit",
     "test:unit": "node --use-system-ca --test \"tests/**/!(*.browser|e2e|localSitemapRedirect).test.mjs\"",
     "test:e2e": "node --use-system-ca --test tests/e2e.test.mjs",

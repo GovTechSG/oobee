@@ -738,51 +738,6 @@ browser routing and DNS substitution are test-only; production network guards
 are unchanged. The test needs local browser, loopback-server and owned-process
 inspection/termination permissions and is excluded from `npm test`.
 
-### Resume verification: interruption demonstration
-
-Run a real five-page CLI scan, deliberately terminate it after three successful pages, and inspect the retained state:
-
-```shell
-npm run build && npm run demo:resume-interruption -- \
-  --run-dir ./results/interruption-demo-001 \
-  --browser chrome \
-  --crash-after-pages 3 \
-  --checkpoint-every-outcomes 2
-```
-
-Use a fresh run directory each time. The runner uses concurrency 1, headless mode and real axe scans against a local fixture. Use `--browser chromium` when Playwright Chromium is installed. The interruption option belongs only to this development runner; ordinary CLI commands and production scan behavior are unchanged.
-
-The fixture has five successful HTTP pages with an intentionally unnamed button to produce real accessibility findings:
-
-```text
-Page 1 discovers Pages 2 and 3
-Page 2 discovers Page 4
-Page 3 discovers Page 5
-```
-
-At the third successful SQLite commit, the runner forcefully terminates its scanner process tree, including its browser children. It skips normal shutdown and final report/checkpoint generation. The runner then checks SQLite integrity, retained findings and the published pointer. A successful demonstration exits with code 0 and prints `PASS`, even though its scanner child was intentionally killed.
-
-For the default settings, expect three scanned pages in working SQLite and two in the latest published checkpoint. That checkpoint retains pending requests for Pages 3 and 4; Page 5 has not yet been discovered in the published state. Working files can already contain newer discovery or an interrupted next page. Recovery from the published checkpoint processes Page 3 again and discovers Page 5, as shown below.
-
-```text
-results/interruption-demo-001/
-  fixture.json          # Fixture URL, port, link graph and demonstration settings
-  scan.log              # Scanner stdout/stderr up to termination
-  inspection.json       # Working/checkpoint rows, pointer, manifest and exported queue
-  scan/
-    scan-config.json
-    latest.json
-    checkpoint.snapshots/...
-    working/...
-  cli-work/             # Child CLI working directory
-  logs/                 # Oobee diagnostic logs
-  reports/              # Reports normally are not produced before this interruption
-```
-
-`--crash-after-pages` accepts 1–4 successful pages; the checkpoint interval counts page outcomes. To test a crash before the first periodic checkpoint, use a new directory and `--crash-after-pages 1` with interval 2. The initial seed checkpoint should remain usable. Abrupt termination can leave temporary snapshot directories; inspection follows `latest.json` instead of treating those directories as published checkpoints. SQLite may recover a rollback journal when the runner opens working progress for inspection; checkpoint databases are inspected read-only.
-
-For later resume testing, the fixture can be restarted with `npm run demo:resume-fixture -- --port PORT`, replacing `PORT` with the numeric port recorded in `fixture.json`. This serves the same five pages at their original URLs; it does not start or resume a scan. The fixture runner disables inherited proxy, Safe Browsing and validate-only settings for its loopback scan and disables telemetry in the child process.
-
 ### Resume scans: restore a local checkpoint
 
 For a real website, use the checkpoint path printed by the original scan
@@ -799,21 +754,6 @@ When `--scan-id` is omitted on resume, Oobee reads it from the published
 against that identity. An explicitly supplied ID must match. The checkpoint folder
 name does not need to match the ID. During development, use fresh scans after
 checkpoint-format changes; backward compatibility is deferred until release.
-
-For the interruption demonstration above, first start the test website in another terminal, using the port saved in `results/interruption-demo-001/fixture.json`:
-
-```shell
-node scripts/resume-fixture.mjs --port PORT
-```
-
-Keep that terminal running, then resume its scan:
-
-```shell
-npm run cli -- -c website \
-  -k "GovTech Accessibility:accessibility@tech.gov.sg" \
-  --scan-id interruption-demo \
-  --checkpoint-dir ./results/interruption-demo-001/scan
-```
 
 Keep the original scanner on every invocation: `-c website` / `2`, `-c sitemap` / `1`, `-c intelligent` / `4`, or `-c localfile` / `5`. A concrete checkpoint path selects resume; `auto` or a fresh destination with a URL starts a checkpointed scan. The former `-c 6` / `-c resume` action is removed. Existing directories without a complete checkpoint are never overwritten. Saved settings remain authoritative. The URL, page limit and checkpoint interval may be omitted on resume or repeated with matching values; conflicting values and a different scanner are rejected before browser setup. Contact details are supplied again unless telemetry is disabled. Optionally use `-e /path/to/reports` to choose the report destination. Resume uses the original saved report directory by default, regenerating cumulative reports instead of appending HTML/CSV file contents. Supplying `-e` keeps the existing custom-output-root behavior. Resumes with remaining page allowance keep normal browser/profile setup and connectivity validation. Browser profiles and login sessions are not included in checkpoints; access needed for authenticated pages must be available again.
 
@@ -852,7 +792,7 @@ The flow is:
 4. Enforce the original successful-page limit across retained and new successes. Continue checkpoint outcome counts from the restored checkpoint; discovery-only visits do not add outcomes. New periodic/final checkpoints retain all accepted findings.
 5. Generate reports through the existing pipeline, including retained and newly successful pages.
 
-For the default interruption demo, verbose logs show `Resume checkpoint validated`, `Resume queue rebuilt`, `Resume working state restored`, `Checkpointed scan restored` and a `Retained accessibility findings available` summary for two pages. Pages 3, 4 and 5 receive new scans. The final checkpoint contains five successful findings. Page 3's newer working result is deliberately discarded in favor of the published checkpoint, matching cloud recovery.
+Verbose resume logs show `Resume checkpoint validated`, `Resume queue rebuilt`, `Resume working state restored`, `Checkpointed scan restored` and a `Retained accessibility findings available` summary. These identify the restored checkpoint, rebuilt queue and successful evaluations available for reuse.
 
 Use one active worker per scan ID. Restore always starts from the published checkpoint; newer local working files are not reused. Resume can be repeated after interruptions or completion while eligible work and successful-page allowance remain. Retained successes are reused, and the original successful-page limit applies across every attempt. Start a new scan with a fresh checkpoint location to evaluate previously successful pages again. The standalone report command is documented below. Checkpoints retain findings JSON; screenshot and DOM capture assets are not included.
 
@@ -1100,7 +1040,7 @@ npm run build && OOBEE_RESUME_TEST_BROWSER=chrome \
   node --use-system-ca --test tests/resumeRetries.browser.test.mjs
 ```
 
-Use a fresh directory. Omit `OOBEE_RESUME_TEST_DIR` to create a temporary artifact folder, whose path is printed and retained. Use `OOBEE_RESUME_TEST_BROWSER=chromium` when Playwright Chromium is installed. The test starts and stops its own fixture; the five-page interruption fixture does not need to be running. This browser suite is separate from `npm test`.
+Use a fresh directory. Omit `OOBEE_RESUME_TEST_DIR` to create a temporary artifact folder, whose path is printed and retained. Use `OOBEE_RESUME_TEST_BROWSER=chromium` when Playwright Chromium is installed. The test starts and stops its own fixture. This browser suite is separate from `npm test`.
 
 Page 1 links to Pages 2–6. The fixture changes its responses between invocations:
 
