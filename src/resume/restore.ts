@@ -3,7 +3,7 @@ import { copyFile, mkdir, readFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { consoleLogger } from '../logs.js';
-import { FileTypes, ScannerTypes } from '../constants/constants.js';
+import { CheckpointLocationKinds, FileTypes, ScannerTypes } from '../constants/constants.js';
 import { ScanDiscoveryQueue, type DiscoveryQueueSnapshot } from './discovery.js';
 import type { CheckpointManifest, LatestCheckpoint } from './checkpoint.js';
 import type { PageProgress } from './progress.js';
@@ -110,7 +110,7 @@ export async function loadLocalCheckpoint(
 
   // A retained folder may have moved since its original scan.
   configuration.checkpoint = {
-    kind: 'local',
+    kind: CheckpointLocationKinds.AbsoluteDirectoryPath,
     directory: scanDirectory,
   };
   const discovery = await readVersionedJson<DiscoveryQueueSnapshot>(
