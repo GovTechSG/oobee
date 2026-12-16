@@ -42,10 +42,7 @@ export class CheckpointProgressTracker {
 
   /** Read a validated checkpoint for reporting without changing its database. */
   static openReadOnly(scanId: string, directory: string): CheckpointProgressTracker {
-    const database = new DatabaseSync(
-      path.join(directory, 'progress.sqlite'),
-      { readOnly: true }
-    );
+    const database = new DatabaseSync(path.join(directory, 'progress.sqlite'), { readOnly: true });
 
     try {
       const metadata = database.prepare('SELECT * FROM scan_metadata').get();
@@ -64,14 +61,24 @@ export class CheckpointProgressTracker {
     }
   }
 
-  static async open(scanId: string, temporaryScanStateDirectory: string): Promise<CheckpointProgressTracker> {
-    await mkdir(path.join(temporaryScanStateDirectory, 'findings'), { recursive: true, mode: 0o700 });
+  static async open(
+    scanId: string,
+    temporaryScanStateDirectory: string,
+  ): Promise<CheckpointProgressTracker> {
+    await mkdir(path.join(temporaryScanStateDirectory, 'findings'), {
+      recursive: true,
+      mode: 0o700,
+    });
+
     const database = new DatabaseSync(path.join(temporaryScanStateDirectory, 'progress.sqlite'));
+
     try {
       const version = database.prepare('PRAGMA user_version').get()?.user_version;
+
       if (version !== 0 && version !== 1) {
         throw new Error(`Unsupported progress database schema: ${version}`);
       }
+
       database.exec(`
         PRAGMA journal_mode = DELETE;
         PRAGMA synchronous = FULL;
@@ -94,6 +101,7 @@ export class CheckpointProgressTracker {
           CHECK (status != 'scanned' OR findings_file IS NOT NULL)
         );
       `);
+
       const savedIdentity = database.prepare('SELECT scan_id FROM scan_metadata').get();
 
       if (savedIdentity && savedIdentity.scan_id !== scanId) {
@@ -103,7 +111,9 @@ export class CheckpointProgressTracker {
       const metadataColumns = database.prepare('PRAGMA table_info(scan_metadata)').all();
 
       if (!metadataColumns.some(column => column.name === 'active_duration_ms')) {
-        database.exec('ALTER TABLE scan_metadata ADD COLUMN active_duration_ms INTEGER NOT NULL DEFAULT 0');
+        database.exec(
+          'ALTER TABLE scan_metadata ADD COLUMN active_duration_ms INTEGER NOT NULL DEFAULT 0',
+        );
       }
 
       if (!metadataColumns.some(column => column.name === 'started_at')) {
@@ -114,7 +124,10 @@ export class CheckpointProgressTracker {
       database.exec('PRAGMA user_version = 1');
 
       const tracker = new CheckpointProgressTracker(database, scanId, temporaryScanStateDirectory);
-      tracker.retainedDurationMs = Number(database.prepare('SELECT active_duration_ms FROM scan_metadata').get()?.active_duration_ms ?? 0);
+      tracker.retainedDurationMs = Number(
+        database.prepare('SELECT active_duration_ms FROM scan_metadata').get()
+          ?.active_duration_ms ?? 0,
+      );
 
       return tracker;
     } catch (error) {
@@ -125,6 +138,7 @@ export class CheckpointProgressTracker {
 
   private write<T>(operation: () => T): T {
     if (this.failure) throw this.failure;
+
     try {
       return operation();
     } catch (error) {
@@ -147,6 +161,7 @@ export class CheckpointProgressTracker {
 
   beginAttempt(url: string): void {
     this.discover(url);
+
     this.write(() =>
       this.database
         .prepare(
@@ -167,9 +182,13 @@ export class CheckpointProgressTracker {
     httpStatus: number,
     findings: unknown,
   ): Promise<SavedFindings> {
-    if (this.failure) throw this.failure;
+    if (this.failure) {
+      throw this.failure;
+    }
+
     const scannedAt = new Date().toISOString();
     let temporaryPath: string | undefined;
+
     try {
       const payload = `${JSON.stringify({
         schemaVersion: RESUME_SCHEMA_VERSION,
@@ -183,26 +202,35 @@ export class CheckpointProgressTracker {
       const digest = createHash('sha256').update(payload).digest('hex');
       const findingsFile = `findings/${digest}.json`;
       const destination = path.join(this.temporaryScanStateDirectory, findingsFile);
+
       temporaryPath = `${destination}.${randomUUID()}.tmp`;
+
       const handle = await open(temporaryPath, 'wx', 0o600);
+
       try {
         await handle.writeFile(payload);
         await handle.sync();
       } finally {
         await handle.close();
       }
+
       await rename(temporaryPath, destination);
+
       return { url, actualUrl, httpStatus, scannedAt, findingsFile };
     } catch (error) {
       this.failure = error instanceof Error ? error : new Error(String(error));
+
       throw this.failure;
     } finally {
-      if (temporaryPath) await rm(temporaryPath, { force: true }).catch(() => {});
+      if (temporaryPath) {
+        await rm(temporaryPath, { force: true }).catch(() => {});
+      }
     }
   }
 
   markScanned(saved: SavedFindings): void {
     this.discover(saved.url);
+
     this.write(() =>
       this.database
         .prepare(
@@ -245,6 +273,7 @@ export class CheckpointProgressTracker {
     actualUrl: string,
   ): void {
     this.discover(url);
+
     this.write(() =>
       this.database
         .prepare(
@@ -268,16 +297,22 @@ export class CheckpointProgressTracker {
       return;
     }
 
-    this.write(() => this.database.prepare(
-      'UPDATE scan_metadata SET started_at = COALESCE(started_at, ?) WHERE scan_id = ?',
-    ).run(new Date().toISOString(), this.scanId));
+    this.write(() =>
+      this.database
+        .prepare('UPDATE scan_metadata SET started_at = COALESCE(started_at, ?) WHERE scan_id = ?')
+        .run(new Date().toISOString(), this.scanId),
+    );
 
     this.scanTimerStartedAt = performance.now();
   }
 
   getActiveScanDurationMs(): number {
-    return this.retainedDurationMs + (this.scanTimerStartedAt === undefined
-      ? 0 : Math.max(0, Math.floor(performance.now() - this.scanTimerStartedAt)));
+    return (
+      this.retainedDurationMs +
+      (this.scanTimerStartedAt === undefined
+        ? 0
+        : Math.max(0, Math.floor(performance.now() - this.scanTimerStartedAt)))
+    );
   }
 
   getScanStartedAt(): Date | undefined {
@@ -292,20 +327,21 @@ export class CheckpointProgressTracker {
   }
 
   private saveScanDuration(): void {
-    this.write(() => this.database.prepare(
-      'UPDATE scan_metadata SET active_duration_ms = ? WHERE scan_id = ?',
-    ).run(this.getActiveScanDurationMs(), this.scanId));
+    this.write(() =>
+      this.database
+        .prepare('UPDATE scan_metadata SET active_duration_ms = ? WHERE scan_id = ?')
+        .run(this.getActiveScanDurationMs(), this.scanId),
+    );
   }
 
   async readFindings(page: PageProgress): Promise<Record<string, unknown> & { pageTitle: string }> {
-    if (
-      !page.findings_file ||
-      !/^findings\/[a-f0-9]{64}\.json$/.test(page.findings_file)
-    ) {
+    if (!page.findings_file || !/^findings\/[a-f0-9]{64}\.json$/.test(page.findings_file)) {
       throw new Error(`Invalid saved findings reference for ${page.url}`);
     }
 
-    const payload = JSON.parse(await readFile(path.join(this.temporaryScanStateDirectory, page.findings_file), 'utf8'));
+    const payload = JSON.parse(
+      await readFile(path.join(this.temporaryScanStateDirectory, page.findings_file), 'utf8'),
+    );
     if (
       payload.schemaVersion !== RESUME_SCHEMA_VERSION ||
       payload.scanId !== this.scanId ||
@@ -319,7 +355,9 @@ export class CheckpointProgressTracker {
   }
 
   getPage(url: string): PageProgress | undefined {
-    return this.database.prepare('SELECT * FROM pages WHERE url = ?').get(url) as PageProgress | undefined;
+    return this.database.prepare('SELECT * FROM pages WHERE url = ?').get(url) as
+      | PageProgress
+      | undefined;
   }
 
   async saveSnapshot(destination: string): Promise<void> {
