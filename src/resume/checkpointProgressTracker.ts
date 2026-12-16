@@ -87,9 +87,6 @@ export class CheckpointProgressTracker {
       }
 
       database.exec(`
-        PRAGMA journal_mode = DELETE;
-        PRAGMA synchronous = FULL;
-        PRAGMA busy_timeout = 5000;
         CREATE TABLE IF NOT EXISTS scan_metadata (
           scan_id TEXT NOT NULL PRIMARY KEY,
           active_duration_ms INTEGER NOT NULL DEFAULT 0,
