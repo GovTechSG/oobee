@@ -218,7 +218,6 @@
   },
   "aboutScan": {
     "title": "About this scan",
-    "activeScanDuration": "Total active scan time: {{seconds}} seconds",
     "advancedEnabled": "Advanced scan options enabled",
     "includeScreenshots": "Include screenshots",
     "allowSubdomains": "Allow subdomains for scans",

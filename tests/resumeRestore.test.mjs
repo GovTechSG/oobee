@@ -234,6 +234,7 @@ test(`${scanner}: completed CLI resumes rebuild reports without crawling or chan
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /already reached its successful-page limit.*\(2\/2\)/);
     assert.match(result.stdout, /Regenerating reports from saved findings/);
+    assert.match(result.stdout, /Total active scan time: 1 minute/);
     assert.doesNotMatch(result.stdout + result.stderr, /Starting scan|Resume queue rebuilt|crawling::/);
     assert.equal(await fs.readFile(path.join(scanDirectory, 'latest.json'), 'utf8'), pointerBefore);
     assert.deepEqual(await fs.readFile(path.join(working, 'progress.sqlite')), databaseBefore);

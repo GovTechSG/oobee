@@ -829,9 +829,15 @@ not added together.
 SQLite's `scan_metadata` stores `scan_id`, `started_at` (the first measured scan
 start) and `active_duration_ms` (accumulated active milliseconds). Each checkpoint
 includes that timing in its SQLite backup. The final checkpoint freezes the timer
-before report generation; reports expose `activeScanDurationMs` in `scanData.json`,
-the embedded HTML data, the HTML About panel and PDF summary. The console's
-`Elapsed Time` uses this value for checkpointed scans. `startTime` and `endTime`
+before report generation. The CLI scan summary displays
+`Total active scan time: 25 minutes` for a 25-minute scan, including retained
+time from previous attempts. Longer durations use hours, minutes and seconds;
+for example, 11789.5 seconds displays as `3 hours 16 minutes 29.5 seconds`.
+The same message is written to info logs when
+`OOBEE_VERBOSE=true` (including cloud-wrapper runs). It also appears when a
+completed resume regenerates reports without scanning pages. The HTML About
+panel and PDF summary do not display this metric. `activeScanDurationMs` remains
+available in `scanData.json` and the embedded HTML data. `startTime` and `endTime`
 retain the actual first-start/latest-finish dates, so subtracting them includes
 waiting time and is not the active duration.
 

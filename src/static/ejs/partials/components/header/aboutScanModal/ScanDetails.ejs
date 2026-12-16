@@ -33,9 +33,6 @@
       </span>
     </li>
 
-    <% if (typeof activeScanDurationMs === 'number' && Number.isFinite(activeScanDurationMs)) { %>
-      <li><span><%= t('aboutScan.activeScanDuration', { seconds: (activeScanDurationMs / 1000).toFixed(1) }) %></span></li>
-    <% } %>
     <li class="about-scan-divider-item" aria-hidden="true">
       <hr class="about-scan-divider" />
     </li>

@@ -15,6 +15,7 @@ import {
   createScreenshotsFolder,
   getStoragePath,
   getVersion,
+  formatScanDuration,
   getWcagPassPercentage,
   getProgressPercentage,
   zipResults,
@@ -616,6 +617,11 @@ const generateArtifacts = async (
 
   const labelKey = scanType.toLowerCase() === 'custom' ? 'CustomFlowLabel' : 'Label';
   const labelValue = allIssues.customFlowLabel || 'N/A';
+  const elapsedSeconds =
+    (allIssues.activeScanDurationMs ?? (new Date(allIssues.endTime).getTime() - new Date(allIssues.startTime).getTime())) / 1000;
+  const scanDurationMessage = allIssues.activeScanDurationMs !== undefined
+    ? `Total active scan time: ${formatScanDuration(allIssues.activeScanDurationMs)}`
+    : `Elapsed Time: ${elapsedSeconds}s`;
 
   printMessage([
     'Scan Summary',
@@ -626,7 +632,7 @@ const generateArtifacts = async (
     `Pages Scanned: ${allIssues.totalPagesScanned}`,
     `Start Time: ${allIssues.startTime}`,
     `End Time: ${allIssues.endTime}`,
-    `Elapsed Time: ${(allIssues.activeScanDurationMs ?? (new Date(allIssues.endTime).getTime() - new Date(allIssues.startTime).getTime())) / 1000}s`,
+    scanDurationMessage,
     `Device: ${allIssues.deviceChosen}`,
     `Viewport: ${allIssues.viewport}`,
     `Scan Type: ${allIssues.scanType}`,
@@ -677,9 +683,7 @@ const generateArtifacts = async (
   consoleLogger.info(`Pages Scanned: ${allIssues.totalPagesScanned}`);
   consoleLogger.info(`Start Time: ${allIssues.startTime}`);
   consoleLogger.info(`End Time: ${allIssues.endTime}`);
-  const elapsedSeconds =
-    (allIssues.activeScanDurationMs ?? (new Date(allIssues.endTime).getTime() - new Date(allIssues.startTime).getTime())) / 1000;
-  consoleLogger.info(`Elapsed Time: ${elapsedSeconds}s`);
+  consoleLogger.info(scanDurationMessage);
   consoleLogger.info(`Device: ${allIssues.deviceChosen}`);
   consoleLogger.info(`Viewport: ${allIssues.viewport}`);
   consoleLogger.info(`Scan Type: ${allIssues.scanType}`);

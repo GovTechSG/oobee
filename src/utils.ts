@@ -33,6 +33,21 @@ export const getVersion = () => {
   return versionNum;
 };
 
+export const formatScanDuration = (durationMs: number): string => {
+  // Round before splitting units so 59.95 seconds becomes 1 minute.
+  const totalTenths = Math.round(durationMs / 100);
+  const hours = Math.floor(totalTenths / 36_000);
+  const minutes = Math.floor(totalTenths / 600) % 60;
+  const seconds = (totalTenths % 600) / 10;
+  const parts: string[] = [];
+
+  if (hours > 0) parts.push(`${hours} hour${hours === 1 ? '' : 's'}`);
+  if (minutes > 0) parts.push(`${minutes} minute${minutes === 1 ? '' : 's'}`);
+  if (seconds > 0 || parts.length === 0) parts.push(`${seconds} second${seconds === 1 ? '' : 's'}`);
+
+  return parts.join(' ');
+};
+
 export const getHost = (url: string): string => new URL(url).host;
 
 // Pick the scanned page whose URL matches the entry URL the user provided,

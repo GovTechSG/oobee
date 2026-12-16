@@ -23,6 +23,27 @@ const { filterAxeResults } = await import('../dist/crawlers/commonCrawlerFunc.js
 const { mergeScanResults } = await import('../dist/mergeAxeResults/mergeScanResults.js');
 const { generateReports } = await import('../dist/mergeAxeResults/generateReports.js');
 const { ScanProgressTracker } = await import('../dist/resume/progress.js');
+const { consoleLogger } = await import('../dist/logs.js');
+const { formatScanDuration } = await import('../dist/utils.js');
+
+test('scan durations use readable units and round across minute and hour boundaries', () => {
+  for (const [milliseconds, expected] of [
+    [0, '0 seconds'],
+    [100, '0.1 seconds'],
+    [1000, '1 second'],
+    [59500, '59.5 seconds'],
+    [59950, '1 minute'],
+    [60000, '1 minute'],
+    [61000, '1 minute 1 second'],
+    [1500000, '25 minutes'],
+    [3599950, '1 hour'],
+    [3661000, '1 hour 1 minute 1 second'],
+    [11789500, '3 hours 16 minutes 29.5 seconds'],
+    [90000000, '25 hours'],
+  ]) {
+    assert.equal(formatScanDuration(milliseconds), expected);
+  }
+});
 
 function decodePayload(html, id) {
   const match = html.match(new RegExp(`<script type="text/plain" id="${id}">([^<]*)</script>`));
@@ -39,6 +60,8 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
 ]) {
   test(`${scanType} reports preserve findings; retain JSON=${generateJsonFiles}; tracked=${trackProgress}`, async t => {
     const directory = await fs.mkdtemp(path.join(root, 'report-'));
+    const messages = [];
+    t.mock.method(consoleLogger, 'info', message => { messages.push(message); return consoleLogger; });
     const previous = {
       exportDirectory: constants.exportDirectory,
       cliZipFileName: constants.cliZipFileName,
@@ -55,7 +78,7 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
           goto: async url => {
             const summary = await fs.readFile(fileURLToPath(url), 'utf8');
             assert.match(summary, /<html/i);
-            if (trackProgress) assert.match(summary, /Total active scan time: 1500\.0 seconds/);
+            assert.doesNotMatch(summary, /Total active scan time/);
           },
           emulateMedia: async options => assert.equal(options.media, 'print'),
           pdf: async options => {
@@ -194,7 +217,13 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
     const embeddedData = decodePayload(html, 'scanDataRaw');
     const embeddedItems = decodePayload(html, 'scanItemsRaw1');
     assert.equal(embeddedData.activeScanDurationMs, trackProgress ? 25 * 60_000 : undefined);
-    if (trackProgress) assert.match(html, /Total active scan time: 1500\.0 seconds/);
+    assert.doesNotMatch(html, /Total active scan time/);
+    if (trackProgress) {
+      assert.ok(messages.includes('Total active scan time: 25 minutes'));
+    } else {
+      assert.ok(messages.includes('Elapsed Time: 60s'));
+      assert.ok(!messages.some(message => message.startsWith('Total active scan time:')));
+    }
     assert.equal(embeddedData.totalPagesScanned, 2);
     assert.equal(embeddedData.totalPagesNotScanned, 1);
     assert.equal(embeddedData.totalItems, 4);
