@@ -661,7 +661,7 @@ of the requested/default concurrency and the checkpoint interval. For example,
 `-t 10 --checkpoint-every-outcomes 2` uses at most two concurrent requests. This
 limits work in flight while retaining the pause-and-drain approach; it does not
 guarantee snapshots at exact multiples of the interval. Ordinary scans keep their
-existing concurrency behavior.
+existing concurrency behavior. With `OOBEE_VERBOSE=true`, the CLI explains any concurrency reduction and logs the requested and effective values.
 
 Each checkpoint contains all three stores together: a SQLite backup, exported Crawlee queue state and every findings JSON referenced by successful rows in that backup. Configuration and `checkpoint.json` are also saved. The latter records the checkpoint ID, creation time, initial/periodic/final reason, cumulative outcome count, page-status counts and findings count. Unreferenced findings are omitted. For example, with five successful pages, concurrency 1 and interval 2, checkpoints cover 0, 2, 4 and 5 outcomes. The `C<outcome-count>-<uuid>` folder name identifies an outcome count, not a URL offset; the UUID prevents name collisions.
 

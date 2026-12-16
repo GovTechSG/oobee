@@ -75,7 +75,9 @@ export class ScanCheckpointCoordinator {
     if (effectiveConcurrency < requestedConcurrency) {
       consoleLogger.info(
         `Checkpoint concurrency capped: scanId=${this.configuration.scanId}, requested=${requestedConcurrency}, ` +
-        `effective=${effectiveConcurrency}, interval=${this.configuration.checkpointEveryOutcomes}.`,
+        `effective=${effectiveConcurrency}, interval=${this.configuration.checkpointEveryOutcomes}. ` +
+        `Concurrency cannot be higher than the checkpoint interval of ${this.configuration.checkpointEveryOutcomes} page outcomes; ` +
+        `using ${effectiveConcurrency} instead of ${requestedConcurrency}.`,
       );
     }
     return effectiveConcurrency;
