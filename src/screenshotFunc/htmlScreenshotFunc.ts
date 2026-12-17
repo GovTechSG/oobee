@@ -5,6 +5,7 @@ import path from 'path';
 // import { silentLogger } from '../logs.js';
 import { Result } from 'axe-core';
 import { Frame, Page } from 'playwright';
+import { IssueScreenshotDirectories } from '../constants/scanCapturePaths.js';
 import {
   ContrastDOMContext,
   NodeResultWithScreenshot,
@@ -222,7 +223,7 @@ const getScreenshotPath = async (buffer: Buffer, randomToken: string): Promise<s
 };
 
 const generateScreenshotPath = (hashKey: string) => {
-  return `elemScreenshots/html/${hashKey}.jpeg`;
+  return `${IssueScreenshotDirectories.Html}/${hashKey}.jpeg`;
 };
 
 const saveImageBufferToFile = async (buffer: Buffer, fileName: string): Promise<void> => {

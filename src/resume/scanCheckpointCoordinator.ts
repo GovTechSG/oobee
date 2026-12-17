@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
-import { copyFile, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import { mkdir, open, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
@@ -10,8 +9,10 @@ import type { ScanDiscoveryQueue } from './scanDiscoveryQueue.js';
 import type { PageProgress, PageProgressStatus, CheckpointProgressTracker } from './checkpointProgressTracker.js';
 import type { SavedScanConfiguration } from './savedScanConfiguration.js';
 import { RESUME_SCHEMA_VERSION } from './resumeSchemaVersion.js';
-import { collectIssueScreenshotPaths, copyIssueScreenshots } from './checkpointIssueScreenshots.js';
-import { copyPageCaptures } from './checkpointPageCaptures.js';
+import { collectIssueScreenshotPaths, validateIssueScreenshots } from './checkpointIssueScreenshots.js';
+import { getPageCapturePaths, validatePageCaptures } from './checkpointPageCaptures.js';
+import { readCheckpointAsset } from './checkpointAssets.js';
+import { PageCaptureRootDirectory } from '../constants/scanCapturePaths.js';
 import type { PageCaptureEntry } from '../crawlers/pageCapture.js';
 
 type CheckpointPool = Pick<AutoscaledPool, 'pause' | 'resume' | 'abort' | 'currentConcurrency'>;
@@ -26,6 +27,7 @@ export type CheckpointManifest = {
   outcomeCount: number;
   pages: Record<PageProgressStatus, number>;
   findingsCount: number;
+  assetFiles: string[];
 };
 
 export type LatestCheckpoint = {
@@ -217,32 +219,20 @@ export class ScanCheckpointCoordinator {
         }
         findings.add(page.findings_file);
       }
-      await mkdir(path.join(staging, 'findings'), { mode: 0o700 });
       const issueScreenshotPaths = new Set<string>();
       const pageCaptures: PageCaptureEntry[] = [];
 
       for (const file of findings) {
-        const target = path.join(staging, file);
-        await copyFile(
-          path.join(this.progress.temporaryScanStateDirectory, file),
-          target,
-          constants.COPYFILE_EXCL,
-        );
-        await this.syncFile(target);
-
-        const payload = JSON.parse(await readFile(target, 'utf8'));
+        const content = await readCheckpointAsset(this.progress.sharedAssetsDirectory, file, path.parse(file).name);
+        const payload = JSON.parse(content.toString('utf8'));
         if (payload.pageCapture) pageCaptures.push(payload.pageCapture);
         for (const screenshotPath of collectIssueScreenshotPaths(payload.findings)) {
           issueScreenshotPaths.add(screenshotPath);
         }
       }
 
-      await copyIssueScreenshots(
-        this.progress.temporaryScanStateDirectory,
-        staging,
-        issueScreenshotPaths,
-      );
-      await copyPageCaptures(this.progress.temporaryScanStateDirectory, staging, pageCaptures);
+      await validateIssueScreenshots(this.progress.sharedAssetsDirectory, issueScreenshotPaths);
+      await validatePageCaptures(this.progress.sharedAssetsDirectory, pageCaptures);
 
       const manifest: CheckpointManifest = {
         schemaVersion: RESUME_SCHEMA_VERSION,
@@ -253,6 +243,7 @@ export class ScanCheckpointCoordinator {
         outcomeCount: this.outcomeCount,
         pages: counts,
         findingsCount: findings.size,
+        assetFiles: [...new Set([...findings, ...issueScreenshotPaths, ...pageCaptures.flatMap(getPageCapturePaths)])].sort(),
       };
       await this.writeJson(path.join(staging, 'checkpoint.json'), manifest);
       await rename(staging, destination);
@@ -267,6 +258,9 @@ export class ScanCheckpointCoordinator {
       await this.writeJson(pointerTemporaryPath, latest);
       await rename(pointerTemporaryPath, path.join(scanDirectory, 'latest.json'));
       this.publishedOutcomeCount = manifest.outcomeCount;
+      // The pool is drained and accepted captures are retained in the shared store.
+      await rm(path.join(this.progress.temporaryScanStateDirectory, PageCaptureRootDirectory), { recursive: true, force: true })
+        .catch(error => consoleLogger.warn(`Could not remove temporary page captures: ${String(error)}`));
       consoleLogger.info(
         `Checkpoint published: ${checkpointId}; scanId=${scanId}, outcomes=${manifest.outcomeCount}, scanned=${counts.scanned}, findings=${findings.size}, reason=${reason}`,
       );

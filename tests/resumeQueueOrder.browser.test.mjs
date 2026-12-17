@@ -1,3 +1,4 @@
+import { copyPublishedCheckpoint } from './fixtures/copyPublishedCheckpoint.mjs';
 // Manual real CLI/Chrome/axe verification; excluded from npm test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -77,6 +78,7 @@ async function checkpoint(directory) {
   return {
     pointer,
     folder,
+    assetsDirectory: path.dirname(directory),
     timing,
     pages: readPages(path.join(folder, 'progress.sqlite')),
     discovery: JSON.parse(await fs.readFile(path.join(folder, 'crawlee-queues.json'), 'utf8')),
@@ -251,22 +253,22 @@ test(
 
       if (verifyPageCaptures) {
         for (const page of saved.pages.filter(page => page.status === 'scanned')) {
-          const payload = JSON.parse(await fs.readFile(path.join(saved.folder, page.findings_file), 'utf8'));
+          const payload = JSON.parse(await fs.readFile(path.join(saved.assetsDirectory, page.findings_file), 'utf8'));
           assert.ok(payload.pageCapture, 'Capture settings must survive a fresh resume process');
           assert.equal(getPageCapturePaths(payload.pageCapture).length, 6, JSON.stringify(payload.pageCapture));
           for (const file of getPageCapturePaths(payload.pageCapture)) {
             pageCaptureFiles.add(file);
-            assert.ok((await fs.stat(path.join(saved.folder, file))).size > 0);
+            assert.ok((await fs.stat(path.join(saved.assetsDirectory, file))).size > 0);
           }
         }
       }
 
       if (verifyIssueScreenshots) {
         for (const page of saved.pages.filter(page => page.status === 'scanned')) {
-          const payload = JSON.parse(await fs.readFile(path.join(saved.folder, page.findings_file), 'utf8'));
+          const payload = JSON.parse(await fs.readFile(path.join(saved.assetsDirectory, page.findings_file), 'utf8'));
           for (const screenshotPath of collectIssueScreenshotPaths(payload.findings)) {
             issueScreenshotPaths.add(screenshotPath);
-            assert.ok((await fs.stat(path.join(saved.folder, screenshotPath))).size > 0);
+            assert.ok((await fs.stat(path.join(saved.assetsDirectory, screenshotPath))).size > 0);
           }
         }
         assert.ok(issueScreenshotPaths.size > 0, 'Real axe findings must retain captured issue screenshots');
@@ -309,22 +311,16 @@ test(
         const savedConfiguration = JSON.parse(await fs.readFile(path.join(saved.folder, 'scan-config.json'), 'utf8'));
         await fs.writeFile(path.join(savedConfiguration.reportDirectory, 'report.html'), 'previous partial report');
         await fs.writeFile(path.join(savedConfiguration.reportDirectory, 'report.csv'), 'previous partial CSV');
+        resumedDirectory = path.join(directory, 'restored', 'checkpoints');
+        await copyPublishedCheckpoint(scanDirectory, resumedDirectory);
+        // Remove the old shared files as well as the attempt's capture files.
         if (verifyIssueScreenshots) {
           await fs.rm(path.join(directory, 'cli-work', savedConfiguration.initialRunToken), { recursive: true, force: true });
-          await fs.rm(path.join(savedConfiguration.reportDirectory, 'elemScreenshots'), { recursive: true, force: true });
         }
-        if (verifyPageCaptures) {
-          await fs.rm(path.join(savedConfiguration.reportDirectory, 'pageDOMs'), { recursive: true, force: true });
+        for (const folder of ['findings', 'elemScreenshots', 'pageDOMs']) {
+          await fs.rm(path.join(saved.assetsDirectory, folder), { recursive: true, force: true });
         }
-        resumedDirectory = path.join(directory, 'restored');
-        await fs.mkdir(resumedDirectory);
-        await fs.copyFile(
-          path.join(scanDirectory, 'latest.json'),
-          path.join(resumedDirectory, 'latest.json'),
-        );
-        await fs.cp(saved.folder, path.join(resumedDirectory, saved.pointer.checkpointDirectory), {
-          recursive: true,
-        });
+        retained.assetsDirectory = path.dirname(resumedDirectory);
         await fs.unlink(source);
       } else {
         assert.equal(code, 0, log);
@@ -337,7 +333,7 @@ test(
         for (const screenshotPath of issueScreenshotPaths) {
           assert.deepEqual(
             await fs.readFile(path.join(reports, folders[0], screenshotPath)),
-            await fs.readFile(path.join(saved.folder, screenshotPath)),
+            await fs.readFile(path.join(saved.assetsDirectory, screenshotPath)),
           );
         }
         if (verifyPageCaptures) {
@@ -345,7 +341,7 @@ test(
           const manifest = JSON.parse(await fs.readFile(path.join(reportDirectory, 'pageDOMs/domManifest.json'), 'utf8'));
           assert.deepEqual(manifest.pages.map(page => page.url).sort(), [...expected].sort());
           for (const file of pageCaptureFiles) {
-            assert.deepEqual(await fs.readFile(path.join(reportDirectory, file)), await fs.readFile(path.join(saved.folder, file)));
+            assert.deepEqual(await fs.readFile(path.join(reportDirectory, file)), await fs.readFile(path.join(saved.assetsDirectory, file)));
           }
         }
         assert.equal(report.totalPagesScanned, 5);
@@ -370,8 +366,8 @@ test(
             assert.equal(kept.attempts, page.attempts);
             assert.equal(kept.findings_file, page.findings_file);
             assert.deepEqual(
-              await fs.readFile(path.join(saved.folder, kept.findings_file)),
-              await fs.readFile(path.join(retained.folder, page.findings_file)),
+              await fs.readFile(path.join(saved.assetsDirectory, kept.findings_file)),
+              await fs.readFile(path.join(retained.assetsDirectory, page.findings_file)),
             );
           }
         }

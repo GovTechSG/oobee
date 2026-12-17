@@ -384,6 +384,7 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
       data.checkpointProgressTracker = await CheckpointProgressTracker.open(
         configuration.scanId,
         temporaryScanStateDirectory,
+        path.dirname(configuration.checkpoint.directory),
       );
 
       const { ScanDiscoveryQueue } = await import('./resume/scanDiscoveryQueue.js');
@@ -426,6 +427,7 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
 
       consoleLogger.info(
         `Checkpoint storage ready: scanId=${configuration.scanId}, configurationPath=${configurationPath}, ` +
+        `sharedAssetsDirectory=${data.checkpointProgressTracker.sharedAssetsDirectory}, ` +
         `temporaryScanStateDirectory=${temporaryScanStateDirectory}, progressDatabasePath=${path.join(temporaryScanStateDirectory, 'progress.sqlite')}, ` +
         `discoveryStorageDirectory=${data.scanDiscovery.storageDirectory}, discoveryStatePath=${data.scanDiscovery.statePath}.`,
       );

@@ -35,6 +35,7 @@ export async function generateReportsFromCheckpoint(
   const progress = CheckpointProgressTracker.openReadOnly(
     configuration.scanId,
     checkpointSnapshotDirectory,
+    checkpoint.sharedAssetsDirectory,
   );
 
   try {

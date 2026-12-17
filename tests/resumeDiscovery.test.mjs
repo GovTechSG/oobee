@@ -96,7 +96,7 @@ test('a fresh process reopens native pending work without returning handled page
 
 test('saved axe findings can coexist with unfinished native discovery work', async t => {
   const { directory, state } = await fixture(t);
-  const progress = await CheckpointProgressTracker.open('scan-001', directory);
+  const progress = await CheckpointProgressTracker.open('scan-001', directory, directory);
   try {
     const url = 'https://example.com/page-1';
     await state.queue.addRequest({ url });

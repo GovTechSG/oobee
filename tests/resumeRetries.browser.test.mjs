@@ -220,7 +220,7 @@ test(
           assert.equal(retained.scanned_at, saved.scanned_at);
           assert.equal(retained.attempts, saved.attempts);
           assert.deepEqual(
-            await fs.readFile(path.join(checkpoint.folder, retained.findings_file)),
+            await fs.readFile(path.join(checkpoint.assetsDirectory, retained.findings_file)),
             previousSnapshotFiles.get(saved.url),
           );
           const needsDiscovery = previous.discovery.queues.some(queue =>
@@ -293,7 +293,7 @@ test(
         assert.ok(reportFiles.includes(file));
       for (const page of scanned) {
         const saved = JSON.parse(
-          await fs.readFile(path.join(checkpoint.folder, page.findings_file), 'utf8'),
+          await fs.readFile(path.join(checkpoint.assetsDirectory, page.findings_file), 'utf8'),
         );
         assert.ok(saved.findings.mustFix.totalItems > 0, 'The fixture must run real axe checks');
         assert.ok(saved.findings.passed);
@@ -302,7 +302,7 @@ test(
         await Promise.all(
           scanned.map(async page => [
             page.url,
-            await fs.readFile(path.join(checkpoint.folder, page.findings_file)),
+            await fs.readFile(path.join(checkpoint.assetsDirectory, page.findings_file)),
           ]),
         ),
       );
@@ -335,6 +335,7 @@ async function loadCheckpoint(directory) {
     assert.equal(database.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
     return {
       folder,
+    assetsDirectory: path.dirname(directory),
       manifest,
       discovery,
       pages: database.prepare('SELECT * FROM pages ORDER BY url').all(),

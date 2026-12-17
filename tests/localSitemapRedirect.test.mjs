@@ -100,7 +100,7 @@ const worker = `
   let scanCheckpoint;
   if (config.trackProgress) {
     const { CheckpointProgressTracker } = await load('resume/checkpointProgressTracker.js');
-    checkpointProgressTracker = await CheckpointProgressTracker.open('discovery-test', path.join(config.dir, 'temporary-scan-state'));
+    checkpointProgressTracker = await CheckpointProgressTracker.open('discovery-test', path.join(config.dir, 'temporary-scan-state'), config.dir);
     const { ScanDiscoveryQueue } = await load('resume/scanDiscoveryQueue.js');
     scanDiscovery = await ScanDiscoveryQueue.open('discovery-test', path.join(config.dir, 'temporary-scan-state'), config.domain ? 'crawlDomain' : 'crawlSitemap');
     if (config.checkpointDrain) {

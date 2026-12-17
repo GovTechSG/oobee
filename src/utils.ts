@@ -18,6 +18,7 @@ import { consoleLogger, errorsTxtPath, silentLogger } from './logs.js';
 import { getAxeConfiguration } from './crawlers/custom/getAxeConfiguration.js';
 import JSZip from 'jszip';
 import { createReadStream, createWriteStream } from 'fs';
+import { ScreenshotAndPageCaptureDirectories } from './constants/scanCapturePaths.js';
 
 // Shared telemetry opt-out check: OOBEE_DISABLE_TELEMETRY=1 (or true/yes)
 // disables all telemetry (Sentry) so that
@@ -1155,7 +1156,12 @@ const assertReplaceableZipTarget = (zipFilePath: string): void => {
   }
 };
 
-export const zipResults = async (zipName: string, resultsPath: string, checkpointDirectory?: string): Promise<void> => {
+export const zipResults = async (
+  zipName: string,
+  resultsPath: string,
+  checkpointDirectory?: string,
+  resumeScanAssets?: { sharedAssetsDirectory: string; reportAssetFiles: Set<string> },
+): Promise<void> => {
   const zipFilePath = resolveZipOutputPath(zipName, resultsPath);
   assertReplaceableZipTarget(zipFilePath);
 
@@ -1180,7 +1186,20 @@ export const zipResults = async (zipName: string, resultsPath: string, checkpoin
       if (isResumeScanCheckpointDirectory) {
         continue;
       }
+      if (resumeScanAssets && path.resolve(fullPath) === path.resolve(resumeScanAssets.sharedAssetsDirectory, 'findings')) {
+        continue;
+      }
       const stats = await fs.stat(fullPath);
+      if (stats.isFile() && resumeScanAssets) {
+        const relativeAssetPath = path.relative(resumeScanAssets.sharedAssetsDirectory, fullPath).replace(/\\/g, '/');
+        const isResumeScanScreenshotOrPageCaptureFile = ScreenshotAndPageCaptureDirectories.some(
+          directory => relativeAssetPath.startsWith(`${directory}/`),
+        );
+
+        if (isResumeScanScreenshotOrPageCaptureFile && !resumeScanAssets.reportAssetFiles.has(relativeAssetPath)) {
+          continue;
+        }
+      }
       if (stats.isDirectory()) {
         const folder = zipFolder.folder(item);
         await addFolderToZip(fullPath, folder);

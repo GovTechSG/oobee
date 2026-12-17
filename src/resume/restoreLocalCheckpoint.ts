@@ -11,11 +11,10 @@ import type { SavedScanConfiguration } from './savedScanConfiguration.js';
 import { RESUME_SCHEMA_VERSION, RESUME_SQLITE_SCHEMA_VERSION } from './resumeSchemaVersion.js';
 import {
   collectIssueScreenshotPaths,
-  copyIssueScreenshots,
   validateIssueScreenshots,
 } from './checkpointIssueScreenshots.js';
 import {
-  copyPageCaptures,
+  getPageCapturePaths,
   validatePageCaptureEntry,
   validatePageCaptures,
 } from './checkpointPageCaptures.js';
@@ -30,6 +29,7 @@ export type LocalCheckpoint = {
   pageCaptures: PageCaptureEntry[];
   checkpointSnapshotDirectory: string;
   temporaryScanStateDirectory: string;
+  sharedAssetsDirectory: string;
 };
 
 /** Read only a published checkpoint. Newer working files never influence restore. */
@@ -39,6 +39,7 @@ export async function loadLocalCheckpoint(scanDirectory: string): Promise<LocalC
 
   const scanId = latest.scanId;
   const checkpointSnapshotDirectory = path.join(scanDirectory, latest.checkpointDirectory);
+  const sharedAssetsDirectory = path.dirname(scanDirectory);
 
   const checkpointMetadata = await readVersionedJson<CheckpointManifest>(
     path.join(checkpointSnapshotDirectory, 'checkpoint.json'),
@@ -66,11 +67,26 @@ export async function loadLocalCheckpoint(scanDirectory: string): Promise<LocalC
 
   const pageProgressRecords = readAndValidateProgressDatabase(checkpointSnapshotDirectory, scanId);
   const { counts, findingsCount, issueScreenshotPaths, pageCaptures } = await validateSavedFindings(
-    checkpointSnapshotDirectory,
+    sharedAssetsDirectory,
     scanId,
     pageProgressRecords,
   );
   validateCheckpointCounts(checkpointMetadata, counts, findingsCount);
+  const expectedAssetFiles = [
+    ...new Set([
+      ...pageProgressRecords
+        .filter(page => page.status === 'scanned')
+        .map(page => page.findings_file!),
+      ...issueScreenshotPaths,
+      ...pageCaptures.flatMap(getPageCapturePaths),
+    ]),
+  ].sort();
+  if (
+    !Array.isArray(checkpointMetadata.assetFiles) ||
+    JSON.stringify(checkpointMetadata.assetFiles) !== JSON.stringify(expectedAssetFiles)
+  ) {
+    throw new Error('Checkpoint asset references do not match retained findings.');
+  }
 
   consoleLogger.info(
     `Resume checkpoint validated: scanId=${scanId}, checkpointId=${checkpointMetadata.checkpointId}, outcomes=${checkpointMetadata.outcomeCount}, ` +
@@ -87,6 +103,7 @@ export async function loadLocalCheckpoint(scanDirectory: string): Promise<LocalC
     pageCaptures,
     checkpointSnapshotDirectory,
     temporaryScanStateDirectory: path.join(scanDirectory, 'temporary-scan-state'),
+    sharedAssetsDirectory,
   };
 }
 
@@ -97,8 +114,6 @@ export async function restoreLocalCheckpoint(checkpoint: LocalCheckpoint): Promi
     checkpointSnapshotDirectory,
     temporaryScanStateDirectory,
     pageProgressRecords,
-    issueScreenshotPaths,
-    pageCaptures,
     discoveryQueueSnapshot,
   } = checkpoint;
   const staging = path.join(configuration.checkpoint.directory, `.restore-${randomUUID()}.tmp`);
@@ -107,28 +122,11 @@ export async function restoreLocalCheckpoint(checkpoint: LocalCheckpoint): Promi
   let queue: ScanDiscoveryQueue | undefined;
 
   try {
-    await mkdir(path.join(staging, 'findings'), { recursive: true, mode: 0o700 });
+    await mkdir(staging, { recursive: true, mode: 0o700 });
     await copyFile(
       path.join(checkpointSnapshotDirectory, 'progress.sqlite'),
       path.join(staging, 'progress.sqlite'),
     );
-
-    for (const page of pageProgressRecords.filter(page => page.status === 'scanned')) {
-      const findingsFile = page.findings_file;
-      const isMissingSavedFindingsReference = !findingsFile;
-
-      if (isMissingSavedFindingsReference) {
-        throw new Error(`Missing saved findings reference for ${page.url}`);
-      }
-
-      await copyFile(
-        path.join(checkpointSnapshotDirectory, findingsFile),
-        path.join(staging, findingsFile),
-      );
-    }
-
-    await copyIssueScreenshots(checkpointSnapshotDirectory, staging, issueScreenshotPaths);
-    await copyPageCaptures(checkpointSnapshotDirectory, staging, pageCaptures);
 
     // Intelligent's second queue holds links found on main-queue pages and subsequent linked pages.
     const [mainCrawlQueueSnapshot, discoveredLinksQueueSnapshot] = discoveryQueueSnapshot.queues;
@@ -464,7 +462,7 @@ function readAndValidateProgressDatabase(
 }
 
 async function validateSavedFindings(
-  checkpointSnapshotDirectory: string,
+  sharedAssetsDirectory: string,
   scanId: string,
   pageProgressRecords: PageProgress[],
 ): Promise<{
@@ -501,7 +499,7 @@ async function validateSavedFindings(
       throw new Error(`Invalid saved findings reference for ${page.url}`);
     }
 
-    const payload = await readFile(path.join(checkpointSnapshotDirectory, savedFindingsFile));
+    const payload = await readFile(path.join(sharedAssetsDirectory, savedFindingsFile));
     const digest = createHash('sha256').update(payload).digest('hex');
     const saved = JSON.parse(payload.toString('utf8'));
 
@@ -526,8 +524,8 @@ async function validateSavedFindings(
     }
   }
 
-  await validateIssueScreenshots(checkpointSnapshotDirectory, issueScreenshotPaths);
-  await validatePageCaptures(checkpointSnapshotDirectory, pageCaptures);
+  await validateIssueScreenshots(sharedAssetsDirectory, issueScreenshotPaths);
+  await validatePageCaptures(sharedAssetsDirectory, pageCaptures);
 
   return {
     counts,

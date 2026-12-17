@@ -1,3 +1,4 @@
+import { IssueScreenshotDirectories } from '../constants/scanCapturePaths.js';
 import { spawnSync } from 'child_process';
 import dns from 'dns';
 import fs from 'fs';
@@ -805,7 +806,7 @@ export const doPdfScreenshots = async (randomToken: string, result: TranslatedOb
   // character, and "-<category>-<ruleId>-<n>.png" is appended, so the title
   // is capped at 150 bytes inside formatPdfScreenshotTitle.
   const formattedPageTitle = formatPdfScreenshotTitle(pageTitle);
-  const screenshotsDir = path.join(getStoragePath(randomToken), 'elemScreenshots', 'pdf');
+  const screenshotsDir = path.join(getStoragePath(randomToken), IssueScreenshotDirectories.Pdf);
 
   ensureDirSync(screenshotsDir);
 

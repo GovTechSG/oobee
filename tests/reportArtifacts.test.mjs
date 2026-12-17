@@ -117,7 +117,7 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
     const dataset = path.join(directory, 'datasets', 'crawlee');
     const working = path.join(directory, 'checkpoints', 'temporary-scan-state');
     let progress = trackProgress
-      ? await CheckpointProgressTracker.open('report-fixture', working)
+      ? await CheckpointProgressTracker.open('report-fixture', working, directory)
       : undefined;
     t.after(() => progress?.close());
     if (!trackProgress) await fs.mkdir(dataset, { recursive: true });
@@ -127,7 +127,7 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
         target: ['img'],
         impact: 'serious',
         failureSummary: 'Add alternative text',
-        ...(trackProgress && { screenshotPath: await writeIssueScreenshot(working) }),
+        ...(trackProgress && { screenshotPath: await writeIssueScreenshot(directory) }),
       };
       const result = filterAxeResults(
         {
@@ -174,6 +174,7 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
         200,
         {},
       );
+      await writeIssueScreenshot(directory, Buffer.concat([issueScreenshot, Buffer.from('unaccepted')]));
       progress.recordFailure(notScanned[0].url, 403, 'Forbidden');
       progress.discover('https://example.test/pending');
       let clock = 0;
@@ -182,7 +183,7 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
       clock = 25 * 60_000;
       progress.stopScanTimer();
       progress.close();
-      progress = await CheckpointProgressTracker.open('report-fixture', working);
+      progress = await CheckpointProgressTracker.open('report-fixture', working, directory);
       assert.equal(await fs.stat(dataset).catch(() => null), null, 'No report dataset is required');
     }
 
@@ -254,6 +255,8 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
     assert.ok((await fs.stat(path.join(directory, 'results.zip'))).size > 0);
     if (progress) {
       const archive = await JSZip.loadAsync(await fs.readFile(path.join(directory, 'results.zip')));
+      assert.ok(!Object.keys(archive.files).some(file => file.startsWith('findings/')));
+      assert.deepEqual(Object.keys(archive.files).filter(file => /^elemScreenshots\/html\/.*\.jpeg$/.test(file)), [issueScreenshotPath]);
       assert.deepEqual(await fs.readFile(path.join(directory, issueScreenshotPath)), issueScreenshot);
       assert.deepEqual(await archive.file(issueScreenshotPath).async('nodebuffer'), issueScreenshot);
       const captures = JSON.parse(await fs.readFile(path.join(directory, 'pageDOMs/domManifest.json'), 'utf8'));
@@ -317,7 +320,7 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
         );
       }
       // A missing accepted file must stop reports, rather than silently omit a page.
-      await fs.unlink(path.join(working, saved[1].findings_file));
+      await fs.unlink(path.join(directory, saved[1].findings_file));
       await assert.rejects(generate(), /ENOENT/);
       assert.equal(await fs.readFile(path.join(directory, 'report.html'), 'utf8'), html);
       assert.equal(await fs.stat(path.join(directory, 'tmp-items')).catch(() => null), null);

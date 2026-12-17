@@ -1,3 +1,4 @@
+import { copyPublishedCheckpoint } from './fixtures/copyPublishedCheckpoint.mjs';
 // Manual integration: real CLI, browser and axe. Excluded from npm test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -61,6 +62,7 @@ async function snapshot(directory) {
   const folder = path.join(directory, pointer.checkpointDirectory);
   return {
     folder,
+    assetsDirectory: path.dirname(directory),
     pointer,
     manifest: JSON.parse(await fs.readFile(path.join(folder, 'checkpoint.json'), 'utf8')),
     discovery: JSON.parse(await fs.readFile(path.join(folder, 'crawlee-queues.json'), 'utf8')),
@@ -301,8 +303,8 @@ test(
           assert.equal(retained.attempts, page.attempts);
           assert.equal(retained.findings_file, page.findings_file);
           assert.deepEqual(
-            await fs.readFile(path.join(saved.folder, retained.findings_file)),
-            await fs.readFile(path.join(previous.folder, page.findings_file)),
+            await fs.readFile(path.join(saved.assetsDirectory, retained.findings_file)),
+            await fs.readFile(path.join(previous.assetsDirectory, page.findings_file)),
           );
           if (new URL(page.url).pathname !== '/')
             assert.equal(requests[phase][new URL(page.url).pathname] || 0, 0);
@@ -339,11 +341,7 @@ test(
         }
         // Each interruption hands only a published bundle to a fresh worker directory.
         const fresh = path.join(directory, `restored-${phase + 1}`);
-        await fs.mkdir(fresh);
-        await fs.copyFile(path.join(scanDirectory, 'latest.json'), path.join(fresh, 'latest.json'));
-        await fs.cp(saved.folder, path.join(fresh, saved.pointer.checkpointDirectory), {
-          recursive: true,
-        });
+        await copyPublishedCheckpoint(scanDirectory, fresh);
         scanDirectory = fresh;
       } else {
         assert.equal(code, 0, log);

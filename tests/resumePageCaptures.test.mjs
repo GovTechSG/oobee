@@ -15,9 +15,11 @@ const { getPageCapturePaths, validatePageCaptureEntry } =
   await import('../dist/resume/checkpointPageCaptures.js');
 
 async function fixture(t) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-resume-captures-'));
+  const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-resume-captures-'));
+  const root = path.join(fixtureRoot, 'checkpoints');
+  await fs.mkdir(root);
   const working = path.join(root, 'temporary-scan-state');
-  const progress = await CheckpointProgressTracker.open('captures', working);
+  const progress = await CheckpointProgressTracker.open('captures', working, path.dirname(root));
   const discovery = await ScanDiscoveryQueue.open('captures', working, 'crawlDomain');
   const url = 'https://example.com/page-1';
   const configuration = {
@@ -37,7 +39,7 @@ async function fixture(t) {
   t.after(async () => {
     progress.close();
     await discovery.close();
-    await fs.rm(root, { recursive: true, force: true });
+    await fs.rm(fixtureRoot, { recursive: true, force: true });
   });
   const add = async (pageUrl = url) => {
     const capture = await writePageCapture(working, pageUrl);
@@ -63,6 +65,8 @@ test('accepted desktop/mobile captures survive source loss and repeated checkpoi
   progress.markScanned(saved);
   await add('https://example.com/unaccepted');
   await coordinator.initialize();
+  assert.equal(await fs.stat(path.join(working, 'pageDOMs')).catch(() => null), null,
+    'Published captures must not leave another full copy in temporary state');
   progress.close();
   await discovery.close();
   await fs.rm(working, { recursive: true });
@@ -74,15 +78,12 @@ test('accepted desktop/mobile captures survive source loss and repeated checkpoi
     assert.equal(checkpoint.configuration.pageCaptureOptions.saveDom, true);
     const files = getPageCapturePaths(checkpoint.pageCaptures[0]);
     assert.equal(files.length, 6);
-    const published = (
-      await fs.readdir(path.join(checkpoint.checkpointSnapshotDirectory, 'pageDOMs'), {
-        recursive: true,
-      })
-    ).filter(file => /\.(html|png|json)$/.test(file));
+    const published = checkpoint.checkpointMetadata.assetFiles.filter(file => file.startsWith('pageDOMs/'));
     assert.equal(published.length, 6, 'Unaccepted captures must not enter the checkpoint');
+    assert.equal(await fs.stat(path.join(checkpoint.checkpointSnapshotDirectory, 'pageDOMs')).catch(() => null), null);
     await restoreLocalCheckpoint(checkpoint);
     for (const [index, file] of files.entries()) {
-      assert.deepEqual(await fs.readFile(path.join(working, file)), original[index]);
+      assert.deepEqual(await fs.readFile(path.join(checkpoint.sharedAssetsDirectory, file)), original[index]);
     }
     await fs.rm(working, { recursive: true });
   }
@@ -96,11 +97,14 @@ test('missing and corrupted capture files preserve live state and the last compl
   const before = await fs.readFile(path.join(root, 'latest.json'), 'utf8');
   const checkpoint = await loadLocalCheckpoint(root);
   const file = getPageCapturePaths(checkpoint.pageCaptures[0])[0];
-  await fs.unlink(path.join(working, file));
+  const second = await add('https://example.com/page-2');
+  progress.markScanned(second.saved);
+  const secondCapture = (await progress.readSavedPageResult(progress.getPage('https://example.com/page-2'))).pageCapture;
+  await fs.unlink(path.join(progress.sharedAssetsDirectory, secondCapture.desktopDom));
   await assert.rejects(coordinator.finish(), /ENOENT/);
   assert.equal(await fs.readFile(path.join(root, 'latest.json'), 'utf8'), before);
   await fs.writeFile(path.join(working, 'keep.txt'), 'current state');
-  const publishedFile = path.join(checkpoint.checkpointSnapshotDirectory, file);
+  const publishedFile = path.join(checkpoint.sharedAssetsDirectory, file);
   await fs.writeFile(publishedFile, 'corrupt');
   await assert.rejects(loadLocalCheckpoint(root), /Invalid saved checkpoint asset content/);
   await fs.unlink(publishedFile);
@@ -137,7 +141,7 @@ test('unsafe paths, wrong page identities and missing source files are rejected'
   await fs.unlink(path.join(working, capture.desktopDom));
   await assert.rejects(progress.saveFindings(url, url, 200, {}, undefined, capture), /ENOENT/);
   assert.notEqual(progress.getPage(url)?.status, 'scanned');
-  assert.deepEqual(await fs.readdir(path.join(working, 'findings')), []);
+  assert.deepEqual(await fs.readdir(path.join(progress.sharedAssetsDirectory, 'findings')), []);
 });
 
 test('restore rejects invalid saved capture settings', async t => {

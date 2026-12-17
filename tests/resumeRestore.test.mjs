@@ -1,3 +1,4 @@
+import { copyPublishedCheckpoint } from './fixtures/copyPublishedCheckpoint.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -17,9 +18,11 @@ import { issueScreenshot, issueScreenshotPath, writeIssueScreenshot } from './fi
 import { writePageCapture } from './fixtures/pageCapture.mjs';
 
 async function fixture(t, { unfinishedDiscovery = false, initial = false, scanner = 'Website', fallback = false, reporting = false } = {}) {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-restore-'));
+  const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-restore-'));
+  const directory = path.join(fixtureRoot, 'checkpoints');
+  await fs.mkdir(directory);
   const working = path.join(directory, 'temporary-scan-state');
-  let progress = await CheckpointProgressTracker.open('scan-001', working);
+  let progress = await CheckpointProgressTracker.open('scan-001', working, path.dirname(directory));
   const queueName = scanner === 'Intelligent' ? 'crawlIntelligent-sitemap' : scanner === 'LocalFile' ? 'crawlLocalFile' : scanner === 'Sitemap' ? 'crawlSitemap' : 'crawlDomain';
   const discoveryQueueName = scanner === 'Intelligent' ? 'crawlIntelligent-discovery' : undefined;
   let discovery = await ScanDiscoveryQueue.open('scan-001', working, queueName, discoveryQueueName);
@@ -44,7 +47,7 @@ async function fixture(t, { unfinishedDiscovery = false, initial = false, scanne
   t.after(async () => {
     await discovery.close();
     progress.close();
-    await fs.rm(directory, { recursive: true, force: true });
+    await fs.rm(fixtureRoot, { recursive: true, force: true });
   });
   const configuration = {
     schemaVersion: 1,
@@ -84,7 +87,7 @@ async function fixture(t, { unfinishedDiscovery = false, initial = false, scanne
             id: 'image-alt', help: 'Alternative text', helpUrl: 'https://example.com/help',
             tags: ['wcag2a', 'wcag111'],
             nodes: [{ html: '<img src="test.png">', target: ['img'], impact: 'serious', failureSummary: 'Add alternative text',
-              screenshotPath: await writeIssueScreenshot(working) }],
+              screenshotPath: await writeIssueScreenshot(path.dirname(directory)) }],
           }],
           incomplete: [],
           passes: [],
@@ -111,7 +114,7 @@ async function fixture(t, { unfinishedDiscovery = false, initial = false, scanne
     await discovery.close();
     progress.close();
     await restoreLocalCheckpoint(loaded);
-    progress = await CheckpointProgressTracker.open('scan-001', working);
+    progress = await CheckpointProgressTracker.open('scan-001', working, path.dirname(directory));
     discovery = await ScanDiscoveryQueue.open('scan-001', working, queueName, discoveryQueueName);
     discovery.sitemapFetchSummary = loaded.discoveryQueueSnapshot.sitemapFetchSummary;
     discovery.intelligentCrawl = loaded.discoveryQueueSnapshot.intelligentCrawl;
@@ -133,7 +136,7 @@ test('restore uses the published state, retains findings and recovers pending na
   assert.equal(loaded.pageProgressRecords.filter(page => page.status === 'scanned').length, 2);
   const retained = loaded.pageProgressRecords.filter(page => page.status === 'scanned');
   const originals = await Promise.all(
-    retained.map(page => fs.readFile(path.join(loaded.checkpointSnapshotDirectory, page.findings_file))),
+    retained.map(page => fs.readFile(path.join(loaded.sharedAssetsDirectory, page.findings_file))),
   );
   const restored = await restore(loaded);
   assert.equal(restored.progress.getPage(page3).status, 'pending');
@@ -152,7 +155,7 @@ test('restore uses the published state, retains findings and recovers pending na
   assert.equal(next.label, next.url);
   for (let index = 0; index < retained.length; index++) {
     assert.deepEqual(
-      await fs.readFile(path.join(working, retained[index].findings_file)),
+      await fs.readFile(path.join(loaded.sharedAssetsDirectory, retained[index].findings_file)),
       originals[index],
     );
   }
@@ -191,8 +194,7 @@ test(`${scanner}: completed CLI resumes rebuild reports without crawling or chan
   db.close();
   const scanDirectory = path.join(config.reportDirectory, 'checkpoints');
   await fs.mkdir(scanDirectory, { recursive: true });
-  await fs.copyFile(path.join(directory, 'latest.json'), path.join(scanDirectory, 'latest.json'));
-  await fs.cp(path.join(directory, 'checkpoint.snapshots'), path.join(scanDirectory, 'checkpoint.snapshots'), { recursive: true });
+  await copyPublishedCheckpoint(directory, scanDirectory);
   snapshotDatabase = path.join(scanDirectory, pointer.checkpointDirectory, 'progress.sqlite');
   const snapshotDatabaseBefore = await fs.readFile(snapshotDatabase);
   const databaseBefore = await fs.readFile(path.join(working, 'progress.sqlite'));
@@ -417,18 +419,14 @@ test('missing or invalid pending order is rejected before working state changes'
 
 test('a relocated checkpoint restores without any surviving working files', async t => {
   const { directory } = await fixture(t);
-  const fresh = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-restore-fresh-'));
-  t.after(() => fs.rm(fresh, { recursive: true, force: true }));
-  await fs.copyFile(path.join(directory, 'latest.json'), path.join(fresh, 'latest.json'));
-  await fs.cp(
-    path.join(directory, 'checkpoint.snapshots'),
-    path.join(fresh, 'checkpoint.snapshots'),
-    { recursive: true },
-  );
+  const freshRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-restore-fresh-'));
+  const fresh = path.join(freshRoot, 'checkpoints');
+  t.after(() => fs.rm(freshRoot, { recursive: true, force: true }));
+  await copyPublishedCheckpoint(directory, fresh);
   const loaded = await loadLocalCheckpoint(fresh);
   assert.equal(loaded.configuration.checkpoint.directory, fresh);
   await restoreLocalCheckpoint(loaded);
-  const progress = await CheckpointProgressTracker.open('scan-001', loaded.temporaryScanStateDirectory);
+  const progress = await CheckpointProgressTracker.open('scan-001', loaded.temporaryScanStateDirectory, loaded.sharedAssetsDirectory);
   const discovery = await ScanDiscoveryQueue.open(
     'scan-001',
     loaded.temporaryScanStateDirectory,
@@ -459,7 +457,7 @@ test('missing or corrupted findings are refused before working files or latest p
   const before = await fs.readFile(path.join(directory, 'latest.json'), 'utf8');
   const marker = path.join(working, 'keep-me.txt');
   await fs.writeFile(marker, 'newer working files');
-  const file = path.join(loaded.checkpointSnapshotDirectory, loaded.pageProgressRecords[0].findings_file);
+  const file = path.join(loaded.sharedAssetsDirectory, loaded.pageProgressRecords[0].findings_file);
   const original = await fs.readFile(file);
   await fs.writeFile(file, '{}');
   await assert.rejects(loadLocalCheckpoint(directory), /Invalid saved findings/);

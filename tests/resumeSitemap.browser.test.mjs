@@ -1,3 +1,4 @@
+import { copyPublishedCheckpoint } from './fixtures/copyPublishedCheckpoint.mjs';
 // Manual integration: real CLI, browser and axe. Excluded from npm test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -61,6 +62,7 @@ async function snapshot(directory) {
   const folder = path.join(directory, pointer.checkpointDirectory);
   return {
     folder,
+    assetsDirectory: path.dirname(directory),
     pointer,
     manifest: JSON.parse(await fs.readFile(path.join(folder, 'checkpoint.json'), 'utf8')),
     discovery: JSON.parse(await fs.readFile(path.join(folder, 'crawlee-queues.json'), 'utf8')),
@@ -335,11 +337,7 @@ for (const localSitemap of [false, true]) test(
         assert.equal(checkpoint.discovery.queues[0].pendingRequests, 3);
         // Handoff only the selected published snapshot; no original working state survives.
         const fresh = path.join(directory, 'restored-scan');
-        await fs.mkdir(fresh);
-        await fs.copyFile(path.join(scanDirectory, 'latest.json'), path.join(fresh, 'latest.json'));
-        await fs.cp(checkpoint.folder, path.join(fresh, checkpoint.pointer.checkpointDirectory), {
-          recursive: true,
-        });
+        await copyPublishedCheckpoint(scanDirectory, fresh);
         scanDirectory = fresh;
         if (localSitemap) {
           await fs.unlink(sitemapUrl);
@@ -363,8 +361,8 @@ for (const localSitemap of [false, true]) test(
             `Retained success revisited: ${saved.url}`,
           );
           assert.deepEqual(
-            await fs.readFile(path.join(checkpoint.folder, retained.findings_file)),
-            await fs.readFile(path.join(previous.folder, saved.findings_file)),
+            await fs.readFile(path.join(checkpoint.assetsDirectory, retained.findings_file)),
+            await fs.readFile(path.join(previous.assetsDirectory, saved.findings_file)),
           );
         }
         if (phase === 1) {

@@ -71,45 +71,34 @@ name is generated for your scan; report files appear when generation finishes):
 
 ```text
 results/20261211_165351_example.com_289/
+  findings/
+    <hash>.json                 # Shared page findings, stored once
+  elemScreenshots/html/
+    <image-hash>.jpeg            # Shared issue screenshots
+  pageDOMs/
+    domManifest.json             # Combined report manifest
+    <capture-type>/<content-hash>.<html|png|json>
   checkpoints/
     scan-config.json
     latest.json
     checkpoint.snapshots/
       C<outcome-count>-<uuid>/
-        checkpoint.json
+        checkpoint.json          # Includes assetFiles references
         scan-config.json
         progress.sqlite
         crawlee-queues.json
-        findings/
-          <hash>.json
-        elemScreenshots/html/
-          <image-hash>.jpeg
-        pageDOMs/<capture-type>/
-          <content-hash>.<html|png|json>
     temporary-scan-state/
       progress.sqlite
       crawlee-queues.json
-      crawlee/
-        request_queues/
-          crawlDomain/
-            __metadata__.json
-            <request-id>.json
-      findings/
-        <hash>.json
-      elemScreenshots/html/
-        <image-hash>.jpeg
-      pageDOMs/<capture-type>/
-        <content-hash>.<html|png|json>
-  elemScreenshots/html/
-    <image-hash>.jpeg
-  pageDOMs/
-    domManifest.json
-    <capture-type>/<content-hash>.<html|png|json>
+      crawlee/request_queues/crawlDomain/
+        __metadata__.json
+        <request-id>.json
+      pageDOMs/...               # Temporary capture files before retention
   report.html
   summary.pdf
   report.csv
-  scanData.json            # When --generateJsonFiles is enabled
-  scanItems.json           # When --generateJsonFiles is enabled
+  scanData.json                  # When --generateJsonFiles is enabled
+  scanItems.json                 # When --generateJsonFiles is enabled
   oobee-scan-results.zip
 ```
 
@@ -117,19 +106,24 @@ results/20261211_165351_example.com_289/
 
 `temporary-scan-state/` holds the local files used during the current scan attempt.
 At each checkpoint, Oobee copies the required state into `checkpoint.snapshots/`.
-Cloud wrappers upload the published snapshot and latest pointer; they do not need
-to upload `temporary-scan-state/`. Resume rebuilds this folder from the selected
-published snapshot. Existing `working/` folders are not moved automatically.
+Findings and capture files live in the checkpoint store's parent directory, shared
+by every checkpoint. `checkpoint.json.assetFiles` lists exactly the files required
+by that checkpoint. Cloud wrappers transfer the selected snapshot, its referenced
+shared files and the latest pointer; they do not upload `temporary-scan-state/`.
+Resume rebuilds this folder from the selected published snapshot. Temporary raw
+page captures are removed after successful checkpoint publication, once active
+handlers have drained. Existing `working/` folders are not moved automatically.
 
 `temporary-scan-state/progress.sqlite` tracks known URLs as `pending`, `in_progress`, `scanned`, `failed` or `excluded`, including navigation attempt counts, actual HTTP status, reason and findings reference. Domain discovery adds URLs as they become known; it does not know every URL at startup. HTTP failures such as 403, 404, 429 and 500 are recorded as failed; HTTP 410 is excluded. Policy exclusions, such as unsupported content, remain separate from HTTP failures.
 
-`temporary-scan-state/findings/<hash>.json` retains one page's axe result payload, including passed results, with its scan ID, URL, resolved URL and scan time. Oobee finishes writing the JSON before SQLite marks the page scanned. SQLite references identify the accepted findings; files without a reference are not accepted page results. Failed pages have no successful findings reference.
+`findings/<hash>.json` retains one page's axe result payload, including passed results, with its scan ID, URL, resolved URL and scan time. Oobee finishes writing the JSON before SQLite marks the page scanned. SQLite references identify the accepted findings; files without a reference are not accepted page results. Failed pages have no successful findings reference.
 
 With `-a screenshots` (the default), issue screenshots referenced by accepted
 findings are also retained under `elemScreenshots/html/`. Image files are saved
-before the page is marked successful and copied into complete checkpoints. Resume
-validates and restores them; report generation copies the retained images into the
-report folder and ZIP without rescanning successful pages. The cloud wrapper must
+before the page is marked successful. Checkpoints reference these shared files
+instead of copying them into each snapshot. Resume validates the referenced files;
+report generation reuses them or copies them into an overridden report directory
+and includes accepted images in the ZIP without rescanning successful pages. The cloud wrapper must
 transfer these image files together with the snapshot's other files.
 
 Earlier screenshot-enabled checkpoints that did not retain image files cannot
@@ -146,9 +140,9 @@ values are saved in `scan-config.json` and reused for newly scanned pages after
 resume; you do not need to repeat them. Existing capture size limits and best-effort
 capture behaviour remain unchanged. Capture errors are retained in the manifest.
 
-Successful page findings reference their captured files. Checkpoints retain only
-these accepted files under `pageDOMs/`, using content-based names to avoid overwrites
-across attempts. Report generation combines earlier and new captures, rebuilds
+Successful page findings reference their captured files. Accepted capture references
+appear in `checkpoint.json.assetFiles`; the files are shared under `pageDOMs/`, using
+content-based names to avoid overwrites across attempts. Report generation combines earlier and new captures, rebuilds
 `pageDOMs/domManifest.json` with URL-to-file mappings, and includes the files in the
 report folder and ZIP. This also works when regenerating a completed scan's reports
 with the capture flags unset. The wrapper must transfer these files with the other
@@ -228,7 +222,7 @@ limits work in flight while retaining the pause-and-drain approach; it does not
 guarantee snapshots at exact multiples of the interval. Ordinary scans keep their
 existing concurrency behavior. With `OOBEE_VERBOSE=true`, the CLI explains any concurrency reduction and logs the requested and effective values.
 
-Each checkpoint contains all three stores together: a SQLite backup, exported Crawlee queue state and every findings JSON referenced by successful rows in that backup. Configuration and `checkpoint.json` are also saved. The latter records the checkpoint ID, creation time, initial/periodic/final reason, cumulative outcome count, page-status counts and findings count. Unreferenced findings are omitted. For example, with five successful pages, concurrency 1 and interval 2, checkpoints cover 0, 2, 4 and 5 outcomes. The `C<outcome-count>-<uuid>` folder name identifies an outcome count, not a URL offset; the UUID prevents name collisions.
+Each checkpoint contains a SQLite backup and exported Crawlee queue state. Its `assetFiles` list references the shared findings and captures required by successful rows in that backup; those large files are not duplicated inside snapshots. Configuration and `checkpoint.json` are also saved. The latter records the checkpoint ID, creation time, initial/periodic/final reason, cumulative outcome count, page-status counts and findings count. Unreferenced findings are omitted from the checkpoint's asset list. Shared files are immutable and reused across checkpoints. Do not delete a shared file while any retained checkpoint references it; deleting one snapshot does not delete its shared assets. Report ZIPs exclude shared findings and unreferenced capture files. For example, with five successful pages, concurrency 1 and interval 2, checkpoints cover 0, 2, 4 and 5 outcomes. The `C<outcome-count>-<uuid>` folder name identifies an outcome count, not a URL offset; the UUID prevents name collisions.
 
 `latest.json` points to the last completely published snapshot:
 
@@ -422,15 +416,18 @@ such as `/tmp/oobee-resume/techgov-001`; an S3 URI is not a local checkpoint pat
    `OOBEE_VERBOSE=true` to receive checkpoint notifications. Oobee generates its
    internal scan ID; wrappers read it from the published checkpoint.
 2. On each `Checkpoint published:` log, upload that complete immutable snapshot
-   under `checkpoint.snapshots/<checkpoint-id>/`. Keep all its relative paths,
-   including configuration, SQLite, queue export, manifest and referenced findings.
+   under `checkpoints/checkpoint.snapshots/<checkpoint-id>/`. Upload the files in
+   `checkpoint.json.assetFiles` to the scan's parent prefix, preserving their
+   `findings/`, `elemScreenshots/html/` and `pageDOMs/` paths. Reuse existing files.
+   Configuration, SQLite, queue export and checkpoint metadata remain snapshot-specific.
 3. Publish the matching remote `latest.json` only after every referenced file has
    uploaded successfully. A local publication log confirms local durability;
    it does not confirm an S3 upload. Leave the previous remote pointer usable if
    an upload fails. Report ZIPs exclude the active checkpoint store.
 4. To resume, download remote `latest.json` and its complete referenced snapshot
-   into a local scan directory in the new task. Working files and older snapshots
-   are not required. Keep the original relative layout, then run:
+   into a local checkpoint directory in the new task. Download every referenced
+   shared file into that directory's parent. Working files and older snapshots
+   are not required. Keep this relative layout, then run:
 
    ```shell
    OOBEE_VERBOSE=true npm run cli -- -c website \

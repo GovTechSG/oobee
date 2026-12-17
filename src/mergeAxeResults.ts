@@ -1,3 +1,4 @@
+import { ScreenshotRootDirectory } from './constants/scanCapturePaths.js';
 /* eslint-disable consistent-return */
 /* eslint-disable no-console */
 import fs, { ensureDirSync } from 'fs-extra';
@@ -44,7 +45,7 @@ import sendWcagBreakdownToSentry from './mergeAxeResults/sentryTelemetry.js';
 import type { AllIssues, PageInfo, RuleInfo } from './mergeAxeResults/types.js';
 import type { CheckpointProgressTracker } from './resume/checkpointProgressTracker.js';
 import { collectIssueScreenshotPaths, copyIssueScreenshots } from './resume/checkpointIssueScreenshots.js';
-import { copyPageCaptures } from './resume/checkpointPageCaptures.js';
+import { copyPageCaptures, getPageCapturePaths } from './resume/checkpointPageCaptures.js';
 import { writeManifest, type PageCaptureEntry } from './crawlers/pageCapture.js';
 
 export type {
@@ -389,8 +390,8 @@ export const createBasicFormHTMLSnippet = filteredResults => {
 };
 
 const moveElemScreenshots = (randomToken: string, storagePath: string) => {
-  const currentScreenshotsPath = `${randomToken}/elemScreenshots`;
-  const resultsScreenshotsPath = `${storagePath}/elemScreenshots`;
+  const currentScreenshotsPath = path.join(randomToken, ScreenshotRootDirectory);
+  const resultsScreenshotsPath = path.join(storagePath, ScreenshotRootDirectory);
   if (!fs.existsSync(currentScreenshotsPath)) return;
   if (path.resolve(currentScreenshotsPath) === path.resolve(resultsScreenshotsPath)) return;
   // PDF screenshots are written straight into the results dir, so with -i all the
@@ -578,6 +579,7 @@ const generateArtifacts = async (
   };
 
   const itemsStore = new ItemsStore(storagePath);
+  const retainedReportAssetFiles = new Set<string>();
 
   if (checkpointProgressTracker) {
     // Accepted checkpoint findings are also the report input; avoid a second
@@ -589,8 +591,10 @@ const generateArtifacts = async (
       for (const page of checkpointProgressTracker.getPages().filter(page => page.status === 'scanned')) {
         const { findings, pageCapture } = await checkpointProgressTracker.readSavedPageResult(page);
         if (pageCapture) pageCaptures.push(pageCapture);
+        if (pageCapture) getPageCapturePaths(pageCapture).forEach(file => retainedReportAssetFiles.add(file));
         for (const screenshotPath of collectIssueScreenshotPaths(findings)) {
           issueScreenshotPaths.add(screenshotPath);
+          retainedReportAssetFiles.add(screenshotPath);
         }
 
         await pushResults(
@@ -606,11 +610,11 @@ const generateArtifacts = async (
       }
 
       await copyIssueScreenshots(
-        checkpointProgressTracker.temporaryScanStateDirectory,
+        checkpointProgressTracker.sharedAssetsDirectory,
         storagePath,
         issueScreenshotPaths,
       );
-      await copyPageCaptures(checkpointProgressTracker.temporaryScanStateDirectory, storagePath, pageCaptures);
+      await copyPageCaptures(checkpointProgressTracker.sharedAssetsDirectory, storagePath, pageCaptures);
       await writeManifest(randomToken, pageCaptures);
     } catch (error) {
       await itemsStore.cleanup();
@@ -837,7 +841,11 @@ const generateArtifacts = async (
   try {
     await fs.ensureDir(storagePath);
 
-    await zipResults(constants.cliZipFileName, storagePath, checkpointDirectory);
+    await zipResults(constants.cliZipFileName, storagePath, checkpointDirectory,
+      checkpointProgressTracker ? {
+        sharedAssetsDirectory: checkpointProgressTracker.sharedAssetsDirectory,
+        reportAssetFiles: retainedReportAssetFiles,
+      } : undefined);
 
     const messageToDisplay = [
       `Report of this run is at ${constants.cliZipFileName}`,

@@ -1,6 +1,6 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { performance } from 'node:perf_hooks';
@@ -8,6 +8,7 @@ import { collectIssueScreenshotPaths, copyIssueScreenshots } from './checkpointI
 import type { PageCaptureEntry } from '../crawlers/pageCapture.js';
 import { retainPageCapture } from './checkpointPageCaptures.js';
 import { RESUME_SCHEMA_VERSION, RESUME_SQLITE_SCHEMA_VERSION } from './resumeSchemaVersion.js';
+import { writeCheckpointAsset } from './checkpointAssets.js';
 
 export type PageProgressStatus = 'pending' | 'in_progress' | 'scanned' | 'failed' | 'excluded';
 
@@ -40,12 +41,17 @@ export class CheckpointProgressTracker {
     private readonly database: DatabaseSync,
     private readonly scanId: string,
     readonly temporaryScanStateDirectory: string,
+    readonly sharedAssetsDirectory: string,
   ) {}
 
   failure: Error | undefined;
 
   /** Read a validated checkpoint for reporting without changing its database. */
-  static openReadOnly(scanId: string, directory: string): CheckpointProgressTracker {
+  static openReadOnly(
+    scanId: string,
+    directory: string,
+    sharedAssetsDirectory: string,
+  ): CheckpointProgressTracker {
     const database = new DatabaseSync(path.join(directory, 'progress.sqlite'), { readOnly: true });
 
     try {
@@ -57,7 +63,12 @@ export class CheckpointProgressTracker {
         throw new Error('Progress database belongs to a different scan ID.');
       }
 
-      const tracker = new CheckpointProgressTracker(database, scanId, directory);
+      const tracker = new CheckpointProgressTracker(
+        database,
+        scanId,
+        directory,
+        sharedAssetsDirectory,
+      );
       tracker.retainedDurationMs = Number(metadata.active_duration_ms);
 
       return tracker;
@@ -70,11 +81,13 @@ export class CheckpointProgressTracker {
   static async open(
     scanId: string,
     temporaryScanStateDirectory: string,
+    sharedAssetsDirectory: string,
   ): Promise<CheckpointProgressTracker> {
-    await mkdir(path.join(temporaryScanStateDirectory, 'findings'), {
+    await mkdir(path.join(sharedAssetsDirectory, 'findings'), {
       recursive: true,
       mode: 0o700,
     });
+    await mkdir(temporaryScanStateDirectory, { recursive: true, mode: 0o700 });
 
     const databasePath = path.join(temporaryScanStateDirectory, 'progress.sqlite');
     const isNewProgressDatabase = !existsSync(databasePath);
@@ -122,7 +135,12 @@ export class CheckpointProgressTracker {
         database.exec(`PRAGMA user_version = ${RESUME_SQLITE_SCHEMA_VERSION}`);
       }
 
-      const tracker = new CheckpointProgressTracker(database, scanId, temporaryScanStateDirectory);
+      const tracker = new CheckpointProgressTracker(
+        database,
+        scanId,
+        temporaryScanStateDirectory,
+        sharedAssetsDirectory,
+      );
       tracker.retainedDurationMs = Number(
         database.prepare('SELECT active_duration_ms, started_at FROM scan_metadata').get()!
           .active_duration_ms,
@@ -180,7 +198,7 @@ export class CheckpointProgressTracker {
     actualUrl: string,
     httpStatus: number,
     findings: unknown,
-    screenshotSourceDirectory = this.temporaryScanStateDirectory,
+    screenshotSourceDirectory = this.sharedAssetsDirectory,
     pageCapture?: PageCaptureEntry,
   ): Promise<SavedFindings> {
     if (this.failure) {
@@ -188,19 +206,18 @@ export class CheckpointProgressTracker {
     }
 
     const scannedAt = new Date().toISOString();
-    let temporaryPath: string | undefined;
 
     try {
       await copyIssueScreenshots(
         screenshotSourceDirectory,
-        this.temporaryScanStateDirectory,
+        this.sharedAssetsDirectory,
         collectIssueScreenshotPaths(findings),
       );
       const retainedPageCapture = pageCapture
         ? await retainPageCapture(
             pageCapture,
             this.temporaryScanStateDirectory,
-            this.temporaryScanStateDirectory,
+            this.sharedAssetsDirectory,
           )
         : undefined;
 
@@ -216,30 +233,13 @@ export class CheckpointProgressTracker {
       })}\n`;
       const digest = createHash('sha256').update(payload).digest('hex');
       const findingsFile = `findings/${digest}.json`;
-      const destination = path.join(this.temporaryScanStateDirectory, findingsFile);
-
-      temporaryPath = `${destination}.${randomUUID()}.tmp`;
-
-      const handle = await open(temporaryPath, 'wx', 0o600);
-
-      try {
-        await handle.writeFile(payload);
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
-
-      await rename(temporaryPath, destination);
+      await writeCheckpointAsset(this.sharedAssetsDirectory, findingsFile, Buffer.from(payload));
 
       return { url, actualUrl, httpStatus, scannedAt, findingsFile };
     } catch (error) {
       this.failure = error instanceof Error ? error : new Error(String(error));
 
       throw this.failure;
-    } finally {
-      if (temporaryPath) {
-        await rm(temporaryPath, { force: true }).catch(() => {});
-      }
     }
   }
 
@@ -362,7 +362,7 @@ export class CheckpointProgressTracker {
     }
 
     const payload = JSON.parse(
-      await readFile(path.join(this.temporaryScanStateDirectory, page.findings_file), 'utf8'),
+      await readFile(path.join(this.sharedAssetsDirectory, page.findings_file), 'utf8'),
     );
     if (
       payload.schemaVersion !== RESUME_SCHEMA_VERSION ||

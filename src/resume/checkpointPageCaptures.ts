@@ -2,14 +2,18 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { getUrlHash, type PageCaptureEntry } from '../crawlers/pageCapture.js';
 import { readCheckpointAsset, writeCheckpointAsset } from './checkpointAssets.js';
+import {
+  PageCaptureRootDirectory,
+  PageCaptureSubdirectories,
+} from '../constants/scanCapturePaths.js';
 
 const captureFileLocations = {
-  desktopDom: ['desktopPageDOMs', 'html'],
-  mobileDom: ['mobilePageDOMs', 'html'],
-  desktopScreenshot: ['desktopPageScreenshots', 'png'],
-  mobileScreenshot: ['mobilePageScreenshots', 'png'],
-  desktopComputedStyles: ['desktopPageComputedStyles', 'json'],
-  mobileComputedStyles: ['mobilePageComputedStyles', 'json'],
+  desktopDom: [PageCaptureSubdirectories.DesktopDom, 'html'],
+  mobileDom: [PageCaptureSubdirectories.MobileDom, 'html'],
+  desktopScreenshot: [PageCaptureSubdirectories.DesktopScreenshot, 'png'],
+  mobileScreenshot: [PageCaptureSubdirectories.MobileScreenshot, 'png'],
+  desktopComputedStyles: [PageCaptureSubdirectories.DesktopComputedStyles, 'json'],
+  mobileComputedStyles: [PageCaptureSubdirectories.MobileComputedStyles, 'json'],
 } as const;
 
 /** Content-based names prevent later attempts from overwriting retained captures. */
@@ -23,14 +27,18 @@ export async function retainPageCapture(
     const originalPath = entry[field];
     if (originalPath === undefined) continue;
     const [folder, extension] = captureFileLocations[field];
+    const captureDirectory = `${PageCaptureRootDirectory}/${folder}/`;
     const isValidSourcePath =
       typeof originalPath === 'string' &&
-      new RegExp(`^pageDOMs/${folder}/[a-zA-Z0-9_.-]+\\.${extension}$`).test(originalPath);
+      originalPath.startsWith(captureDirectory) &&
+      new RegExp(`^[a-zA-Z0-9_.-]+\\.${extension}$`).test(
+        originalPath.slice(captureDirectory.length),
+      );
     if (!isValidSourcePath) throw new Error(`Invalid page capture reference: ${originalPath}`);
 
     const content = await readCheckpointAsset(sourceDirectory, originalPath);
     const digest = createHash('sha256').update(content).digest('hex');
-    const retainedPath = `pageDOMs/${folder}/${digest}.${extension}`;
+    const retainedPath = `${captureDirectory}${digest}.${extension}`;
     await writeCheckpointAsset(destinationDirectory, retainedPath, content);
     retained[field] = retainedPath;
   }
@@ -59,9 +67,11 @@ export function getPageCapturePaths(entry: PageCaptureEntry): string[] {
     const file = entry[field];
     if (file === undefined) continue;
     const [folder, extension] = captureFileLocations[field];
+    const captureDirectory = `${PageCaptureRootDirectory}/${folder}/`;
     const isValidSavedPath =
       typeof file === 'string' &&
-      new RegExp(`^pageDOMs/${folder}/[a-f0-9]{64}\\.${extension}$`).test(file);
+      file.startsWith(captureDirectory) &&
+      new RegExp(`^[a-f0-9]{64}\\.${extension}$`).test(file.slice(captureDirectory.length));
     if (!isValidSavedPath) throw new Error(`Invalid saved page capture reference: ${file}`);
     files.push(file);
   }

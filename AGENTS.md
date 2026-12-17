@@ -96,7 +96,7 @@ Keep source comments and contributor links aligned with that guide.
   published snapshots and the latest pointer. Restore rebuilds this temporary folder;
   do not upload it or migrate surviving legacy `working/` folders automatically.
 - Checkpoints retain accessibility issue screenshots referenced by accepted findings,
-  using `elemScreenshots/html/<content-hash>.jpeg` in temporary state and each snapshot.
+  using shared `elemScreenshots/html/<content-hash>.jpeg` files beside the checkpoint store.
   Await capture writes, copy/validate images before saving findings, publish only
   referenced images, and validate their content hashes before restoring state.
   Reports copy retained images alongside new findings into their output and ZIP.
@@ -116,7 +116,7 @@ Keep source comments and contributor links aligned with that guide.
   manifest entry; tracked crawlers write into temporary state. Retain content-named
   files under `pageDOMs/<capture-type>/<sha256>.<extension>` before accepting findings,
   and save the entry (including capture errors) in that page's findings envelope.
-  Copy only accepted references into checkpoints and validate every file before restore.
+  Include only accepted references in checkpoint metadata and validate every file before restore.
   Reports rebuild `pageDOMs/domManifest.json` from all accepted entries and include
   the retained files in the output and ZIP, including completed-scan report recovery.
   Ordinary scans retain their existing capture filenames and manifest flow. Shared
@@ -228,8 +228,17 @@ Keep source comments and contributor links aligned with that guide.
   checkpoint interval. Explain reductions through the existing info log. Active
   requests can take a checkpoint beyond the interval; do not enforce exact batches.
 - Use `node:sqlite.backup()` for a consistent SQLite snapshot. Derive accepted
-  findings references from that backup, copy only those files with queue/configuration
-  metadata into staging, flush and rename it, then atomically replace `latest.json`.
+  findings references from that backup and validate all referenced shared assets.
+  Store the sorted, complete `assetFiles` list in `checkpoint.json`, with only
+  SQLite, queue and configuration metadata inside each snapshot. Flush and rename
+  staging before atomically replacing `latest.json`. Shared `findings/`,
+  `elemScreenshots/html/` and `pageDOMs/` live in the checkpoint store's parent.
+  Publish immutable files once using flushed temporary files and exclusive links;
+  verify existing content rather than overwriting it. Never delete shared assets
+  during restore or snapshot cleanup. ZIPs exclude shared findings and unreferenced
+  capture files while retaining accepted report images and the DOM manifest.
+  After successful publication at a drained boundary, remove temporary raw page
+  captures; referenced content-named copies already exist in the shared store.
 - Snapshots under `checkpoint.snapshots/C<outcomes>-<uuid>/` are cumulative and
   immutable. Publication failure preserves the previous pointer and stops the
   tracked scan; an unreferenced complete snapshot may remain after pointer failure.
@@ -238,7 +247,8 @@ Keep source comments and contributor links aligned with that guide.
   pending order, manifest counts and every referenced findings hash before replacing
   working state. Newer working files are deliberately discarded.
 - The returned `LocalCheckpoint` uses `checkpointMetadata`, `discoveryQueueSnapshot`,
-  `pageProgressRecords`, `checkpointSnapshotDirectory` and `temporaryScanStateDirectory` for
+  `pageProgressRecords`, `checkpointSnapshotDirectory`, `temporaryScanStateDirectory`
+  and `sharedAssetsDirectory` for
   its in-memory fields. Preserve the existing checkpoint files and JSON field names.
 - Prepare restoration in staging, rebuild fresh native queues without old locks,
   and replace `temporary-scan-state/` only after preparation succeeds. Reset native retry data
@@ -310,8 +320,9 @@ Keep source comments and contributor links aligned with that guide.
   pointer publication and replacement ECS tasks. Do not add S3 credentials,
   checkpoint transfer or task orchestration to the engine.
 - A wrapper uploads the selected complete snapshot and all referenced files before
-  advancing remote `latest.json`. Resume downloads that pointer and snapshot with
-  the original relative layout into a writable local directory. Working files and
+  advancing remote `latest.json`. Store shared files once at the scan prefix and
+  metadata under `checkpoints/`. Resume downloads that pointer, snapshot and shared
+  references with the original relative layout into a writable local directory. Working files and
   older snapshots are not required; a local publication does not confirm remote durability.
 - Reuse `consoleLogger`. Errors stay visible without verbose mode; info/GUI logs
   require enabled `OOBEE_VERBOSE` or `RUNNING_FROM_PH_GUI`. Unset, empty, `false`

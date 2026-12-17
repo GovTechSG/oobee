@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import { Page, devices } from 'playwright';
 import { getStoragePath } from '../utils.js';
 import { parseBooleanValue } from '../envUtils.js';
+import { PageCaptureRootDirectory, PageCaptureSubdirectories } from '../constants/scanCapturePaths.js';
 
 const MOBILE_VIEWPORT_WIDTH = devices['iPhone 11'].viewport.width;
 const MOBILE_VIEWPORT_HEIGHT = devices['iPhone 11'].viewport.height;
@@ -42,7 +43,7 @@ function getTruncatedPath(url: string): string {
 
 function getPageDomsDir(randomToken: string): string {
   const storagePath = getStoragePath(randomToken);
-  return path.join(storagePath, 'pageDOMs');
+  return path.join(storagePath, PageCaptureRootDirectory);
 }
 
 async function getUniqueFilePath(dir: string, baseName: string, ext: string): Promise<string> {
@@ -705,15 +706,15 @@ export async function capturePageData(
   const truncatedPath = getTruncatedPath(url);
   const fileName = `${hash}-${truncatedPath}`;
   const pageDomsDir = captureOutputDirectory
-    ? path.join(captureOutputDirectory, 'pageDOMs')
+    ? path.join(captureOutputDirectory, PageCaptureRootDirectory)
     : getPageDomsDir(randomToken);
 
-  const desktopDomDir = path.join(pageDomsDir, 'desktopPageDOMs');
-  const mobileDomDir = path.join(pageDomsDir, 'mobilePageDOMs');
-  const desktopScreenshotDir = path.join(pageDomsDir, 'desktopPageScreenshots');
-  const mobileScreenshotDir = path.join(pageDomsDir, 'mobilePageScreenshots');
-  const desktopComputedStylesDir = path.join(pageDomsDir, 'desktopPageComputedStyles');
-  const mobileComputedStylesDir = path.join(pageDomsDir, 'mobilePageComputedStyles');
+  const desktopDomDir = path.join(pageDomsDir, PageCaptureSubdirectories.DesktopDom);
+  const mobileDomDir = path.join(pageDomsDir, PageCaptureSubdirectories.MobileDom);
+  const desktopScreenshotDir = path.join(pageDomsDir, PageCaptureSubdirectories.DesktopScreenshot);
+  const mobileScreenshotDir = path.join(pageDomsDir, PageCaptureSubdirectories.MobileScreenshot);
+  const desktopComputedStylesDir = path.join(pageDomsDir, PageCaptureSubdirectories.DesktopComputedStyles);
+  const mobileComputedStylesDir = path.join(pageDomsDir, PageCaptureSubdirectories.MobileComputedStyles);
 
   const entry: PageCaptureEntry = {
     url,
@@ -734,7 +735,7 @@ export async function capturePageData(
       const domContent = await readBoundedDom(page);
       const domFilePath = await getUniqueFilePath(desktopDomDir, fileName, '.html');
       await fs.writeFile(domFilePath, domContent, 'utf-8');
-      entry.desktopDom = `pageDOMs/desktopPageDOMs/${getRelativeName(domFilePath, desktopDomDir)}`;
+      entry.desktopDom = `${PageCaptureRootDirectory}/${PageCaptureSubdirectories.DesktopDom}/${getRelativeName(domFilePath, desktopDomDir)}`;
     } catch (err) {
       entry.errors.push(
         `Desktop DOM save failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -747,7 +748,7 @@ export async function capturePageData(
       await fs.ensureDir(desktopScreenshotDir);
       const desktopPath = await getUniqueFilePath(desktopScreenshotDir, fileName, '.png');
       await takeBoundedFullPageScreenshot(page, desktopPath);
-      entry.desktopScreenshot = `pageDOMs/desktopPageScreenshots/${getRelativeName(desktopPath, desktopScreenshotDir)}`;
+      entry.desktopScreenshot = `${PageCaptureRootDirectory}/${PageCaptureSubdirectories.DesktopScreenshot}/${getRelativeName(desktopPath, desktopScreenshotDir)}`;
     } catch (err) {
       entry.errors.push(
         `Desktop screenshot failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -761,7 +762,7 @@ export async function capturePageData(
       const stylesPath = await getUniqueFilePath(desktopComputedStylesDir, fileName, '.json');
       const json = await buildComputedStylesJson(page, url, 'desktop', currentViewport);
       await fs.writeFile(stylesPath, json, 'utf-8');
-      entry.desktopComputedStyles = `pageDOMs/desktopPageComputedStyles/${getRelativeName(stylesPath, desktopComputedStylesDir)}`;
+      entry.desktopComputedStyles = `${PageCaptureRootDirectory}/${PageCaptureSubdirectories.DesktopComputedStyles}/${getRelativeName(stylesPath, desktopComputedStylesDir)}`;
     } catch (err) {
       entry.errors.push(
         `Desktop computed styles save failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -782,7 +783,7 @@ export async function capturePageData(
         const domContent = await readBoundedDom(page);
         const domFilePath = await getUniqueFilePath(mobileDomDir, fileName, '.html');
         await fs.writeFile(domFilePath, domContent, 'utf-8');
-        entry.mobileDom = `pageDOMs/mobilePageDOMs/${getRelativeName(domFilePath, mobileDomDir)}`;
+        entry.mobileDom = `${PageCaptureRootDirectory}/${PageCaptureSubdirectories.MobileDom}/${getRelativeName(domFilePath, mobileDomDir)}`;
       } catch (err) {
         entry.errors.push(
           `Mobile DOM save failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -795,7 +796,7 @@ export async function capturePageData(
         await fs.ensureDir(mobileScreenshotDir);
         const mobilePath = await getUniqueFilePath(mobileScreenshotDir, fileName, '.png');
         await takeBoundedFullPageScreenshot(page, mobilePath);
-        entry.mobileScreenshot = `pageDOMs/mobilePageScreenshots/${getRelativeName(mobilePath, mobileScreenshotDir)}`;
+        entry.mobileScreenshot = `${PageCaptureRootDirectory}/${PageCaptureSubdirectories.MobileScreenshot}/${getRelativeName(mobilePath, mobileScreenshotDir)}`;
       } catch (err) {
         entry.errors.push(
           `Mobile screenshot failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -812,7 +813,7 @@ export async function capturePageData(
           height: MOBILE_VIEWPORT_HEIGHT,
         });
         await fs.writeFile(stylesPath, json, 'utf-8');
-        entry.mobileComputedStyles = `pageDOMs/mobilePageComputedStyles/${getRelativeName(stylesPath, mobileComputedStylesDir)}`;
+        entry.mobileComputedStyles = `${PageCaptureRootDirectory}/${PageCaptureSubdirectories.MobileComputedStyles}/${getRelativeName(stylesPath, mobileComputedStylesDir)}`;
       } catch (err) {
         entry.errors.push(
           `Mobile computed styles save failed: ${err instanceof Error ? err.message : String(err)}`,

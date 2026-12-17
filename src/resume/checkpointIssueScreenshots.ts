@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { readCheckpointAsset, writeCheckpointAsset } from './checkpointAssets.js';
+import { IssueScreenshotDirectories } from '../constants/scanCapturePaths.js';
 
 type ScreenshotFindings = Partial<
   Record<
@@ -60,7 +61,9 @@ export async function copyIssueScreenshots(
 
 function validateIssueScreenshotPath(value: unknown): asserts value is string {
   const isValidIssueScreenshotPath =
-    typeof value === 'string' && /^elemScreenshots\/html\/[a-f0-9]{64}\.jpeg$/.test(value);
+    typeof value === 'string' &&
+    value.startsWith(`${IssueScreenshotDirectories.Html}/`) &&
+    /^[a-f0-9]{64}\.jpeg$/.test(value.slice(IssueScreenshotDirectories.Html.length + 1));
 
   if (!isValidIssueScreenshotPath) {
     throw new Error(`Invalid saved issue screenshot reference: ${String(value)}`);

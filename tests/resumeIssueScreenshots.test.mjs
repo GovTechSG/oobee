@@ -28,7 +28,7 @@ async function fixture(t) {
   const directory = path.join(root, 'scan');
   const temporary = path.join(directory, 'temporary-scan-state');
   const source = path.join(root, 'original-attempt');
-  const progress = await CheckpointProgressTracker.open('screenshots', temporary);
+  const progress = await CheckpointProgressTracker.open('screenshots', temporary, root);
   const discovery = await ScanDiscoveryQueue.open('screenshots', temporary, 'crawlDomain');
   const configuration = {
     schemaVersion: 1,
@@ -113,7 +113,7 @@ test('published images survive loss of the original attempt and repeated checkpo
   await coordinator.initialize();
   const saved = await progress.saveFindings(url, url, 200, pageFindings(url), source);
   assert.equal(progress.getPage(url).status, 'in_progress');
-  assert.deepEqual(await fs.readFile(path.join(temporary, issueScreenshotPath)), issueScreenshot);
+  assert.deepEqual(await fs.readFile(path.join(progress.sharedAssetsDirectory, issueScreenshotPath)), issueScreenshot);
   progress.markScanned(saved);
   const request = await discovery.queue.fetchNextRequest();
   discovery.setDiscoveryComplete(request, true);
@@ -143,10 +143,8 @@ test('published images survive loss of the original attempt and repeated checkpo
     assert.deepEqual(checkpoint.issueScreenshotPaths, [issueScreenshotPath]);
     assert.equal(checkpoint.checkpointMetadata.findingsCount, 1);
     assert.deepEqual(
-      await fs.readdir(
-        path.join(checkpoint.checkpointSnapshotDirectory, 'elemScreenshots', 'html'),
-      ),
-      [path.basename(issueScreenshotPath)],
+      checkpoint.checkpointMetadata.assetFiles.filter(file => file.startsWith('elemScreenshots/')),
+      [issueScreenshotPath],
     );
     assert.equal(
       await fs
@@ -159,8 +157,8 @@ test('published images survive loss of the original attempt and repeated checkpo
       null,
     );
     await restoreLocalCheckpoint(checkpoint);
-    assert.deepEqual(await fs.readFile(path.join(temporary, issueScreenshotPath)), issueScreenshot);
-    const restored = await CheckpointProgressTracker.open('screenshots', temporary);
+    assert.deepEqual(await fs.readFile(path.join(progress.sharedAssetsDirectory, issueScreenshotPath)), issueScreenshot);
+    const restored = await CheckpointProgressTracker.open('screenshots', temporary, path.dirname(directory));
     assert.equal(
       (await restored.readFindings(restored.getPage(url))).mustFix.rules['image-alt'].items[0]
         .screenshotPath,
@@ -182,7 +180,7 @@ test('missing or unsafe images cannot be accepted as successful page findings', 
         /ENOENT|Invalid saved issue screenshot reference/,
       );
       assert.equal(progress.getPage(url).status, 'in_progress');
-      assert.deepEqual(await fs.readdir(path.join(temporary, 'findings')), []);
+      assert.deepEqual(await fs.readdir(path.join(progress.sharedAssetsDirectory, 'findings')), []);
     });
   }
 });
@@ -194,7 +192,7 @@ test('missing or corrupted checkpoint images fail validation before replacing te
   progress.markScanned(await progress.saveFindings(url, url, 200, pageFindings(url), source));
   await coordinator.initialize();
   const checkpoint = await loadLocalCheckpoint(directory);
-  const file = path.join(checkpoint.checkpointSnapshotDirectory, issueScreenshotPath);
+  const file = path.join(checkpoint.sharedAssetsDirectory, issueScreenshotPath);
   const marker = path.join(temporary, 'keep-current-attempt.txt');
   await fs.writeFile(marker, 'retained');
   await fs.writeFile(file, 'corrupted image');
@@ -211,7 +209,10 @@ test('an incomplete image checkpoint leaves the last published snapshot usable',
   progress.markScanned(await progress.saveFindings(url, url, 200, pageFindings(url), source));
   await coordinator.initialize();
   const pointer = await fs.readFile(path.join(directory, 'latest.json'), 'utf8');
-  await fs.unlink(path.join(temporary, issueScreenshotPath));
+  const secondUrl = 'https://example.com/page-2';
+  const secondImage = await writeIssueScreenshot(source, Buffer.concat([issueScreenshot, Buffer.from('second')]));
+  progress.markScanned(await progress.saveFindings(secondUrl, secondUrl, 200, pageFindings(secondUrl, secondImage), source));
+  await fs.unlink(path.join(progress.sharedAssetsDirectory, secondImage));
   await assert.rejects(coordinator.finish(), /ENOENT/);
   assert.equal(await fs.readFile(path.join(directory, 'latest.json'), 'utf8'), pointer);
   assert.deepEqual((await loadLocalCheckpoint(directory)).issueScreenshotPaths, [

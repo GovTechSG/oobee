@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import { link, lstat, mkdir, open, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 
 /** Callers validate relative paths; verify content when an expected hash is supplied. */
@@ -30,6 +30,13 @@ export async function writeCheckpointAsset(
 ): Promise<void> {
   const destination = path.join(directory, relativePath);
   await mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
+  const digest = createHash('sha256').update(content).digest('hex');
+  try {
+    await readCheckpointAsset(directory, relativePath, digest);
+    return;
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+  }
   const temporaryPath = `${destination}.${randomUUID()}.tmp`;
 
   try {
@@ -40,7 +47,12 @@ export async function writeCheckpointAsset(
     } finally {
       await handle.close();
     }
-    await rename(temporaryPath, destination);
+    try {
+      await link(temporaryPath, destination);
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
+      await readCheckpointAsset(directory, relativePath, digest);
+    }
   } finally {
     await rm(temporaryPath, { force: true }).catch(() => {});
   }

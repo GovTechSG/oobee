@@ -11,9 +11,11 @@ import { CheckpointProgressTracker } from '../dist/resume/checkpointProgressTrac
 import { consoleLogger } from '../dist/logs.js';
 
 async function fixture(t, interval = 2, intelligent = false) {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-checkpoint-'));
+  const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-checkpoint-'));
+  const directory = path.join(fixtureRoot, 'checkpoints');
+  await fs.mkdir(directory);
   const working = path.join(directory, 'temporary-scan-state');
-  const progress = await CheckpointProgressTracker.open('scan-001', working);
+  const progress = await CheckpointProgressTracker.open('scan-001', working, path.dirname(directory));
   const discovery = await ScanDiscoveryQueue.open('scan-001', working, intelligent ? 'sitemap' : 'crawlDomain', intelligent ? 'discovery' : undefined);
   const configuration = {
     schemaVersion: 1,
@@ -52,7 +54,7 @@ async function fixture(t, interval = 2, intelligent = false) {
     await discovery.close();
     progress.close();
     await fs.chmod(directory, 0o700);
-    await fs.rm(directory, { recursive: true, force: true });
+    await fs.rm(fixtureRoot, { recursive: true, force: true });
   });
   async function add(number, status = 200) {
     const url = `https://example.com/page-${number}`;
@@ -96,7 +98,7 @@ async function latest(directory) {
     db.close();
   }
   for (const page of pages.filter(page => page.status === 'scanned')) {
-    const result = JSON.parse(await fs.readFile(path.join(folder, page.findings_file), 'utf8'));
+    const result = JSON.parse(await fs.readFile(path.join(path.dirname(directory), page.findings_file), 'utf8'));
     assert.equal(result.url, page.url);
     assert.equal(result.scanId, pointer.scanId);
   }
@@ -131,7 +133,8 @@ test('the initial checkpoint retains configuration, a pending seed and all three
   assert.equal(saved.pages[0].status, 'pending');
   assert.equal(saved.queue.queues[0].pendingRequests, 1);
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(saved.folder, 'scan-config.json'), 'utf8')), configuration);
-  assert.deepEqual(await fs.readdir(path.join(saved.folder, 'findings')), []);
+  assert.deepEqual(saved.manifest.assetFiles, []);
+  assert.equal(await fs.stat(path.join(saved.folder, 'findings')).catch(() => null), null);
 });
 
 test('periodic and final checkpoints retain cumulative findings and exclude unaccepted files', async t => {
@@ -147,6 +150,8 @@ test('periodic and final checkpoints retain cumulative findings and exclude unac
   await checkpoint.initialize();
   const initial = (await latest(directory)).pointer.checkpointId;
   const first = await add(1);
+  const sharedFindingsPath = path.join(path.dirname(directory), first.findings_file);
+  const firstFile = await fs.stat(sharedFindingsPath);
   checkpoint.recordOutcome(pool, () => true);
   await checkpoint.waitForPublication();
   assert.equal((await latest(directory)).pointer.checkpointId, initial);
@@ -162,7 +167,7 @@ test('periodic and final checkpoints retain cumulative findings and exclude unac
   const third = await add(3);
   checkpoint.recordOutcome(pool, () => true);
   const unused = await progress.saveFindings('https://example.com/unused', 'https://example.com/unused', 200, {});
-  assert.ok(await fs.stat(path.join(working, unused.findingsFile)));
+  assert.ok(await fs.stat(path.join(path.dirname(directory), unused.findingsFile)));
   await discovery.queue.addRequest({ url: 'https://example.com/newly-discovered' });
   progress.discover('https://example.com/newly-discovered');
   await checkpoint.finish(pool);
@@ -171,11 +176,14 @@ test('periodic and final checkpoints retain cumulative findings and exclude unac
   assert.equal(final.manifest.outcomeCount, 3);
   assert.equal(final.manifest.pages.pending, 1);
   assert.equal(final.queue.queues[0].pendingRequests, 1);
-  assert.deepEqual((await fs.readdir(path.join(final.folder, 'findings'))).sort(),
-    [first.findings_file, third.findings_file].map(file => path.basename(file)).sort());
+  assert.deepEqual(final.manifest.assetFiles, [first.findings_file, third.findings_file].sort());
+  assert.equal(await fs.stat(path.join(final.folder, 'findings')).catch(() => null), null);
   assert.equal(periodic.pages.length, 2);
-  assert.equal(await fs.readFile(path.join(final.folder, first.findings_file), 'utf8'),
-    await fs.readFile(path.join(periodic.folder, first.findings_file), 'utf8'));
+  assert.equal((await fs.stat(sharedFindingsPath)).ino, firstFile.ino);
+  assert.equal((await fs.stat(sharedFindingsPath)).mtimeMs, firstFile.mtimeMs);
+  assert.deepEqual((await fs.readdir(final.folder)).sort(), ['checkpoint.json', 'crawlee-queues.json', 'progress.sqlite', 'scan-config.json']);
+  assert.equal(await fs.readFile(path.join(path.dirname(directory), first.findings_file), 'utf8'),
+    await fs.readFile(path.join(path.dirname(directory), first.findings_file), 'utf8'));
   assert.equal((await fs.readdir(path.join(directory, 'checkpoint.snapshots'))).length, 3);
 });
 
@@ -226,7 +234,7 @@ test('missing findings stop publication and leave the previous checkpoint usable
   await checkpoint.waitForPublication();
   const before = await fs.readFile(path.join(directory, 'latest.json'), 'utf8');
   const second = await add(2);
-  await fs.unlink(path.join(working, second.findings_file));
+  await fs.unlink(path.join(path.dirname(directory), second.findings_file));
   checkpoint.recordOutcome(pool, () => true);
   await assert.rejects(checkpoint.waitForPublication(), /ENOENT/);
   assert.equal(await fs.readFile(path.join(directory, 'latest.json'), 'utf8'), before);

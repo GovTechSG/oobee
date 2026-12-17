@@ -9,15 +9,17 @@ import { CheckpointProgressTracker } from '../dist/resume/checkpointProgressTrac
 import { loadLocalCheckpoint, restoreLocalCheckpoint } from '../dist/resume/restoreLocalCheckpoint.js';
 
 test('eligible failures recover on the third resume while exclusions and successful findings survive further resumes', async t => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-retry-state-'));
+  const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-retry-state-'));
+  const directory = path.join(fixtureRoot, 'checkpoints');
+  await fs.mkdir(directory);
   const working = path.join(directory, 'temporary-scan-state');
   const scanId = 'retry-state';
-  let progress = await CheckpointProgressTracker.open(scanId, working);
+  let progress = await CheckpointProgressTracker.open(scanId, working, path.dirname(directory));
   let discovery = await ScanDiscoveryQueue.open(scanId, working, 'crawlDomain');
   t.after(async () => {
     await discovery.close();
     progress.close();
-    await fs.rm(directory, { recursive: true, force: true });
+    await fs.rm(fixtureRoot, { recursive: true, force: true });
   });
   const configuration = {
     schemaVersion: 1,
@@ -93,14 +95,14 @@ test('eligible failures recover on the third resume while exclusions and success
       await Promise.all(
         retained.map(async page => [
           page.url,
-          await fs.readFile(path.join(loaded.checkpointSnapshotDirectory, page.findings_file)),
+          await fs.readFile(path.join(loaded.sharedAssetsDirectory, page.findings_file)),
         ]),
       ),
     );
     await discovery.close();
     progress.close();
     await restoreLocalCheckpoint(loaded);
-    progress = await CheckpointProgressTracker.open(scanId, working);
+    progress = await CheckpointProgressTracker.open(scanId, working, path.dirname(directory));
     discovery = await ScanDiscoveryQueue.open(scanId, working, 'crawlDomain');
     const restored = await discovery.saveState();
     const pending = restored.queues[0].requests.filter(item => item.state === 'pending');
@@ -155,7 +157,7 @@ test('eligible failures recover on the third resume while exclusions and success
       const current = progress.getPage(page.url);
       assert.deepEqual(current, page);
       assert.deepEqual(
-        await fs.readFile(path.join(saved.checkpointSnapshotDirectory, current.findings_file)),
+        await fs.readFile(path.join(saved.sharedAssetsDirectory, current.findings_file)),
         originals.get(page.url),
       );
     }
