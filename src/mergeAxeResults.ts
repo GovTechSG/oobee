@@ -43,6 +43,7 @@ import populateScanPagesDetail from './mergeAxeResults/scanPages.js';
 import sendWcagBreakdownToSentry from './mergeAxeResults/sentryTelemetry.js';
 import type { AllIssues, PageInfo, RuleInfo } from './mergeAxeResults/types.js';
 import type { CheckpointProgressTracker } from './resume/checkpointProgressTracker.js';
+import { collectIssueScreenshotPaths, copyIssueScreenshots } from './resume/checkpointIssueScreenshots.js';
 
 export type {
   AllIssues,
@@ -580,8 +581,14 @@ const generateArtifacts = async (
     // Accepted checkpoint findings are also the report input; avoid a second
     // per-page copy in Crawlee's dataset. Never include unreferenced findings.
     try {
+      const issueScreenshotPaths = new Set<string>();
+
       for (const page of checkpointProgressTracker.getPages().filter(page => page.status === 'scanned')) {
         const findings = await checkpointProgressTracker.readFindings(page);
+        for (const screenshotPath of collectIssueScreenshotPaths(findings)) {
+          issueScreenshotPaths.add(screenshotPath);
+        }
+
         await pushResults(
           {
             ...findings,
@@ -593,6 +600,12 @@ const generateArtifacts = async (
           itemsStore,
         );
       }
+
+      await copyIssueScreenshots(
+        checkpointProgressTracker.temporaryScanStateDirectory,
+        storagePath,
+        issueScreenshotPaths,
+      );
     } catch (error) {
       await itemsStore.cleanup();
       throw error;
@@ -653,7 +666,9 @@ const generateArtifacts = async (
   ]);
 
   // move screenshots folder to report folders
-  moveElemScreenshots(randomToken, storagePath);
+  if (!checkpointProgressTracker) {
+    moveElemScreenshots(randomToken, storagePath);
+  }
   if (isCustomFlow) {
     createScreenshotsFolder(randomToken);
   }

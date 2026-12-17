@@ -95,7 +95,21 @@ Keep source comments and contributor links aligned with that guide.
 - `temporary-scan-state/` is local to the current attempt. Wrappers upload complete
   published snapshots and the latest pointer. Restore rebuilds this temporary folder;
   do not upload it or migrate surviving legacy `working/` folders automatically.
-- Checkpoints do not bundle browser profiles, login sessions, screenshots or DOM
+- Checkpoints retain accessibility issue screenshots referenced by accepted findings,
+  using `elemScreenshots/html/<content-hash>.jpeg` in temporary state and each snapshot.
+  Await capture writes, copy/validate images before saving findings, publish only
+  referenced images, and validate their content hashes before restoring state.
+  Reports copy retained images alongside new findings into their output and ZIP.
+  Wrappers include these images in checkpoint transfer inventories.
+- Unit screenshot coverage lives in `tests/resumeIssueScreenshots.test.mjs` and
+  report/restore regressions. For real Chrome/axe interruption and fresh-worker
+  recovery, run the following after building:
+
+  ```bash
+  OOBEE_RESUME_TEST_BROWSER=chrome OOBEE_RESUME_TEST_SCREENSHOTS=1 \
+    node --use-system-ca --test tests/resumeQueueOrder.browser.test.mjs
+  ```
+- Checkpoints do not bundle browser profiles, login sessions, full-page screenshots or DOM
   capture assets. Resume recreates browser resources through normal setup, so
   required authentication and external assets must be available again.
 

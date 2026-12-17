@@ -8,10 +8,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import { collectIssueScreenshotPaths } from '../dist/resume/checkpointIssueScreenshots.js';
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const browser =
   process.env.OOBEE_RESUME_TEST_BROWSER || (process.platform === 'linux' ? 'chromium' : 'chrome');
+const verifyIssueScreenshots = process.env.OOBEE_RESUME_TEST_SCREENSHOTS === '1';
 
 function stopScanner(child) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
@@ -194,7 +196,7 @@ test(
           '-d',
           'Desktop',
           '-a',
-          'none',
+          verifyIssueScreenshots ? 'screenshots' : 'none',
           '-g',
           'yes',
           '-f',
@@ -253,6 +255,18 @@ test(
       child = undefined;
       scanDirectory ??= await generatedCheckpointDirectory(reports);
       const saved = await checkpoint(scanDirectory);
+      const issueScreenshotPaths = new Set();
+
+      if (verifyIssueScreenshots) {
+        for (const page of saved.pages.filter(page => page.status === 'scanned')) {
+          const payload = JSON.parse(await fs.readFile(path.join(saved.folder, page.findings_file), 'utf8'));
+          for (const screenshotPath of collectIssueScreenshotPaths(payload.findings)) {
+            issueScreenshotPaths.add(screenshotPath);
+            assert.ok((await fs.stat(path.join(saved.folder, screenshotPath))).size > 0);
+          }
+        }
+        assert.ok(issueScreenshotPaths.size > 0, 'Real axe findings must retain captured issue screenshots');
+      }
       const entries = log.split('\n').flatMap(line => {
         try { return [JSON.parse(line)]; } catch { return []; }
       });
@@ -291,6 +305,10 @@ test(
         const savedConfiguration = JSON.parse(await fs.readFile(path.join(saved.folder, 'scan-config.json'), 'utf8'));
         await fs.writeFile(path.join(savedConfiguration.reportDirectory, 'report.html'), 'previous partial report');
         await fs.writeFile(path.join(savedConfiguration.reportDirectory, 'report.csv'), 'previous partial CSV');
+        if (verifyIssueScreenshots) {
+          await fs.rm(path.join(directory, 'cli-work', savedConfiguration.initialRunToken), { recursive: true, force: true });
+          await fs.rm(path.join(savedConfiguration.reportDirectory, 'elemScreenshots'), { recursive: true, force: true });
+        }
         resumedDirectory = path.join(directory, 'restored');
         await fs.mkdir(resumedDirectory);
         await fs.copyFile(
@@ -309,6 +327,12 @@ test(
         const report = JSON.parse(
           await fs.readFile(path.join(reports, folders[0], 'scanData.json'), 'utf8'),
         );
+        for (const screenshotPath of issueScreenshotPaths) {
+          assert.deepEqual(
+            await fs.readFile(path.join(reports, folders[0], screenshotPath)),
+            await fs.readFile(path.join(saved.folder, screenshotPath)),
+          );
+        }
         assert.equal(report.totalPagesScanned, 5);
         assert.equal(report.activeScanDurationMs, saved.timing.active_duration_ms);
         assert.ok(report.activeScanDurationMs > 0);

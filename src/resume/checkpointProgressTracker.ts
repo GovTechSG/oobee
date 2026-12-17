@@ -3,6 +3,7 @@ import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { performance } from 'node:perf_hooks';
+import { collectIssueScreenshotPaths, copyIssueScreenshots } from './checkpointIssueScreenshots.js';
 import {
   RESUME_SCHEMA_VERSION,
   RESUME_SQLITE_SCHEMA_VERSION,
@@ -185,6 +186,7 @@ export class CheckpointProgressTracker {
     actualUrl: string,
     httpStatus: number,
     findings: unknown,
+    screenshotSourceDirectory = this.temporaryScanStateDirectory,
   ): Promise<SavedFindings> {
     if (this.failure) {
       throw this.failure;
@@ -194,6 +196,12 @@ export class CheckpointProgressTracker {
     let temporaryPath: string | undefined;
 
     try {
+      await copyIssueScreenshots(
+        screenshotSourceDirectory,
+        this.temporaryScanStateDirectory,
+        collectIssueScreenshotPaths(findings),
+      );
+
       const payload = `${JSON.stringify({
         schemaVersion: RESUME_SCHEMA_VERSION,
         scanId: this.scanId,

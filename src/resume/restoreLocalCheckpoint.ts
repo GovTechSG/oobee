@@ -9,12 +9,18 @@ import type { CheckpointManifest, LatestCheckpoint } from './scanCheckpointCoord
 import type { PageProgress, PageProgressStatus } from './checkpointProgressTracker.js';
 import type { SavedScanConfiguration } from './savedScanConfiguration.js';
 import { RESUME_SCHEMA_VERSION, RESUME_SQLITE_SCHEMA_VERSION } from './resumeSchemaVersion.js';
+import {
+  collectIssueScreenshotPaths,
+  copyIssueScreenshots,
+  validateIssueScreenshots,
+} from './checkpointIssueScreenshots.js';
 
 export type LocalCheckpoint = {
   configuration: SavedScanConfiguration;
   checkpointMetadata: CheckpointManifest;
   discoveryQueueSnapshot: DiscoveryQueueSnapshot;
   pageProgressRecords: PageProgress[];
+  issueScreenshotPaths: string[];
   checkpointSnapshotDirectory: string;
   temporaryScanStateDirectory: string;
 };
@@ -52,7 +58,7 @@ export async function loadLocalCheckpoint(scanDirectory: string): Promise<LocalC
   validateDiscoveryQueueSnapshot(discoveryQueueSnapshot, configuration);
 
   const pageProgressRecords = readAndValidateProgressDatabase(checkpointSnapshotDirectory, scanId);
-  const { counts, findingsCount } = await validateSavedFindings(
+  const { counts, findingsCount, issueScreenshotPaths } = await validateSavedFindings(
     checkpointSnapshotDirectory,
     scanId,
     pageProgressRecords,
@@ -70,6 +76,7 @@ export async function loadLocalCheckpoint(scanDirectory: string): Promise<LocalC
     checkpointMetadata,
     discoveryQueueSnapshot,
     pageProgressRecords,
+    issueScreenshotPaths,
     checkpointSnapshotDirectory,
     temporaryScanStateDirectory: path.join(scanDirectory, 'temporary-scan-state'),
   };
@@ -82,6 +89,7 @@ export async function restoreLocalCheckpoint(checkpoint: LocalCheckpoint): Promi
     checkpointSnapshotDirectory,
     temporaryScanStateDirectory,
     pageProgressRecords,
+    issueScreenshotPaths,
     discoveryQueueSnapshot,
   } = checkpoint;
   const staging = path.join(configuration.checkpoint.directory, `.restore-${randomUUID()}.tmp`);
@@ -109,6 +117,8 @@ export async function restoreLocalCheckpoint(checkpoint: LocalCheckpoint): Promi
         path.join(staging, findingsFile),
       );
     }
+
+    await copyIssueScreenshots(checkpointSnapshotDirectory, staging, issueScreenshotPaths);
 
     // Intelligent's second queue holds links found on main-queue pages and subsequent linked pages.
     const [mainCrawlQueueSnapshot, discoveredLinksQueueSnapshot] = discoveryQueueSnapshot.queues;
@@ -441,7 +451,11 @@ async function validateSavedFindings(
   checkpointSnapshotDirectory: string,
   scanId: string,
   pageProgressRecords: PageProgress[],
-): Promise<{ counts: Record<PageProgressStatus, number>; findingsCount: number }> {
+): Promise<{
+  counts: Record<PageProgressStatus, number>;
+  findingsCount: number;
+  issueScreenshotPaths: string[];
+}> {
   const counts = {
     pending: 0,
     in_progress: 0,
@@ -450,6 +464,7 @@ async function validateSavedFindings(
     excluded: 0,
   };
   const findings = new Set<string>();
+  const issueScreenshotPaths = new Set<string>();
 
   for (const page of pageProgressRecords) {
     counts[page.status]++;
@@ -484,9 +499,14 @@ async function validateSavedFindings(
     }
 
     findings.add(savedFindingsFile);
+    for (const screenshotPath of collectIssueScreenshotPaths(saved.findings)) {
+      issueScreenshotPaths.add(screenshotPath);
+    }
   }
 
-  return { counts, findingsCount: findings.size };
+  await validateIssueScreenshots(checkpointSnapshotDirectory, issueScreenshotPaths);
+
+  return { counts, findingsCount: findings.size, issueScreenshotPaths: [...issueScreenshotPaths] };
 }
 
 function validateCheckpointCounts(

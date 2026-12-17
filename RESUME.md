@@ -82,6 +82,8 @@ results/20261211_165351_example.com_289/
         crawlee-queues.json
         findings/
           <hash>.json
+        elemScreenshots/html/
+          <image-hash>.jpeg
     temporary-scan-state/
       progress.sqlite
       crawlee-queues.json
@@ -92,6 +94,10 @@ results/20261211_165351_example.com_289/
             <request-id>.json
       findings/
         <hash>.json
+      elemScreenshots/html/
+        <image-hash>.jpeg
+  elemScreenshots/html/
+    <image-hash>.jpeg
   report.html
   summary.pdf
   report.csv
@@ -111,6 +117,17 @@ published snapshot. Existing `working/` folders are not moved automatically.
 `temporary-scan-state/progress.sqlite` tracks known URLs as `pending`, `in_progress`, `scanned`, `failed` or `excluded`, including navigation attempt counts, actual HTTP status, reason and findings reference. Domain discovery adds URLs as they become known; it does not know every URL at startup. HTTP failures such as 403, 404, 429 and 500 are recorded as failed; HTTP 410 is excluded. Policy exclusions, such as unsupported content, remain separate from HTTP failures.
 
 `temporary-scan-state/findings/<hash>.json` retains one page's axe result payload, including passed results, with its scan ID, URL, resolved URL and scan time. Oobee finishes writing the JSON before SQLite marks the page scanned. SQLite references identify the accepted findings; files without a reference are not accepted page results. Failed pages have no successful findings reference.
+
+With `-a screenshots` (the default), issue screenshots referenced by accepted
+findings are also retained under `elemScreenshots/html/`. Image files are saved
+before the page is marked successful and copied into complete checkpoints. Resume
+validates and restores them; report generation copies the retained images into the
+report folder and ZIP without rescanning successful pages. The cloud wrapper must
+transfer these image files together with the snapshot's other files.
+
+Earlier screenshot-enabled checkpoints that did not retain image files cannot
+recover missing images; start a new scan to capture them. Optional full-page
+screenshots and DOM captures are not part of this checkpoint support.
 
 For checkpoint-enabled scans, these accepted findings are also the input to
 `generateArtifacts()`. New successes and retained results are not copied into
@@ -314,7 +331,7 @@ The flow is:
 
 Verbose resume logs show `Resume checkpoint validated`, `Resume queue rebuilt`, `Resume working state restored`, `Checkpointed scan restored` and a `Retained accessibility findings available` summary. These identify the restored checkpoint, rebuilt queue and successful evaluations available for reuse.
 
-Use one active worker per scan ID. Restore always starts from the published checkpoint; newer local working files are not reused. Resume can be repeated after interruptions or completion while eligible work and successful-page allowance remain. Retained successes are reused, and the original successful-page limit applies across every attempt. Start a new scan with a fresh checkpoint location to evaluate previously successful pages again. The standalone report command is documented below. Checkpoints retain findings JSON; screenshot and DOM capture assets are not included.
+Use one active worker per scan ID. Restore always starts from the published checkpoint; newer local working files are not reused. Resume can be repeated after interruptions or completion while eligible work and successful-page allowance remain. Retained successes are reused, and the original successful-page limit applies across every attempt. Start a new scan with a fresh checkpoint location to evaluate previously successful pages again. The standalone report command is documented below. Checkpoints retain findings JSON and referenced accessibility issue screenshots; optional full-page screenshots and DOM capture assets are not included.
 
 ## Recover reports after the page limit is reached
 

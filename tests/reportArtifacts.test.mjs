@@ -11,6 +11,7 @@ import { Script } from 'node:vm';
 import { performance } from 'node:perf_hooks';
 import { chromium, webkit } from 'playwright';
 import JSZip from 'jszip';
+import { issueScreenshot, issueScreenshotPath, writeIssueScreenshot } from './fixtures/issueScreenshot.mjs';
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-report-artifacts-'));
 process.env.OOBEE_DISABLE_TELEMETRY = '1';
@@ -125,6 +126,7 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
         target: ['img'],
         impact: 'serious',
         failureSummary: 'Add alternative text',
+        ...(trackProgress && { screenshotPath: await writeIssueScreenshot(working) }),
       };
       const result = filterAxeResults(
         {
@@ -196,7 +198,7 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
           startTime: new Date('2026-01-01T00:00:00Z'),
           endTime: new Date('2026-01-01T00:01:00Z'),
           deviceChosen: 'Desktop',
-          isIncludeScreenshots: false,
+          isIncludeScreenshots: trackProgress,
           isAllowSubdomains: 'same-domain',
           isEnableCustomChecks: ['default'],
           isEnableWcagAaa: [],
@@ -250,6 +252,10 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
     assert.ok((await fs.stat(path.join(directory, 'results.zip'))).size > 0);
     if (progress) {
       const archive = await JSZip.loadAsync(await fs.readFile(path.join(directory, 'results.zip')));
+      assert.deepEqual(await fs.readFile(path.join(directory, issueScreenshotPath)), issueScreenshot);
+      assert.deepEqual(await archive.file(issueScreenshotPath).async('nodebuffer'), issueScreenshot);
+      assert.equal(embeddedItems.mustFix.rules[0].htmlGroups['<img src="test.png">\u0000img'].screenshotPath,
+        issueScreenshotPath);
       assert.ok(
         !Object.keys(archive.files).some(file => file.startsWith('checkpoints/')),
         'Report ZIP must not contain the retained checkpoint store',

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { copyFile, mkdir, open, rename, rm } from 'node:fs/promises';
+import { copyFile, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
@@ -10,6 +10,7 @@ import type { ScanDiscoveryQueue } from './scanDiscoveryQueue.js';
 import type { PageProgress, PageProgressStatus, CheckpointProgressTracker } from './checkpointProgressTracker.js';
 import type { SavedScanConfiguration } from './savedScanConfiguration.js';
 import { RESUME_SCHEMA_VERSION } from './resumeSchemaVersion.js';
+import { collectIssueScreenshotPaths, copyIssueScreenshots } from './checkpointIssueScreenshots.js';
 
 type CheckpointPool = Pick<AutoscaledPool, 'pause' | 'resume' | 'abort' | 'currentConcurrency'>;
 
@@ -215,6 +216,8 @@ export class ScanCheckpointCoordinator {
         findings.add(page.findings_file);
       }
       await mkdir(path.join(staging, 'findings'), { mode: 0o700 });
+      const issueScreenshotPaths = new Set<string>();
+
       for (const file of findings) {
         const target = path.join(staging, file);
         await copyFile(
@@ -223,7 +226,19 @@ export class ScanCheckpointCoordinator {
           constants.COPYFILE_EXCL,
         );
         await this.syncFile(target);
+
+        const payload = JSON.parse(await readFile(target, 'utf8'));
+        for (const screenshotPath of collectIssueScreenshotPaths(payload.findings)) {
+          issueScreenshotPaths.add(screenshotPath);
+        }
       }
+
+      await copyIssueScreenshots(
+        this.progress.temporaryScanStateDirectory,
+        staging,
+        issueScreenshotPaths,
+      );
+
       const manifest: CheckpointManifest = {
         schemaVersion: RESUME_SCHEMA_VERSION,
         scanId,

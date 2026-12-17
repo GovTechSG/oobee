@@ -1020,7 +1020,7 @@ const crawlSitemap = async ({
             }
 
             const savedFindings = checkpointProgressTracker
-              ? await checkpointProgressTracker.saveFindings(request.url, actualUrl, pageStatusCode ?? 0, results)
+              ? await checkpointProgressTracker.saveFindings(request.url, actualUrl, pageStatusCode ?? 0, results, randomToken)
               : undefined;
 
             // Original and retry records can finish together; accept one result per URL.

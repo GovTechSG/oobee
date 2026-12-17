@@ -1230,7 +1230,7 @@ const crawlDomain = async ({
             // Keep slot claiming and scanned-set updates synchronous. Findings
             // are saved first, then SQLite success is committed inside the slot.
             const savedFindings = checkpointProgressTracker
-              ? await checkpointProgressTracker.saveFindings(request.url, actualUrl, pageStatusCode ?? 0, results)
+              ? await checkpointProgressTracker.saveFindings(request.url, actualUrl, pageStatusCode ?? 0, results, randomToken)
               : undefined;
 
             // Restored original/retry records can finish the same URL together.
