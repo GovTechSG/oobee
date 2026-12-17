@@ -5,6 +5,11 @@ import type { NewScanWithResumeRequest } from './resumeScanRequest.js';
 import { getStoragePath } from '../utils.js';
 import constants, { ResumeCheckpointLocationType } from '../constants/constants.js';
 import { RESUME_SCHEMA_VERSION } from './resumeSchemaVersion.js';
+import {
+  isSaveDomEnabled,
+  isSavePageScreenshotEnabled,
+  isSaveComputedStylesEnabled,
+} from '../crawlers/pageCapture.js';
 
 type SavedScanOptions = Omit<
   Answers,
@@ -24,6 +29,11 @@ export type SavedScanConfiguration = {
   entryUrl: string;
   initialRunToken: string;
   reportDirectory?: string;
+  pageCaptureOptions?: {
+    saveDom: boolean;
+    savePageScreenshot: boolean;
+    saveComputedStyles: boolean;
+  };
   scanOptions: SavedScanOptions;
 };
 
@@ -93,6 +103,11 @@ export async function initializeScanState(
     entryUrl: preparedScanData.entryUrl,
     initialRunToken: preparedScanData.randomToken,
     reportDirectory,
+    pageCaptureOptions: {
+      saveDom: isSaveDomEnabled(),
+      savePageScreenshot: isSavePageScreenshotEnabled(),
+      saveComputedStyles: isSaveComputedStylesEnabled(),
+    },
     scanOptions: {
       ...reusableScanOptions,
       scanner: preparedScanData.type,

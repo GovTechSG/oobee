@@ -196,7 +196,7 @@ test('missing or corrupted checkpoint images fail validation before replacing te
   const marker = path.join(temporary, 'keep-current-attempt.txt');
   await fs.writeFile(marker, 'retained');
   await fs.writeFile(file, 'corrupted image');
-  await assert.rejects(loadLocalCheckpoint(directory), /Invalid saved issue screenshot content/);
+  await assert.rejects(loadLocalCheckpoint(directory), /Invalid saved checkpoint asset content/);
   await fs.unlink(file);
   await assert.rejects(loadLocalCheckpoint(directory), /ENOENT/);
   assert.equal(await fs.readFile(marker, 'utf8'), 'retained');

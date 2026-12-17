@@ -1,6 +1,5 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { lstat, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { readCheckpointAsset, writeCheckpointAsset } from './checkpointAssets.js';
 
 type ScreenshotFindings = Partial<
   Record<
@@ -55,23 +54,7 @@ export async function copyIssueScreenshots(
       continue;
     }
 
-    await mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
-    const temporaryPath = `${destination}.${randomUUID()}.tmp`;
-
-    try {
-      const handle = await open(temporaryPath, 'wx', 0o600);
-
-      try {
-        await handle.writeFile(image);
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
-
-      await rename(temporaryPath, destination);
-    } finally {
-      await rm(temporaryPath, { force: true }).catch(() => {});
-    }
+    await writeCheckpointAsset(destinationDirectory, screenshotPath, image);
   }
 }
 
@@ -86,18 +69,5 @@ function validateIssueScreenshotPath(value: unknown): asserts value is string {
 
 async function readIssueScreenshot(directory: string, screenshotPath: string): Promise<Buffer> {
   validateIssueScreenshotPath(screenshotPath);
-  const file = path.join(directory, screenshotPath);
-
-  if (!(await lstat(file)).isFile()) {
-    throw new Error(`Saved issue screenshot must be a regular file: ${screenshotPath}`);
-  }
-
-  const image = await readFile(file);
-  const digest = createHash('sha256').update(image).digest('hex');
-
-  if (screenshotPath !== `elemScreenshots/html/${digest}.jpeg`) {
-    throw new Error(`Invalid saved issue screenshot content: ${screenshotPath}`);
-  }
-
-  return image;
+  return readCheckpointAsset(directory, screenshotPath, path.parse(screenshotPath).name);
 }

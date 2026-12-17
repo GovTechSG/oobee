@@ -4,6 +4,8 @@ import path from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { performance } from 'node:perf_hooks';
 import { collectIssueScreenshotPaths, copyIssueScreenshots } from './checkpointIssueScreenshots.js';
+import type { PageCaptureEntry } from '../crawlers/pageCapture.js';
+import { retainPageCapture } from './checkpointPageCaptures.js';
 import {
   RESUME_SCHEMA_VERSION,
   RESUME_SQLITE_SCHEMA_VERSION,
@@ -187,6 +189,7 @@ export class CheckpointProgressTracker {
     httpStatus: number,
     findings: unknown,
     screenshotSourceDirectory = this.temporaryScanStateDirectory,
+    pageCapture?: PageCaptureEntry,
   ): Promise<SavedFindings> {
     if (this.failure) {
       throw this.failure;
@@ -201,6 +204,13 @@ export class CheckpointProgressTracker {
         this.temporaryScanStateDirectory,
         collectIssueScreenshotPaths(findings),
       );
+      const retainedPageCapture = pageCapture
+        ? await retainPageCapture(
+            pageCapture,
+            this.temporaryScanStateDirectory,
+            this.temporaryScanStateDirectory,
+          )
+        : undefined;
 
       const payload = `${JSON.stringify({
         schemaVersion: RESUME_SCHEMA_VERSION,
@@ -210,6 +220,7 @@ export class CheckpointProgressTracker {
         httpStatus,
         scannedAt,
         findings,
+        ...(retainedPageCapture && { pageCapture: retainedPageCapture }),
       })}\n`;
       const digest = createHash('sha256').update(payload).digest('hex');
       const findingsFile = `findings/${digest}.json`;
@@ -347,6 +358,13 @@ export class CheckpointProgressTracker {
   }
 
   async readFindings(page: PageProgress): Promise<Record<string, unknown> & { pageTitle: string }> {
+    return (await this.readSavedPageResult(page)).findings;
+  }
+
+  async readSavedPageResult(page: PageProgress): Promise<{
+    findings: Record<string, unknown> & { pageTitle: string };
+    pageCapture?: PageCaptureEntry;
+  }> {
     if (!page.findings_file || !/^findings\/[a-f0-9]{64}\.json$/.test(page.findings_file)) {
       throw new Error(`Invalid saved findings reference for ${page.url}`);
     }
@@ -363,7 +381,7 @@ export class CheckpointProgressTracker {
       throw new Error(`Invalid saved findings for ${page.url}`);
     }
 
-    return payload.findings;
+    return payload;
   }
 
   getPage(url: string): PageProgress | undefined {

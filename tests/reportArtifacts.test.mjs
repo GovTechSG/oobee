@@ -12,6 +12,7 @@ import { performance } from 'node:perf_hooks';
 import { chromium, webkit } from 'playwright';
 import JSZip from 'jszip';
 import { issueScreenshot, issueScreenshotPath, writeIssueScreenshot } from './fixtures/issueScreenshot.mjs';
+import { writePageCapture } from './fixtures/pageCapture.mjs';
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-report-artifacts-'));
 process.env.OOBEE_DISABLE_TELEMETRY = '1';
@@ -154,7 +155,8 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
         page.pageTitle,
       );
       if (progress) {
-        const saved = await progress.saveFindings(page.url, page.actualUrl, 200, result);
+        const capture = await writePageCapture(working, page.actualUrl);
+        const saved = await progress.saveFindings(page.url, page.actualUrl, 200, result, undefined, capture);
         progress.markScanned(saved);
       } else {
         await fs.writeFile(
@@ -254,6 +256,14 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
       const archive = await JSZip.loadAsync(await fs.readFile(path.join(directory, 'results.zip')));
       assert.deepEqual(await fs.readFile(path.join(directory, issueScreenshotPath)), issueScreenshot);
       assert.deepEqual(await archive.file(issueScreenshotPath).async('nodebuffer'), issueScreenshot);
+      const captures = JSON.parse(await fs.readFile(path.join(directory, 'pageDOMs/domManifest.json'), 'utf8'));
+      assert.deepEqual(captures.pages.map(page => page.url), progress.getPages().filter(page => page.status === 'scanned').map(page => page.actual_url));
+      for (const capture of captures.pages) {
+        for (const [field, file] of Object.entries(capture).filter(([field]) => /Dom$|Screenshot$|ComputedStyles$/.test(field))) {
+          assert.ok((await fs.stat(path.join(directory, file))).size > 0, field);
+          assert.deepEqual(await archive.file(file).async('nodebuffer'), await fs.readFile(path.join(directory, file)));
+        }
+      }
       assert.equal(embeddedItems.mustFix.rules[0].htmlGroups['<img src="test.png">\u0000img'].screenshotPath,
         issueScreenshotPath);
       assert.ok(

@@ -14,6 +14,7 @@ import { consoleLogger } from '../dist/logs.js';
 import { filterAxeResults } from '../dist/crawlers/commonCrawlerFunc.js';
 import JSZip from 'jszip';
 import { issueScreenshot, issueScreenshotPath, writeIssueScreenshot } from './fixtures/issueScreenshot.mjs';
+import { writePageCapture } from './fixtures/pageCapture.mjs';
 
 async function fixture(t, { unfinishedDiscovery = false, initial = false, scanner = 'Website', fallback = false, reporting = false } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-restore-'));
@@ -89,7 +90,7 @@ async function fixture(t, { unfinishedDiscovery = false, initial = false, scanne
           url,
           pageTitle: `Page ${number}`,
           passed: {},
-        }),
+        }, undefined, reporting ? await writePageCapture(working, url) : undefined),
       );
       const request = await targetQueue.getRequest(added.requestId);
       discovery.setDiscoveryComplete(request, !(unfinishedDiscovery && number === 2));
@@ -254,6 +255,12 @@ test(`${scanner}: completed CLI resumes rebuild reports without crawling or chan
     const archive = await JSZip.loadAsync(await fs.readFile(path.join(config.reportDirectory, 'oobee-scan-results.zip')));
     assert.deepEqual(await fs.readFile(path.join(config.reportDirectory, issueScreenshotPath)), issueScreenshot);
     assert.deepEqual(await archive.file(issueScreenshotPath).async('nodebuffer'), issueScreenshot);
+    const captures = JSON.parse(await fs.readFile(path.join(config.reportDirectory, 'pageDOMs/domManifest.json'), 'utf8'));
+    assert.equal(captures.pages.length, 2);
+    for (const capture of captures.pages) {
+      assert.deepEqual(await archive.file(capture.desktopScreenshot).async('nodebuffer'), issueScreenshot);
+      assert.match(await fs.readFile(path.join(config.reportDirectory, capture.desktopDom), 'utf8'), /example.com/);
+    }
     assert.ok(Object.keys(archive.files).some(file => file.endsWith('report.html')));
     assert.ok(!Object.keys(archive.files).some(file => file.startsWith('checkpoints/')));
     assert.equal(await fs.stat(path.join(scanDirectory, 'temporary-scan-state')).catch(() => null), null);
@@ -272,6 +279,9 @@ test(`${scanner}: completed CLI resumes rebuild reports without crawling or chan
   const recovered = run(['-e', outputRoot]);
   assert.equal(recovered.status, 0, recovered.stdout + recovered.stderr);
   assert.deepEqual(await fs.readFile(path.join(outputRoot, 'original-run', issueScreenshotPath)), issueScreenshot);
+  const recoveredCaptures = JSON.parse(await fs.readFile(path.join(outputRoot, 'original-run/pageDOMs/domManifest.json'), 'utf8'));
+  assert.equal(recoveredCaptures.pages.length, 2);
+  assert.deepEqual(await fs.readFile(path.join(outputRoot, 'original-run', recoveredCaptures.pages[0].mobileScreenshot)), issueScreenshot);
   assert.deepEqual(await fs.readdir(outputRoot), ['original-run']);
   assert.ok((await fs.stat(path.join(outputRoot, 'original-run', 'summary.pdf'))).size > 0);
   assert.deepEqual(await fs.readFile(snapshotDatabase), snapshotDatabaseBefore);

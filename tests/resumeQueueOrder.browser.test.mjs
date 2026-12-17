@@ -9,11 +9,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { collectIssueScreenshotPaths } from '../dist/resume/checkpointIssueScreenshots.js';
+import { getPageCapturePaths } from '../dist/resume/checkpointPageCaptures.js';
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const browser =
   process.env.OOBEE_RESUME_TEST_BROWSER || (process.platform === 'linux' ? 'chromium' : 'chrome');
 const verifyIssueScreenshots = process.env.OOBEE_RESUME_TEST_SCREENSHOTS === '1';
+const verifyPageCaptures = process.env.OOBEE_RESUME_TEST_PAGE_CAPTURES === '1';
 
 function stopScanner(child) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
@@ -206,41 +208,31 @@ test(
         );
       let log = '';
       let interrupted = false;
-      let checking = false;
       child = spawn(process.execPath, args, {
         cwd: path.join(directory, 'cli-work'),
-        env,
+        env: {
+          ...env,
+          ...(verifyPageCaptures && {
+            OOBEE_SAVE_DOM: phase < 2 ? '1' : '0',
+            OOBEE_SAVE_PAGE_SCREENSHOT: phase < 2 ? '1' : '0',
+            OOBEE_SAVE_COMPUTED_STYLES: phase < 2 ? '1' : '0',
+          }),
+        },
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       child.stdout.on('data', chunk => {
         log += chunk;
+        // The scanned log follows the SQLite commit. Avoid polling the live DB:
+        // a separate reader can briefly lock a scanner write in DELETE mode.
+        if (phase === 1 && !interrupted && (log.match(/^crawling::\d+::scanned::/gm) ?? []).length >= 3) {
+          interrupted = true;
+          stopScanner(child);
+        }
       });
       child.stderr.on('data', chunk => {
         log += chunk;
       });
       const watchdog = setTimeout(() => stopScanner(child), 150_000);
-      const monitor =
-        phase === 1
-          ? setInterval(async () => {
-              if (checking || interrupted) return;
-              checking = true;
-              try {
-                scanDirectory ??= await generatedCheckpointDirectory(reports);
-                if (
-                  readPages(path.join(scanDirectory, 'temporary-scan-state/progress.sqlite')).filter(
-                    page => page.status === 'scanned',
-                  ).length >= 3
-                ) {
-                  interrupted = true;
-                  stopScanner(child);
-                }
-              } catch {
-                /* database not ready */
-              } finally {
-                checking = false;
-              }
-            }, 25)
-          : undefined;
       let code;
       try {
         code = await new Promise((resolve, reject) => {
@@ -249,13 +241,25 @@ test(
         });
       } finally {
         clearTimeout(watchdog);
-        clearInterval(monitor);
         await fs.writeFile(path.join(directory, `attempt-${phase}.log`), log);
       }
       child = undefined;
       scanDirectory ??= await generatedCheckpointDirectory(reports);
       const saved = await checkpoint(scanDirectory);
       const issueScreenshotPaths = new Set();
+      const pageCaptureFiles = new Set();
+
+      if (verifyPageCaptures) {
+        for (const page of saved.pages.filter(page => page.status === 'scanned')) {
+          const payload = JSON.parse(await fs.readFile(path.join(saved.folder, page.findings_file), 'utf8'));
+          assert.ok(payload.pageCapture, 'Capture settings must survive a fresh resume process');
+          assert.equal(getPageCapturePaths(payload.pageCapture).length, 6, JSON.stringify(payload.pageCapture));
+          for (const file of getPageCapturePaths(payload.pageCapture)) {
+            pageCaptureFiles.add(file);
+            assert.ok((await fs.stat(path.join(saved.folder, file))).size > 0);
+          }
+        }
+      }
 
       if (verifyIssueScreenshots) {
         for (const page of saved.pages.filter(page => page.status === 'scanned')) {
@@ -309,6 +313,9 @@ test(
           await fs.rm(path.join(directory, 'cli-work', savedConfiguration.initialRunToken), { recursive: true, force: true });
           await fs.rm(path.join(savedConfiguration.reportDirectory, 'elemScreenshots'), { recursive: true, force: true });
         }
+        if (verifyPageCaptures) {
+          await fs.rm(path.join(savedConfiguration.reportDirectory, 'pageDOMs'), { recursive: true, force: true });
+        }
         resumedDirectory = path.join(directory, 'restored');
         await fs.mkdir(resumedDirectory);
         await fs.copyFile(
@@ -332,6 +339,14 @@ test(
             await fs.readFile(path.join(reports, folders[0], screenshotPath)),
             await fs.readFile(path.join(saved.folder, screenshotPath)),
           );
+        }
+        if (verifyPageCaptures) {
+          const reportDirectory = path.join(reports, folders[0]);
+          const manifest = JSON.parse(await fs.readFile(path.join(reportDirectory, 'pageDOMs/domManifest.json'), 'utf8'));
+          assert.deepEqual(manifest.pages.map(page => page.url).sort(), [...expected].sort());
+          for (const file of pageCaptureFiles) {
+            assert.deepEqual(await fs.readFile(path.join(reportDirectory, file)), await fs.readFile(path.join(saved.folder, file)));
+          }
         }
         assert.equal(report.totalPagesScanned, 5);
         assert.equal(report.activeScanDurationMs, saved.timing.active_duration_ms);

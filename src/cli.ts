@@ -385,6 +385,13 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
         temporaryScanStateDirectory,
       } = state;
 
+      // A fresh process must capture new pages using the original scan's settings.
+      if (configuration.pageCaptureOptions) {
+        process.env.OOBEE_SAVE_DOM = configuration.pageCaptureOptions.saveDom ? '1' : '0';
+        process.env.OOBEE_SAVE_PAGE_SCREENSHOT = configuration.pageCaptureOptions.savePageScreenshot ? '1' : '0';
+        process.env.OOBEE_SAVE_COMPUTED_STYLES = configuration.pageCaptureOptions.saveComputedStyles ? '1' : '0';
+      }
+
       const { CheckpointProgressTracker } = await import('./resume/checkpointProgressTracker.js');
 
       data.checkpointProgressTracker = await CheckpointProgressTracker.open(

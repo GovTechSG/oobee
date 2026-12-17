@@ -979,7 +979,9 @@ const crawlSitemap = async ({
               return;
             }
 
-            await capturePageData(page, actualUrl, randomToken);
+            const pageCapture = await capturePageData(
+              page, actualUrl, randomToken, checkpointProgressTracker?.temporaryScanStateDirectory,
+            );
 
             // Detect JS redirects that fire during/after axe scan.
             // Listen for navigation, then give a brief window for pending redirects to complete.
@@ -1020,7 +1022,10 @@ const crawlSitemap = async ({
             }
 
             const savedFindings = checkpointProgressTracker
-              ? await checkpointProgressTracker.saveFindings(request.url, actualUrl, pageStatusCode ?? 0, results, randomToken)
+              ? await checkpointProgressTracker.saveFindings(
+                request.url, actualUrl, pageStatusCode ?? 0, results, randomToken,
+                pageCapture,
+              )
               : undefined;
 
             // Original and retry records can finish together; accept one result per URL.

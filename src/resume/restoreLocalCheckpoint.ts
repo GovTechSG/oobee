@@ -14,6 +14,12 @@ import {
   copyIssueScreenshots,
   validateIssueScreenshots,
 } from './checkpointIssueScreenshots.js';
+import {
+  copyPageCaptures,
+  validatePageCaptureEntry,
+  validatePageCaptures,
+} from './checkpointPageCaptures.js';
+import type { PageCaptureEntry } from '../crawlers/pageCapture.js';
 
 export type LocalCheckpoint = {
   configuration: SavedScanConfiguration;
@@ -21,6 +27,7 @@ export type LocalCheckpoint = {
   discoveryQueueSnapshot: DiscoveryQueueSnapshot;
   pageProgressRecords: PageProgress[];
   issueScreenshotPaths: string[];
+  pageCaptures: PageCaptureEntry[];
   checkpointSnapshotDirectory: string;
   temporaryScanStateDirectory: string;
 };
@@ -58,7 +65,7 @@ export async function loadLocalCheckpoint(scanDirectory: string): Promise<LocalC
   validateDiscoveryQueueSnapshot(discoveryQueueSnapshot, configuration);
 
   const pageProgressRecords = readAndValidateProgressDatabase(checkpointSnapshotDirectory, scanId);
-  const { counts, findingsCount, issueScreenshotPaths } = await validateSavedFindings(
+  const { counts, findingsCount, issueScreenshotPaths, pageCaptures } = await validateSavedFindings(
     checkpointSnapshotDirectory,
     scanId,
     pageProgressRecords,
@@ -77,6 +84,7 @@ export async function loadLocalCheckpoint(scanDirectory: string): Promise<LocalC
     discoveryQueueSnapshot,
     pageProgressRecords,
     issueScreenshotPaths,
+    pageCaptures,
     checkpointSnapshotDirectory,
     temporaryScanStateDirectory: path.join(scanDirectory, 'temporary-scan-state'),
   };
@@ -90,6 +98,7 @@ export async function restoreLocalCheckpoint(checkpoint: LocalCheckpoint): Promi
     temporaryScanStateDirectory,
     pageProgressRecords,
     issueScreenshotPaths,
+    pageCaptures,
     discoveryQueueSnapshot,
   } = checkpoint;
   const staging = path.join(configuration.checkpoint.directory, `.restore-${randomUUID()}.tmp`);
@@ -119,6 +128,7 @@ export async function restoreLocalCheckpoint(checkpoint: LocalCheckpoint): Promi
     }
 
     await copyIssueScreenshots(checkpointSnapshotDirectory, staging, issueScreenshotPaths);
+    await copyPageCaptures(checkpointSnapshotDirectory, staging, pageCaptures);
 
     // Intelligent's second queue holds links found on main-queue pages and subsequent linked pages.
     const [mainCrawlQueueSnapshot, discoveredLinksQueueSnapshot] = discoveryQueueSnapshot.queues;
@@ -215,6 +225,15 @@ function validateCheckpointManifest(
 }
 
 function validateSavedScanConfiguration(configuration: SavedScanConfiguration): void {
+  const captureOptions = configuration.pageCaptureOptions;
+  const hasInvalidCaptureOptions =
+    captureOptions !== undefined &&
+    (!captureOptions ||
+      typeof captureOptions.saveDom !== 'boolean' ||
+      typeof captureOptions.savePageScreenshot !== 'boolean' ||
+      typeof captureOptions.saveComputedStyles !== 'boolean');
+  if (hasInvalidCaptureOptions) throw new Error('Invalid saved page capture options.');
+
   const hasUnsupportedScanOptions =
     ![
       ScannerTypes.WEBSITE,
@@ -422,7 +441,8 @@ function readAndValidateProgressDatabase(
     const metadata = database.prepare('SELECT * FROM scan_metadata').get();
 
     const hasInvalidProgressDatabase =
-      database.prepare('PRAGMA user_version').get()?.user_version !== RESUME_SQLITE_SCHEMA_VERSION ||
+      database.prepare('PRAGMA user_version').get()?.user_version !==
+        RESUME_SQLITE_SCHEMA_VERSION ||
       database.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok' ||
       metadata?.scan_id !== scanId ||
       (metadata.active_duration_ms !== undefined &&
@@ -455,6 +475,7 @@ async function validateSavedFindings(
   counts: Record<PageProgressStatus, number>;
   findingsCount: number;
   issueScreenshotPaths: string[];
+  pageCaptures: PageCaptureEntry[];
 }> {
   const counts = {
     pending: 0,
@@ -465,6 +486,7 @@ async function validateSavedFindings(
   };
   const findings = new Set<string>();
   const issueScreenshotPaths = new Set<string>();
+  const pageCaptures: PageCaptureEntry[] = [];
 
   for (const page of pageProgressRecords) {
     counts[page.status]++;
@@ -499,14 +521,24 @@ async function validateSavedFindings(
     }
 
     findings.add(savedFindingsFile);
+    if (saved.pageCapture !== undefined) {
+      validatePageCaptureEntry(saved.pageCapture, page.actual_url || page.url);
+      pageCaptures.push(saved.pageCapture);
+    }
     for (const screenshotPath of collectIssueScreenshotPaths(saved.findings)) {
       issueScreenshotPaths.add(screenshotPath);
     }
   }
 
   await validateIssueScreenshots(checkpointSnapshotDirectory, issueScreenshotPaths);
+  await validatePageCaptures(checkpointSnapshotDirectory, pageCaptures);
 
-  return { counts, findingsCount: findings.size, issueScreenshotPaths: [...issueScreenshotPaths] };
+  return {
+    counts,
+    findingsCount: findings.size,
+    issueScreenshotPaths: [...issueScreenshotPaths],
+    pageCaptures,
+  };
 }
 
 function validateCheckpointCounts(

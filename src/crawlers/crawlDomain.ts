@@ -1193,7 +1193,9 @@ const crawlDomain = async ({
               return;
             }
 
-            await capturePageData(page, actualUrl, randomToken);
+            const pageCapture = await capturePageData(
+              page, actualUrl, randomToken, checkpointProgressTracker?.temporaryScanStateDirectory,
+            );
 
             // Detect JS redirects that fire during/after axe scan.
             // Listen for navigation, then give a brief window for pending redirects to complete.
@@ -1230,7 +1232,10 @@ const crawlDomain = async ({
             // Keep slot claiming and scanned-set updates synchronous. Findings
             // are saved first, then SQLite success is committed inside the slot.
             const savedFindings = checkpointProgressTracker
-              ? await checkpointProgressTracker.saveFindings(request.url, actualUrl, pageStatusCode ?? 0, results, randomToken)
+              ? await checkpointProgressTracker.saveFindings(
+                request.url, actualUrl, pageStatusCode ?? 0, results, randomToken,
+                pageCapture,
+              )
               : undefined;
 
             // Restored original/retry records can finish the same URL together.

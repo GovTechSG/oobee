@@ -84,6 +84,8 @@ results/20261211_165351_example.com_289/
           <hash>.json
         elemScreenshots/html/
           <image-hash>.jpeg
+        pageDOMs/<capture-type>/
+          <content-hash>.<html|png|json>
     temporary-scan-state/
       progress.sqlite
       crawlee-queues.json
@@ -96,8 +98,13 @@ results/20261211_165351_example.com_289/
         <hash>.json
       elemScreenshots/html/
         <image-hash>.jpeg
+      pageDOMs/<capture-type>/
+        <content-hash>.<html|png|json>
   elemScreenshots/html/
     <image-hash>.jpeg
+  pageDOMs/
+    domManifest.json
+    <capture-type>/<content-hash>.<html|png|json>
   report.html
   summary.pdf
   report.csv
@@ -126,8 +133,26 @@ report folder and ZIP without rescanning successful pages. The cloud wrapper mus
 transfer these image files together with the snapshot's other files.
 
 Earlier screenshot-enabled checkpoints that did not retain image files cannot
-recover missing images; start a new scan to capture them. Optional full-page
-screenshots and DOM captures are not part of this checkpoint support.
+recover missing images; start a new scan to capture them.
+
+Full-page screenshots and DOM captures use the existing environment flags:
+
+- `OOBEE_SAVE_PAGE_SCREENSHOT=1`: desktop and mobile full-page PNGs.
+- `OOBEE_SAVE_DOM=1`: desktop and mobile DOM HTML.
+- `OOBEE_SAVE_COMPUTED_STYLES=1`: computed-style JSON, when needed.
+
+Enable the required flags when starting a new checkpoint-enabled scan. Their
+values are saved in `scan-config.json` and reused for newly scanned pages after
+resume; you do not need to repeat them. Existing capture size limits and best-effort
+capture behaviour remain unchanged. Capture errors are retained in the manifest.
+
+Successful page findings reference their captured files. Checkpoints retain only
+these accepted files under `pageDOMs/`, using content-based names to avoid overwrites
+across attempts. Report generation combines earlier and new captures, rebuilds
+`pageDOMs/domManifest.json` with URL-to-file mappings, and includes the files in the
+report folder and ZIP. This also works when regenerating a completed scan's reports
+with the capture flags unset. The wrapper must transfer these files with the other
+checkpoint assets. Earlier pages without saved captures are not revisited to add them.
 
 For checkpoint-enabled scans, these accepted findings are also the input to
 `generateArtifacts()`. New successes and retained results are not copied into
@@ -331,7 +356,7 @@ The flow is:
 
 Verbose resume logs show `Resume checkpoint validated`, `Resume queue rebuilt`, `Resume working state restored`, `Checkpointed scan restored` and a `Retained accessibility findings available` summary. These identify the restored checkpoint, rebuilt queue and successful evaluations available for reuse.
 
-Use one active worker per scan ID. Restore always starts from the published checkpoint; newer local working files are not reused. Resume can be repeated after interruptions or completion while eligible work and successful-page allowance remain. Retained successes are reused, and the original successful-page limit applies across every attempt. Start a new scan with a fresh checkpoint location to evaluate previously successful pages again. The standalone report command is documented below. Checkpoints retain findings JSON and referenced accessibility issue screenshots; optional full-page screenshots and DOM capture assets are not included.
+Use one active worker per scan ID. Restore always starts from the published checkpoint; newer local working files are not reused. Resume can be repeated after interruptions or completion while eligible work and successful-page allowance remain. Retained successes are reused, and the original successful-page limit applies across every attempt. Start a new scan with a fresh checkpoint location to evaluate previously successful pages again. The standalone report command is documented below. Checkpoints retain findings JSON, referenced accessibility issue screenshots, and enabled page capture files.
 
 ## Recover reports after the page limit is reached
 

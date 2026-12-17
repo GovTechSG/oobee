@@ -11,6 +11,8 @@ import type { PageProgress, PageProgressStatus, CheckpointProgressTracker } from
 import type { SavedScanConfiguration } from './savedScanConfiguration.js';
 import { RESUME_SCHEMA_VERSION } from './resumeSchemaVersion.js';
 import { collectIssueScreenshotPaths, copyIssueScreenshots } from './checkpointIssueScreenshots.js';
+import { copyPageCaptures } from './checkpointPageCaptures.js';
+import type { PageCaptureEntry } from '../crawlers/pageCapture.js';
 
 type CheckpointPool = Pick<AutoscaledPool, 'pause' | 'resume' | 'abort' | 'currentConcurrency'>;
 
@@ -217,6 +219,7 @@ export class ScanCheckpointCoordinator {
       }
       await mkdir(path.join(staging, 'findings'), { mode: 0o700 });
       const issueScreenshotPaths = new Set<string>();
+      const pageCaptures: PageCaptureEntry[] = [];
 
       for (const file of findings) {
         const target = path.join(staging, file);
@@ -228,6 +231,7 @@ export class ScanCheckpointCoordinator {
         await this.syncFile(target);
 
         const payload = JSON.parse(await readFile(target, 'utf8'));
+        if (payload.pageCapture) pageCaptures.push(payload.pageCapture);
         for (const screenshotPath of collectIssueScreenshotPaths(payload.findings)) {
           issueScreenshotPaths.add(screenshotPath);
         }
@@ -238,6 +242,7 @@ export class ScanCheckpointCoordinator {
         staging,
         issueScreenshotPaths,
       );
+      await copyPageCaptures(this.progress.temporaryScanStateDirectory, staging, pageCaptures);
 
       const manifest: CheckpointManifest = {
         schemaVersion: RESUME_SCHEMA_VERSION,

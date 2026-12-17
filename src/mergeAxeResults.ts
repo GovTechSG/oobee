@@ -44,6 +44,8 @@ import sendWcagBreakdownToSentry from './mergeAxeResults/sentryTelemetry.js';
 import type { AllIssues, PageInfo, RuleInfo } from './mergeAxeResults/types.js';
 import type { CheckpointProgressTracker } from './resume/checkpointProgressTracker.js';
 import { collectIssueScreenshotPaths, copyIssueScreenshots } from './resume/checkpointIssueScreenshots.js';
+import { copyPageCaptures } from './resume/checkpointPageCaptures.js';
+import { writeManifest, type PageCaptureEntry } from './crawlers/pageCapture.js';
 
 export type {
   AllIssues,
@@ -582,9 +584,11 @@ const generateArtifacts = async (
     // per-page copy in Crawlee's dataset. Never include unreferenced findings.
     try {
       const issueScreenshotPaths = new Set<string>();
+      const pageCaptures: PageCaptureEntry[] = [];
 
       for (const page of checkpointProgressTracker.getPages().filter(page => page.status === 'scanned')) {
-        const findings = await checkpointProgressTracker.readFindings(page);
+        const { findings, pageCapture } = await checkpointProgressTracker.readSavedPageResult(page);
+        if (pageCapture) pageCaptures.push(pageCapture);
         for (const screenshotPath of collectIssueScreenshotPaths(findings)) {
           issueScreenshotPaths.add(screenshotPath);
         }
@@ -606,6 +610,8 @@ const generateArtifacts = async (
         storagePath,
         issueScreenshotPaths,
       );
+      await copyPageCaptures(checkpointProgressTracker.temporaryScanStateDirectory, storagePath, pageCaptures);
+      await writeManifest(randomToken, pageCaptures);
     } catch (error) {
       await itemsStore.cleanup();
       throw error;

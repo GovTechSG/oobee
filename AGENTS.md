@@ -101,16 +101,29 @@ Keep source comments and contributor links aligned with that guide.
   referenced images, and validate their content hashes before restoring state.
   Reports copy retained images alongside new findings into their output and ZIP.
   Wrappers include these images in checkpoint transfer inventories.
-- Unit screenshot coverage lives in `tests/resumeIssueScreenshots.test.mjs` and
-  report/restore regressions. For real Chrome/axe interruption and fresh-worker
+- Unit capture coverage lives in `tests/resumeIssueScreenshots.test.mjs`,
+  `tests/resumePageCaptures.test.mjs` and report/restore regressions.
+  For real Chrome/axe interruption and fresh-worker
   recovery, run the following after building:
 
   ```bash
-  OOBEE_RESUME_TEST_BROWSER=chrome OOBEE_RESUME_TEST_SCREENSHOTS=1 \
+  OOBEE_RESUME_TEST_BROWSER=chrome OOBEE_RESUME_TEST_SCREENSHOTS=1 OOBEE_RESUME_TEST_PAGE_CAPTURES=1 \
     node --use-system-ca --test tests/resumeQueueOrder.browser.test.mjs
   ```
-- Checkpoints do not bundle browser profiles, login sessions, full-page screenshots or DOM
-  capture assets. Resume recreates browser resources through normal setup, so
+- Full-page screenshots, DOM HTML and computed-style files are retained when their
+  existing `OOBEE_SAVE_*` flags are enabled. Save capture settings in `scan-config.json`
+  and reapply them before resumed crawling. `capturePageData()` returns the page's
+  manifest entry; tracked crawlers write into temporary state. Retain content-named
+  files under `pageDOMs/<capture-type>/<sha256>.<extension>` before accepting findings,
+  and save the entry (including capture errors) in that page's findings envelope.
+  Copy only accepted references into checkpoints and validate every file before restore.
+  Reports rebuild `pageDOMs/domManifest.json` from all accepted entries and include
+  the retained files in the output and ZIP, including completed-scan report recovery.
+  Ordinary scans retain their existing capture filenames and manifest flow. Shared
+  asset reads and atomic writes live in `src/resume/checkpointAssets.ts`; capture
+  reference handling lives in `src/resume/checkpointPageCaptures.ts`.
+- Checkpoints do not bundle browser profiles or login sessions.
+  Resume recreates browser resources through normal setup, so
   required authentication and external assets must be available again.
 
 ### Accessibility progress and findings
@@ -849,6 +862,8 @@ The rules below describe Intelligent scans without checkpoints. Checkpoint-enabl
 ```
 
 - `{hash}` is a 7-character SHA-256 of the page URL (consistent per URL, like git short hashes)
+- Checkpoint-enabled scans instead retain capture files using their full content hash;
+  `domManifest.json` maps each page URL to those files across attempts.
 - `{truncated_path}` is the URL path with `/` replaced by `_`, max 80 characters
 - If filename collisions occur, a `-2`, `-3` etc. suffix is added before the extension
 - `domManifest.json` is written when either env var is enabled, containing URL-to-file mappings

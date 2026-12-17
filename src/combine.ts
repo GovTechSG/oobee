@@ -336,7 +336,7 @@ const combineRun = async (details: Data, deviceToScan: string) => {
     if (scanDetails.urlsCrawled.scanned.length > 0) {
       await createAndUpdateResultsFolders(randomToken);
       try {
-        await writeManifest(randomToken);
+        if (!envDetails.checkpointProgressTracker) await writeManifest(randomToken);
       } finally {
         resetCaptureEntries();
       }

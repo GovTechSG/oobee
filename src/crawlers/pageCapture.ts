@@ -697,13 +697,16 @@ export async function capturePageData(
   page: Page,
   url: string,
   randomToken: string,
-): Promise<void> {
+  captureOutputDirectory?: string,
+): Promise<PageCaptureEntry | undefined> {
   if (!isPageCaptureEnabled()) return;
 
   const hash = getUrlHash(url);
   const truncatedPath = getTruncatedPath(url);
   const fileName = `${hash}-${truncatedPath}`;
-  const pageDomsDir = getPageDomsDir(randomToken);
+  const pageDomsDir = captureOutputDirectory
+    ? path.join(captureOutputDirectory, 'pageDOMs')
+    : getPageDomsDir(randomToken);
 
   const desktopDomDir = path.join(pageDomsDir, 'desktopPageDOMs');
   const mobileDomDir = path.join(pageDomsDir, 'mobilePageDOMs');
@@ -833,18 +836,20 @@ export async function capturePageData(
   }
 
   captureEntries.set(url, entry);
+  return entry;
 }
 
-export async function writeManifest(randomToken: string): Promise<void> {
-  if (!isPageCaptureEnabled()) return;
-  if (captureEntries.size === 0) return;
+export async function writeManifest(randomToken: string, retainedEntries?: PageCaptureEntry[]): Promise<void> {
+  if (!retainedEntries && !isPageCaptureEnabled()) return;
+  const entries = retainedEntries ?? Array.from(captureEntries.values());
+  if (entries.length === 0) return;
 
   const pageDomsDir = getPageDomsDir(randomToken);
   await fs.ensureDir(pageDomsDir);
 
   const manifest = {
     generatedAt: new Date().toISOString(),
-    pages: Array.from(captureEntries.values()).map(entry => ({
+    pages: entries.map(entry => ({
       url: entry.url,
       hash: entry.hash,
       ...(entry.desktopDom && { desktopDom: entry.desktopDom }),
