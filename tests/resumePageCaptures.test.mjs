@@ -27,6 +27,7 @@ async function fixture(t) {
     oobeeVersion: 'test',
     entryUrl: url,
     initialRunToken: 'initial',
+    reportDirectory: path.join(root, 'reports', 'initial'),
     checkpoint: { kind: 'local', directory: root },
     checkpointEveryOutcomes: 2,
     pageCaptureOptions: { saveDom: true, savePageScreenshot: true, saveComputedStyles: true },

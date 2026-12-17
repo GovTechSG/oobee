@@ -55,6 +55,8 @@ async function fixture(t, { unfinishedDiscovery = false, initial = false, scanne
     checkpointEveryOutcomes: 2,
     entryUrl: scanner === 'LocalFile' ? 'file:///unavailable/original-sitemap.xml' : scanner === 'Sitemap' ? 'https://example.com/sitemap.xml' : 'https://example.com/page-1',
     initialRunToken: 'original-run',
+    reportDirectory: path.join(directory, 'reports', 'original-run'),
+    pageCaptureOptions: { saveDom: false, savePageScreenshot: false, saveComputedStyles: false },
     scanOptions: {
       scanner,
       maxpages: 5,
@@ -484,6 +486,16 @@ test('identity, unsupported formats, manifest counts and unsafe pointer paths ar
   for (const initialRunToken of ['../outside', '.', '..', undefined]) {
     await fs.writeFile(configurationFile, JSON.stringify({ ...loaded.configuration, initialRunToken }));
     await assert.rejects(loadLocalCheckpoint(directory), /Invalid saved report run token/);
+  }
+  await fs.writeFile(configurationFile, configurationBefore);
+  for (const [field, error] of [
+    ['reportDirectory', /Invalid saved report directory/],
+    ['pageCaptureOptions', /Invalid saved page capture options/],
+  ]) {
+    const configuration = JSON.parse(configurationBefore);
+    delete configuration[field];
+    await fs.writeFile(configurationFile, JSON.stringify(configuration));
+    await assert.rejects(loadLocalCheckpoint(directory), error);
   }
   await fs.writeFile(configurationFile, configurationBefore);
   const manifestPath = path.join(loaded.checkpointSnapshotDirectory, 'checkpoint.json');

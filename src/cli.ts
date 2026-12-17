@@ -268,18 +268,7 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
     const shouldReuseSavedReportDirectory = restoredCheckpoint !== undefined && !options.exportDirectory;
 
     if (shouldReuseSavedReportDirectory) {
-      const savedScanConfiguration = restoredCheckpoint.configuration;
-      const savedReportOutputRoot = savedScanConfiguration.scanOptions.exportDirectory;
-      const originalScanRunToken = savedScanConfiguration.initialRunToken;
-
-      const reportDirectoryForResume =
-        savedScanConfiguration.reportDirectory ??
-        path.resolve(
-          savedReportOutputRoot ?? path.join(process.cwd(), 'results'),
-          originalScanRunToken,
-        );
-
-      constants.exportDirectory = reportDirectoryForResume;
+      constants.exportDirectory = restoredCheckpoint.configuration.reportDirectory;
     }
   } catch (e) {
     const errorDetails = e instanceof Error ? `${e.message}\n${e.stack ?? ''}` : String(e);
@@ -386,11 +375,9 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
       } = state;
 
       // A fresh process must capture new pages using the original scan's settings.
-      if (configuration.pageCaptureOptions) {
-        process.env.OOBEE_SAVE_DOM = configuration.pageCaptureOptions.saveDom ? '1' : '0';
-        process.env.OOBEE_SAVE_PAGE_SCREENSHOT = configuration.pageCaptureOptions.savePageScreenshot ? '1' : '0';
-        process.env.OOBEE_SAVE_COMPUTED_STYLES = configuration.pageCaptureOptions.saveComputedStyles ? '1' : '0';
-      }
+      process.env.OOBEE_SAVE_DOM = configuration.pageCaptureOptions.saveDom ? '1' : '0';
+      process.env.OOBEE_SAVE_PAGE_SCREENSHOT = configuration.pageCaptureOptions.savePageScreenshot ? '1' : '0';
+      process.env.OOBEE_SAVE_COMPUTED_STYLES = configuration.pageCaptureOptions.saveComputedStyles ? '1' : '0';
 
       const { CheckpointProgressTracker } = await import('./resume/checkpointProgressTracker.js');
 

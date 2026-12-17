@@ -28,8 +28,8 @@ export type SavedScanConfiguration = {
   checkpointEveryOutcomes: number;
   entryUrl: string;
   initialRunToken: string;
-  reportDirectory?: string;
-  pageCaptureOptions?: {
+  reportDirectory: string;
+  pageCaptureOptions: {
     saveDom: boolean;
     savePageScreenshot: boolean;
     saveComputedStyles: boolean;

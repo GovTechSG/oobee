@@ -27,6 +27,8 @@ async function fixture(t, interval = 2, intelligent = false) {
     checkpointEveryOutcomes: interval,
     entryUrl: 'https://example.com/page-1',
     initialRunToken: 'test-run',
+    reportDirectory: path.join(directory, 'reports', 'test-run'),
+    pageCaptureOptions: { saveDom: false, savePageScreenshot: false, saveComputedStyles: false },
     scanOptions: { scanner: intelligent ? 'Intelligent' : 'Website', maxpages: 5 },
   };
   const checkpoint = new ScanCheckpointCoordinator(configuration, progress, discovery);

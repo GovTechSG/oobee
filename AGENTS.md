@@ -180,8 +180,10 @@ Keep source comments and contributor links aligned with that guide.
   JSON version declarations, writers and validation. Version the JSON bundle together
   and reject unsupported versions; SQLite's schema version remains separate.
 - Use `RESUME_SQLITE_SCHEMA_VERSION` for SQLite `user_version` writes and checks.
-  Opening a tracking database also accepts `UNVERSIONED_SQLITE_SCHEMA_VERSION` (`0`);
-  published checkpoint restore requires the current SQLite schema version.
+  Create the full schema and assign its version only for a new database. Existing
+  databases must already match the current schema; do not migrate missing columns
+  or accept unversioned databases. Require saved report directories, capture options
+  and timing columns rather than reconstructing older development formats.
 - Restoring scheduling order does not guarantee completion order under concurrency.
   Discovery visits read the website's current links; undiscovered links that have
   disappeared cannot be reconstructed from the checkpoint. Preserve the saved

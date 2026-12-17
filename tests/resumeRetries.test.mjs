@@ -28,6 +28,8 @@ test('eligible failures recover on the third resume while exclusions and success
     checkpointEveryOutcomes: 100,
     entryUrl: 'https://example.com/success',
     initialRunToken: 'first-run',
+    reportDirectory: path.join(directory, 'reports', 'first-run'),
+    pageCaptureOptions: { saveDom: false, savePageScreenshot: false, saveComputedStyles: false },
     scanOptions: { scanner: 'Website', maxpages: 20, fileTypes: 'html-only' },
   };
   const pool = { currentConcurrency: 0, async pause() {}, resume() {}, async abort() {} };

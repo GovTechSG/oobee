@@ -407,8 +407,8 @@ The timer covers the crawl attempt, including its queue/browser setup and
 periodic checkpoint work, but excludes initial CLI/profile/connectivity setup,
 report generation and gaps between attempts. A hard
 crash can lose time after the last published checkpoint, just as it can lose
-unpublished page outcomes. Earlier development checkpoints without timing start
-counting measured time on their next attempt; past durations cannot be reconstructed.
+unpublished page outcomes. Resume requires the current database schema, including
+its timing columns; older development databases are not migrated.
 The saved `scanDuration` / `-l` limit still applies per invocation; the cumulative
 report metric does not change that runtime limit.
 

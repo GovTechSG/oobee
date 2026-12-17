@@ -64,22 +64,27 @@ test('active scan duration survives checkpoints and excludes time between attemp
   }
 });
 
-test('earlier development databases begin recording time without inventing past duration', async t => {
+test('older development databases are rejected without adding missing timing columns', async t => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-untimed-progress-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const database = new DatabaseSync(path.join(directory, 'progress.sqlite'));
   database.exec("CREATE TABLE scan_metadata (scan_id TEXT PRIMARY KEY); INSERT INTO scan_metadata VALUES ('scan-001'); PRAGMA user_version = 1;");
   database.close();
-  const tracker = await CheckpointProgressTracker.open('scan-001', directory);
+  await assert.rejects(CheckpointProgressTracker.open('scan-001', directory), /no such column/);
+  const saved = new DatabaseSync(path.join(directory, 'progress.sqlite'), { readOnly: true });
   try {
-    assert.equal(tracker.getActiveScanDurationMs(), 0);
-    assert.equal(tracker.getScanStartedAt(), undefined);
-    tracker.startScanTimer();
-    assert.ok(tracker.getScanStartedAt() instanceof Date);
-    tracker.stopScanTimer();
+    assert.deepEqual(saved.prepare('PRAGMA table_info(scan_metadata)').all().map(column => column.name), ['scan_id']);
   } finally {
-    tracker.close();
+    saved.close();
   }
+});
+
+test('existing unversioned databases are rejected rather than upgraded', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-unversioned-progress-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const database = new DatabaseSync(path.join(directory, 'progress.sqlite'));
+  database.close();
+  await assert.rejects(CheckpointProgressTracker.open('scan-001', directory), /Unsupported progress database schema: 0/);
 });
 
 test('report readers retain saved timing and findings while refusing database writes', async t => {

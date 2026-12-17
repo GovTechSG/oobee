@@ -21,8 +21,7 @@ export async function generateReportsFromCheckpoint(
 
   const reportDirectory = outputRoot
     ? path.resolve(outputRoot, randomToken)
-    : (configuration.reportDirectory ??
-      path.resolve(options.exportDirectory ?? path.join(process.cwd(), 'results'), randomToken));
+    : configuration.reportDirectory;
 
   const previous = {
     exportDirectory: constants.exportDirectory,

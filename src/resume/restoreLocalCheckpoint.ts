@@ -227,11 +227,10 @@ function validateCheckpointManifest(
 function validateSavedScanConfiguration(configuration: SavedScanConfiguration): void {
   const captureOptions = configuration.pageCaptureOptions;
   const hasInvalidCaptureOptions =
-    captureOptions !== undefined &&
-    (!captureOptions ||
-      typeof captureOptions.saveDom !== 'boolean' ||
-      typeof captureOptions.savePageScreenshot !== 'boolean' ||
-      typeof captureOptions.saveComputedStyles !== 'boolean');
+    !captureOptions ||
+    typeof captureOptions.saveDom !== 'boolean' ||
+    typeof captureOptions.savePageScreenshot !== 'boolean' ||
+    typeof captureOptions.saveComputedStyles !== 'boolean';
   if (hasInvalidCaptureOptions) throw new Error('Invalid saved page capture options.');
 
   const hasUnsupportedScanOptions =
@@ -262,8 +261,7 @@ function validateSavedScanConfiguration(configuration: SavedScanConfiguration): 
   }
 
   const hasInvalidSavedReportDirectory =
-    configuration.reportDirectory !== undefined &&
-    (typeof configuration.reportDirectory !== 'string' || !configuration.reportDirectory.trim());
+    typeof configuration.reportDirectory !== 'string' || !configuration.reportDirectory.trim();
 
   if (hasInvalidSavedReportDirectory) {
     throw new Error('Invalid saved report directory.');
@@ -445,11 +443,9 @@ function readAndValidateProgressDatabase(
         RESUME_SQLITE_SCHEMA_VERSION ||
       database.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok' ||
       metadata?.scan_id !== scanId ||
-      (metadata.active_duration_ms !== undefined &&
-        (!Number.isSafeInteger(metadata.active_duration_ms) ||
-          Number(metadata.active_duration_ms) < 0)) ||
-      (metadata.started_at !== undefined &&
-        metadata.started_at !== null &&
+      !Number.isSafeInteger(metadata.active_duration_ms) ||
+      Number(metadata.active_duration_ms) < 0 ||
+      (metadata.started_at !== null &&
         (typeof metadata.started_at !== 'string' ||
           !Number.isFinite(Date.parse(metadata.started_at))));
 

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
@@ -6,11 +7,7 @@ import { performance } from 'node:perf_hooks';
 import { collectIssueScreenshotPaths, copyIssueScreenshots } from './checkpointIssueScreenshots.js';
 import type { PageCaptureEntry } from '../crawlers/pageCapture.js';
 import { retainPageCapture } from './checkpointPageCaptures.js';
-import {
-  RESUME_SCHEMA_VERSION,
-  RESUME_SQLITE_SCHEMA_VERSION,
-  UNVERSIONED_SQLITE_SCHEMA_VERSION,
-} from './resumeSchemaVersion.js';
+import { RESUME_SCHEMA_VERSION, RESUME_SQLITE_SCHEMA_VERSION } from './resumeSchemaVersion.js';
 
 export type PageProgressStatus = 'pending' | 'in_progress' | 'scanned' | 'failed' | 'excluded';
 
@@ -52,14 +49,16 @@ export class CheckpointProgressTracker {
     const database = new DatabaseSync(path.join(directory, 'progress.sqlite'), { readOnly: true });
 
     try {
-      const metadata = database.prepare('SELECT * FROM scan_metadata').get();
+      const metadata = database
+        .prepare('SELECT scan_id, active_duration_ms, started_at FROM scan_metadata')
+        .get();
 
       if (metadata?.scan_id !== scanId) {
         throw new Error('Progress database belongs to a different scan ID.');
       }
 
       const tracker = new CheckpointProgressTracker(database, scanId, directory);
-      tracker.retainedDurationMs = Number(metadata.active_duration_ms ?? 0);
+      tracker.retainedDurationMs = Number(metadata.active_duration_ms);
 
       return tracker;
     } catch (error) {
@@ -77,25 +76,27 @@ export class CheckpointProgressTracker {
       mode: 0o700,
     });
 
-    const database = new DatabaseSync(path.join(temporaryScanStateDirectory, 'progress.sqlite'));
+    const databasePath = path.join(temporaryScanStateDirectory, 'progress.sqlite');
+    const isNewProgressDatabase = !existsSync(databasePath);
+    const database = new DatabaseSync(databasePath);
 
     try {
       const databaseSchemaVersion = database.prepare('PRAGMA user_version').get()?.user_version;
       const isSupportedDatabaseSchemaVersion =
-        databaseSchemaVersion === UNVERSIONED_SQLITE_SCHEMA_VERSION ||
-        databaseSchemaVersion === RESUME_SQLITE_SCHEMA_VERSION;
+        isNewProgressDatabase || databaseSchemaVersion === RESUME_SQLITE_SCHEMA_VERSION;
 
       if (!isSupportedDatabaseSchemaVersion) {
         throw new Error(`Unsupported progress database schema: ${databaseSchemaVersion}`);
       }
 
-      database.exec(`
-        CREATE TABLE IF NOT EXISTS scan_metadata (
+      if (isNewProgressDatabase) {
+        database.exec(`
+        CREATE TABLE scan_metadata (
           scan_id TEXT NOT NULL PRIMARY KEY,
           active_duration_ms INTEGER NOT NULL DEFAULT 0,
           started_at TEXT
         );
-        CREATE TABLE IF NOT EXISTS pages (
+        CREATE TABLE pages (
           url TEXT PRIMARY KEY,
           status TEXT NOT NULL CHECK (status IN ('pending', 'in_progress', 'scanned', 'failed', 'excluded')),
           attempts INTEGER NOT NULL DEFAULT 0,
@@ -108,6 +109,7 @@ export class CheckpointProgressTracker {
           CHECK (status != 'scanned' OR findings_file IS NOT NULL)
         );
       `);
+      }
 
       const savedIdentity = database.prepare('SELECT scan_id FROM scan_metadata').get();
 
@@ -115,25 +117,15 @@ export class CheckpointProgressTracker {
         throw new Error('Progress database belongs to a different scan ID.');
       }
 
-      const metadataColumns = database.prepare('PRAGMA table_info(scan_metadata)').all();
-
-      if (!metadataColumns.some(column => column.name === 'active_duration_ms')) {
-        database.exec(
-          'ALTER TABLE scan_metadata ADD COLUMN active_duration_ms INTEGER NOT NULL DEFAULT 0',
-        );
-      }
-
-      if (!metadataColumns.some(column => column.name === 'started_at')) {
-        database.exec('ALTER TABLE scan_metadata ADD COLUMN started_at TEXT');
-      }
-
       database.prepare('INSERT OR IGNORE INTO scan_metadata (scan_id) VALUES (?)').run(scanId);
-      database.exec(`PRAGMA user_version = ${RESUME_SQLITE_SCHEMA_VERSION}`);
+      if (isNewProgressDatabase) {
+        database.exec(`PRAGMA user_version = ${RESUME_SQLITE_SCHEMA_VERSION}`);
+      }
 
       const tracker = new CheckpointProgressTracker(database, scanId, temporaryScanStateDirectory);
       tracker.retainedDurationMs = Number(
-        database.prepare('SELECT active_duration_ms FROM scan_metadata').get()
-          ?.active_duration_ms ?? 0,
+        database.prepare('SELECT active_duration_ms, started_at FROM scan_metadata').get()!
+          .active_duration_ms,
       );
 
       return tracker;
@@ -339,7 +331,7 @@ export class CheckpointProgressTracker {
   }
 
   getScanStartedAt(): Date | undefined {
-    const value = this.database.prepare('SELECT * FROM scan_metadata').get()?.started_at;
+    const value = this.database.prepare('SELECT started_at FROM scan_metadata').get()?.started_at;
     return typeof value === 'string' ? new Date(value) : undefined;
   }
 
