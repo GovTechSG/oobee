@@ -8,13 +8,23 @@ import { STATUS_CODES } from 'node:http';
 
 const { combine, timestamp, printf } = format;
 
+const isLoggingFlagEnabled = (value?: string): boolean => {
+  const normalized = (value ?? '').trim().toLowerCase();
+  return normalized !== '' && normalized !== 'false' && normalized !== '0';
+};
+
+const logLevel = isLoggingFlagEnabled(process.env.RUNNING_FROM_PH_GUI) ||
+  isLoggingFlagEnabled(process.env.OOBEE_VERBOSE) ? 'info' : 'error';
+
 // Sample output
 // {"timestamp":"2020-11-25 17:29:07","level":"error","message":"hello world"}
-const logFormat = printf(({ timestamp, level, message }) => {
+const logFormat = printf(({ timestamp, level, message, ...metadata }) => {
   const log = {
     timestamp: `${timestamp}`,
     level: `${level}`,
     message: `${message}`,
+    // Checkpoint upload events carry structured fields for stdout consumers.
+    ...(metadata.event === 'checkpoint.assets' ? metadata : {}),
   };
 
   return JSON.stringify(log);
@@ -39,17 +49,16 @@ if (process.env.OOBEE_LOGS_PATH) {
 export const errorsTxtPath = path.join(basePath, `${uuid}.txt`);
 
 const consoleLogger = createLogger({
-  silent: !(process.env.RUNNING_FROM_PH_GUI || process.env.OOBEE_VERBOSE),
+  level: logLevel,
   // exitOnError: false — Winston logs uncaught exceptions but does not call process.exit().
   // Process lifecycle is controlled by psTreeHandler in combine.ts, which suppresses known
   // benign errors (e.g. Playwright post-close connection errors) and rethrows real ones.
   exitOnError: false,
   format: combine(timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }), logFormat),
   transports: [
-    new transports.Console({ level: 'info' }),
+    new transports.Console({ stderrLevels: ['error'] }),
     new transports.File({
       filename: errorsTxtPath,
-      level: 'info',
       handleExceptions: true,
     }),
   ],
@@ -80,7 +89,7 @@ export const guiInfoLog = (
     message?: string;
   },
 ) => {
-  if (process.env.RUNNING_FROM_PH_GUI || process.env.OOBEE_VERBOSE) {
+  if (isLoggingFlagEnabled(process.env.RUNNING_FROM_PH_GUI) || isLoggingFlagEnabled(process.env.OOBEE_VERBOSE)) {
     switch (status) {
       case guiInfoStatusTypes.COMPLETED:
         console.log('Scan completed');

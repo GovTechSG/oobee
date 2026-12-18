@@ -18,6 +18,7 @@ import { consoleLogger, errorsTxtPath, silentLogger } from './logs.js';
 import { getAxeConfiguration } from './crawlers/custom/getAxeConfiguration.js';
 import JSZip from 'jszip';
 import { createReadStream, createWriteStream } from 'fs';
+import { ScreenshotAndPageCaptureDirectories, ReportCheckpointAssetsDirectory, PageCaptureRootDirectory } from './constants/scanCapturePaths.js';
 
 // Shared telemetry opt-out check: OOBEE_DISABLE_TELEMETRY=1 (or true/yes)
 // disables all telemetry (Sentry) so that
@@ -31,6 +32,21 @@ export const getVersion = () => {
   const versionNum = loadJSON('../package.json').version;
 
   return versionNum;
+};
+
+export const formatScanDuration = (durationMs: number): string => {
+  // Round before splitting units so 59.95 seconds becomes 1 minute.
+  const totalTenths = Math.round(durationMs / 100);
+  const hours = Math.floor(totalTenths / 36_000);
+  const minutes = Math.floor(totalTenths / 600) % 60;
+  const seconds = (totalTenths % 600) / 10;
+  const parts: string[] = [];
+
+  if (hours > 0) parts.push(`${hours} hour${hours === 1 ? '' : 's'}`);
+  if (minutes > 0) parts.push(`${minutes} minute${minutes === 1 ? '' : 's'}`);
+  if (seconds > 0 || parts.length === 0) parts.push(`${seconds} second${seconds === 1 ? '' : 's'}`);
+
+  return parts.join(' ');
 };
 
 export const getHost = (url: string): string => new URL(url).host;
@@ -1140,7 +1156,12 @@ const assertReplaceableZipTarget = (zipFilePath: string): void => {
   }
 };
 
-export const zipResults = async (zipName: string, resultsPath: string): Promise<void> => {
+export const zipResults = async (
+  zipName: string,
+  resultsPath: string,
+  checkpointDirectory?: string,
+  resumeScanAssets?: { reportAssetFiles: Set<string> },
+): Promise<void> => {
   const zipFilePath = resolveZipOutputPath(zipName, resultsPath);
   assertReplaceableZipTarget(zipFilePath);
 
@@ -1160,6 +1181,13 @@ export const zipResults = async (zipName: string, resultsPath: string): Promise<
     for (const item of items) {
       if (isRoot && (item === 'datasets' || item === 'request_queues' || item === 'key_value_stores')) continue;
       const fullPath = path.join(folderPath, item);
+      // Retained scan state lives beside reports when --checkpoint-dir auto is used.
+      const isResumeScanCheckpointDirectory =
+        (checkpointDirectory && path.resolve(fullPath) === path.resolve(checkpointDirectory)) ||
+        (resumeScanAssets && path.resolve(fullPath) === path.resolve(resultsPath, ReportCheckpointAssetsDirectory));
+      if (isResumeScanCheckpointDirectory) {
+        continue;
+      }
       const stats = await fs.stat(fullPath);
       if (stats.isDirectory()) {
         const folder = zipFolder.folder(item);
@@ -1173,6 +1201,19 @@ export const zipResults = async (zipName: string, resultsPath: string): Promise<
 
   const zip = new JSZip();
   await addFolderToZip(resultsPath, zip, true);
+  if (resumeScanAssets) {
+    for (const file of resumeScanAssets.reportAssetFiles) {
+      const isResumeScanScreenshotOrPageCaptureFile = ScreenshotAndPageCaptureDirectories.some(
+        directory => file.startsWith(`${directory}/`),
+      );
+      const isPageCaptureManifest = file === `${PageCaptureRootDirectory}/domManifest.json`;
+      if (!isResumeScanScreenshotOrPageCaptureFile && !isPageCaptureManifest) {
+        throw new Error(`Invalid report capture reference: ${file}`);
+      }
+      const relativeReportPath = `${ReportCheckpointAssetsDirectory}/${file}`;
+      zip.file(relativeReportPath, createReadStream(path.join(resultsPath, relativeReportPath)));
+    }
+  }
 
   const zipStream = zip.generateNodeStream({
     type: 'nodebuffer',

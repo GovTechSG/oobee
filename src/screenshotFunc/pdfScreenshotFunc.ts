@@ -1,3 +1,4 @@
+import { IssueScreenshotDirectories } from '../constants/scanCapturePaths.js';
 // Monkey patch Path2D to avoid PDF.js crashing
 (globalThis as any).Path2D = class {
   constructor(_path?: string) {}
@@ -242,7 +243,7 @@ export async function getPdfScreenshots(
         )(bboxesWithCoords[0]);
 
         if (finalScreenshotPath) {
-          newItems[i].screenshotPath = path.join('elemScreenshots', 'pdf', finalScreenshotPath);
+          newItems[i].screenshotPath = path.join(IssueScreenshotDirectories.Pdf, finalScreenshotPath);
         }
         newItems[i].page = parseInt(pageNum, 10);
 

@@ -26,11 +26,15 @@ import {
   isRefusedRedirectTarget,
   getUrlCheckMessage,
 } from './constants/common.js';
-import constants, { ScannerTypes } from './constants/constants.js';
+import constants, { ResumeScanRequestMode, ScannerTypes } from './constants/constants.js';
 import { cliOptions, messageOptions } from './constants/cliFunctions.js';
 import combineRun from './combine.js';
 import { Answers } from './index.js';
 import { consoleLogger } from './logs.js';
+import { buildResumeRequest, validateResumeScanOptions, type ResumeCliArgs, type ResumeRequest } from './resume/configuration/resumeScanRequest.js';
+import { initializeScanState } from './resume/configuration/savedScanConfiguration.js';
+import type { LocalCheckpoint } from './resume/restoreLocalCheckpoint.js';
+
 import { getLanguage, setLanguage } from './i18n/index.js';
 import {
   initCliLanguage,
@@ -52,6 +56,8 @@ initCliLanguage(rawArgv);
 // which overflows Japanese lines and splits English words mid-token.
 const _yargs = createRequire(import.meta.url)('yargs') as typeof _yargsType;
 const yargs = _yargs(rawArgv);
+let resumeRequest: ResumeRequest | undefined;
+const localizedCliOptions = getLocalizedCliOptions();
 
 const options = yargs
   .version(false)
@@ -59,7 +65,40 @@ const options = yargs
   .detectLocale(false)
   .usage(getCliUsage(appVersion))
   .strictOptions(true)
-  .options(getLocalizedCliOptions())
+  .options({
+    ...localizedCliOptions,
+    // The scanner is always required; resume can load the saved URL.
+    u: { ...localizedCliOptions.u, demandOption: false },
+  })
+  .check(argvs => {
+    resumeRequest = buildResumeRequest(argvs as unknown as ResumeCliArgs);
+
+    const cliOptionsAllowedToBeOmittedForResume = new Set(
+      resumeRequest?.mode === ResumeScanRequestMode.ResumeScan ? ['u'] : [],
+    );
+
+    const missingRequiredCliOptions = Object.entries(cliOptions)
+      .filter(
+        ([optionName, optionDefinition]) =>
+          optionDefinition.demandOption &&
+          !cliOptionsAllowedToBeOmittedForResume.has(optionName) &&
+          argvs[optionName] === undefined,
+      )
+      .map(([optionName]) => optionName);
+
+    if (missingRequiredCliOptions.length) {
+      throw new Error(
+        tc(
+          missingRequiredCliOptions.length > 1
+            ? 'messages.missingRequiredArguments'
+            : 'messages.missingRequiredArgument',
+          { arguments: missingRequiredCliOptions.join(', ') },
+        ),
+      );
+    }
+
+    return true;
+  })
   .epilogue(getCliExamplesEpilogue())
   .coerce('d', option => {
     const device = devices[option];
@@ -133,7 +172,7 @@ const options = yargs
     }
   })
   .coerce('i', option => {
-    const { choices } = cliOptions.i;
+    const { choices = [] } = cliOptions.i;
     if (!choices.includes(option)) {
       printMessage([tc('messages.invalidFileTypes', { choices: choices.join(', ') })], messageOptions);
       cleanUpAndExit(1);
@@ -143,13 +182,13 @@ const options = yargs
   .coerce('j', option => {
     const { isValid, errorMessage } = validateCustomFlowLabel(option);
     if (!isValid) {
-      printMessage([errorMessage], messageOptions);
+      printMessage([errorMessage ?? 'Invalid custom flow label.'], messageOptions);
       cleanUpAndExit(1);
     }
     return option;
   })
   .coerce('a', option => {
-    const { choices } = cliOptions.a;
+    const { choices = [] } = cliOptions.a;
     if (!choices.includes(option)) {
       printMessage([tc('messages.invalidAdditional', { choices: choices.join(', ') })], messageOptions);
       cleanUpAndExit(1);
@@ -175,6 +214,7 @@ const options = yargs
     return true;
   })
   .check(argvs => {
+    if (resumeRequest?.mode === ResumeScanRequestMode.ResumeScan) return true;
     const scanner = String(argvs.scanner ?? '');
 
     if (argvs.strategy && scanner !== ScannerTypes.WEBSITE && scanner !== ScannerTypes.CUSTOM && scanner !== ScannerTypes.INTELLIGENT && scanner !== ScannerTypes.SITEMAP && scanner !== ScannerTypes.LOCALFILE) {
@@ -194,6 +234,7 @@ const options = yargs
     return duration;
   })
   .check(argvs => {
+    if (resumeRequest?.mode === ResumeScanRequestMode.ResumeScan) return true;
     if (argvs.scanner !== ScannerTypes.WEBSITE && argvs.scanner !== ScannerTypes.CUSTOM && argvs.scanner !== ScannerTypes.INTELLIGENT && argvs.scanner !== ScannerTypes.SITEMAP && argvs.scanner !== ScannerTypes.LOCALFILE && argvs.strategy) {
       throw new Error(tc('messages.strategyScanTypes'));
     }
@@ -211,8 +252,10 @@ if (options.websiteTag) {
   process.env.OOBEE_TAGGED_WEBSITE = options.websiteTag;
 }
 
-const scanInit = async (argvs: Answers): Promise<string> => {
+const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): Promise<string | undefined> => {
   const updatedArgvs = { ...argvs };
+  // Resume restores the original report/axe language with the saved scan settings.
+  setLanguage(updatedArgvs.lang ?? process.env.OOBEE_LANG);
 
   // Cannot use data.browser and data.isHeadless as the connectivity check comes first before prepareData
   setHeadlessMode(updatedArgvs.browserToRun, updatedArgvs.headless);
@@ -221,23 +264,42 @@ const scanInit = async (argvs: Answers): Promise<string> => {
   let data;
   try {
     data = await prepareData(updatedArgvs);
+
+    const shouldReuseSavedReportDirectory = restoredCheckpoint !== undefined && !options.exportDirectory;
+
+    if (shouldReuseSavedReportDirectory) {
+      constants.exportDirectory = restoredCheckpoint.configuration.reportDirectory;
+    }
   } catch (e) {
-    consoleLogger.error(`Error preparing data: ${e.message}\n${e.stack}`);
-    cleanUpAndExit(1);
+    const errorDetails = e instanceof Error ? `${e.message}\n${e.stack ?? ''}` : String(e);
+    consoleLogger.error(`Error preparing data: ${errorDetails}`);
+    await cleanUpAndExit(1);
+    return;
   }
 
   // Executes cleanUp script if error encountered
   listenForCleanUp(data.randomToken);
 
-  const res = await checkUrl(
-    data.type,
-    data.entryUrl,
-    data.browser,
-    data.userDataDirectory,
-    data.playwrightDeviceDetailsObject,
-    data.extraHTTPHeaders,
-    data.fileTypes,
-  );
+  // A validated local-sitemap checkpoint already contains its complete URL list.
+  // Replacement tasks need not recreate the previous attempt's source XML/TXT.
+  const canReuseSavedLocalSitemap =
+    restoredCheckpoint?.configuration.scanOptions.scanner === ScannerTypes.LOCALFILE &&
+    Boolean(restoredCheckpoint.discoveryQueueSnapshot.sitemapFetchSummary);
+
+  const res = canReuseSavedLocalSitemap ?
+    {
+      status: statuses.success.code,
+      url: data.entryUrl,
+      httpStatus: undefined
+    } : await checkUrl(
+      data.type,
+      data.entryUrl,
+      data.browser,
+      data.userDataDirectory ?? '',
+      data.playwrightDeviceDetailsObject,
+      data.extraHTTPHeaders,
+      data.fileTypes,
+    );
 
   if (res.httpStatus)
     consoleLogger.info(`Connectivity Check HTTP Response Code: ${res.httpStatus}`);
@@ -283,10 +345,134 @@ const scanInit = async (argvs: Answers): Promise<string> => {
 
   const screenToScan = getScreenToScan(data.deviceChosen, data.customDevice, data.viewportWidth);
 
+  if (resumeRequest) {
+    try {
+      let state: Awaited<ReturnType<typeof initializeScanState>>;
+
+      if (restoredCheckpoint) {
+        const { restoreLocalCheckpoint } = await import('./resume/restoreLocalCheckpoint.js');
+
+        await restoreLocalCheckpoint(restoredCheckpoint);
+
+        state = {
+          configuration: restoredCheckpoint.configuration,
+          configurationPath: path.join(
+            restoredCheckpoint.checkpointSnapshotDirectory,
+            'scan-config.json',
+          ),
+          temporaryScanStateDirectory: restoredCheckpoint.temporaryScanStateDirectory,
+        };
+      } else if (resumeRequest.mode === ResumeScanRequestMode.StartNewScan) {
+        state = await initializeScanState(resumeRequest, argvs, data, appVersion);
+      } else {
+        throw new Error('No local checkpoint loaded for resume.');
+      }
+
+      const {
+        configuration,
+        configurationPath,
+        temporaryScanStateDirectory,
+      } = state;
+
+      // A fresh process must capture new pages using the original scan's settings.
+      process.env.OOBEE_SAVE_DOM = configuration.pageCaptureOptions.saveDom ? '1' : '0';
+      process.env.OOBEE_SAVE_PAGE_SCREENSHOT = configuration.pageCaptureOptions.savePageScreenshot ? '1' : '0';
+      process.env.OOBEE_SAVE_COMPUTED_STYLES = configuration.pageCaptureOptions.saveComputedStyles ? '1' : '0';
+
+      const { CheckpointScanPageProgressTracker } = await import('./resume/checkpointScanPageProgressTracker.js');
+
+      data.checkpointProgressTracker = await CheckpointScanPageProgressTracker.open(
+        configuration.scanId,
+        temporaryScanStateDirectory,
+        configuration.checkpoint.directory,
+      );
+
+      const { ScanDiscoveryQueue } = await import('./resume/pageDiscovery/scanDiscoveryQueue.js');
+
+      data.scanDiscovery = await ScanDiscoveryQueue.open(
+        configuration.scanId,
+        temporaryScanStateDirectory,
+        restoredCheckpoint?.discoveryQueueSnapshot.queues[0].name ??
+          (configuration.scanOptions.scanner === ScannerTypes.INTELLIGENT
+            ? 'crawlIntelligent-sitemap'
+            : configuration.scanOptions.scanner === ScannerTypes.LOCALFILE
+              ? 'crawlLocalFile'
+              : configuration.scanOptions.scanner === ScannerTypes.SITEMAP
+                ? 'crawlSitemap'
+                : 'crawlDomain'),
+        configuration.scanOptions.scanner === ScannerTypes.INTELLIGENT
+          ? restoredCheckpoint?.discoveryQueueSnapshot.queues[1]?.name ?? 'crawlIntelligent-discovery'
+          : undefined,
+      );
+
+      data.scanDiscovery.sitemapFetchSummary =
+        restoredCheckpoint?.discoveryQueueSnapshot.sitemapFetchSummary;
+      data.scanDiscovery.intelligentCrawl =
+        restoredCheckpoint?.discoveryQueueSnapshot.intelligentCrawl;
+
+      const { ScanCheckpointCoordinator } = await import('./resume/scanCheckpointCoordinator.js');
+
+      data.scanCheckpoint = new ScanCheckpointCoordinator(
+        configuration,
+        data.checkpointProgressTracker,
+        data.scanDiscovery,
+        restoredCheckpoint?.checkpointMetadata.outcomeCount,
+        restoredCheckpoint?.referencedAssetFiles,
+        restoredCheckpoint?.checkpointMetadata.checkpointId,
+      );
+
+      consoleLogger.info(
+        `Checkpointed scan ${restoredCheckpoint ? 'restored' : 'initialized'}: scanId=${configuration.scanId}, ` +
+        `scanner=${configuration.scanOptions.scanner}, maxPages=${configuration.scanOptions.maxpages}, ` +
+        `checkpointEveryOutcomes=${configuration.checkpointEveryOutcomes}, checkpointDirectory=${configuration.checkpoint.directory}.`,
+      );
+
+      consoleLogger.info(
+        `Checkpoint storage ready: scanId=${configuration.scanId}, configurationPath=${configurationPath}, ` +
+        `sharedAssetsDirectory=${data.checkpointProgressTracker.sharedAssetsDirectory}, ` +
+        `temporaryScanStateDirectory=${temporaryScanStateDirectory}, progressDatabasePath=${path.join(temporaryScanStateDirectory, 'progress.sqlite')}, ` +
+        `discoveryStorageDirectory=${data.scanDiscovery.storageDirectory}, discoveryStatePath=${data.scanDiscovery.statePath}.`,
+      );
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+
+      consoleLogger.error(`Error initializing scan state: ${errorMessage}`);
+
+      await data.scanDiscovery?.close();
+      data.checkpointProgressTracker?.close();
+      await cleanUpAndExit(1, data.randomToken);
+      return;
+    }
+  }
+
   printMessage([`Oobee version: ${appVersion}`, 'Starting scan...'], messageOptions);
   consoleLogger.info(`Oobee version: ${appVersion}`);
 
-  await combineRun(data, screenToScan);
+  try {
+    await combineRun(data, screenToScan);
+    if (data.checkpointProgressTracker && resumeRequest) {
+      const counts = { pending: 0, in_progress: 0, scanned: 0, failed: 0, excluded: 0 };
+      for (const page of data.checkpointProgressTracker.getPages()) counts[page.status]++;
+      const scanId = resumeRequest.mode === ResumeScanRequestMode.StartNewScan ? resumeRequest.scanId : restoredCheckpoint?.configuration.scanId;
+      consoleLogger.info(
+        `Checkpointed scan finished: scanId=${scanId}, ` +
+        `scanned=${counts.scanned}, failed=${counts.failed}, pending=${counts.pending}, interrupted=${counts.in_progress}, ` +
+        `excluded=${counts.excluded}, remainingPageAllowance=${Math.max(0, data.maxRequestsPerCrawl - counts.scanned)}, ` +
+        `activeScanDurationMs=${data.checkpointProgressTracker.getActiveScanDurationMs()}, ` +
+        `reportDirectory=${getStoragePath(data.randomToken)}.`,
+      );
+    }
+  } finally {
+    try {
+      await data.scanCheckpoint?.waitForPublication();
+    } finally {
+      try {
+        await data.scanDiscovery?.close();
+      } finally {
+        data.checkpointProgressTracker?.close();
+      }
+    }
+  }
 
   return getStoragePath(data.randomToken);
 };
@@ -321,9 +507,65 @@ const optionsAnswer: Answers = {
   generateJsonFiles: options.generateJsonFiles,
   scanDuration: options.scanDuration,
   lang: getLanguage(),
+  websiteTag: options.websiteTag,
 };
 
-await scanInit(optionsAnswer);
-cleanUpAndExit(0);
+if (resumeRequest?.mode === ResumeScanRequestMode.ResumeScan) {
+  try {
+    const { loadLocalCheckpoint } = await import('./resume/restoreLocalCheckpoint.js');
+
+    const restoredCheckpoint = await loadLocalCheckpoint(resumeRequest.checkpoint.directory);
+
+    validateResumeScanOptions(
+      options as ResumeCliArgs,
+      restoredCheckpoint.configuration,
+    );
+
+    const savedSuccessfulPages = restoredCheckpoint.checkpointMetadata.pages.scanned;
+    const successfulPageLimit = restoredCheckpoint.configuration.scanOptions.maxpages;
+
+    if (savedSuccessfulPages >= successfulPageLimit) {
+      printMessage(
+        [
+          `Scan ${restoredCheckpoint.configuration.scanId} has already reached its successful-page limit ` +
+            `(${savedSuccessfulPages}/${successfulPageLimit}). Regenerating reports from saved findings; no pages will be scanned.`,
+        ],
+        messageOptions,
+      );
+
+      const { generateReportsFromCheckpoint } = await import('./resume/generateReportsFromCheckpoint.js');
+
+      await generateReportsFromCheckpoint(
+        restoredCheckpoint,
+        options.exportDirectory,
+        options.nameEmail,
+      );
+
+      await cleanUpAndExit(0);
+    } else {
+      const scanAnswers = {
+        ...restoredCheckpoint.configuration.scanOptions,
+        url: restoredCheckpoint.configuration.entryUrl,
+        nameEmail: options.nameEmail,
+        exportDirectory:
+          options.exportDirectory ?? restoredCheckpoint.configuration.scanOptions.exportDirectory,
+      } as Answers;
+
+      if (scanAnswers.websiteTag) {
+        process.env.OOBEE_TAGGED_WEBSITE = scanAnswers.websiteTag;
+      }
+
+      await scanInit(scanAnswers, restoredCheckpoint);
+      cleanUpAndExit(0);
+    }
+  } catch (error) {
+    consoleLogger.error(error instanceof Error ? error.message : String(error));
+
+    await cleanUpAndExit(1);
+  }
+} else {
+  await scanInit(optionsAnswer);
+  cleanUpAndExit(0);
+}
 
 export default options;

@@ -1,6 +1,6 @@
 import { Options } from 'yargs';
 import printMessage from '../printMessage.js';
-import { BrowserTypes, RuleFlags, ScannerTypes } from './constants.js';
+import { BrowserTypes, FileTypes, RuleFlags, ScannerTypes } from './constants.js';
 import { cleanUpAndExit, isTelemetryDisabled } from '../utils.js';
 import { SUPPORTED_LANGUAGES, isSupportedLanguage, normalizeLanguage } from '../i18n/index.js';
 import { tc } from '../i18n/cliText.js';
@@ -20,7 +20,7 @@ export const cliOptions: { [key: string]: Options } = {
   c: {
     alias: 'scanner',
     describe:
-      'Type of scan, 1) sitemap, 2) website crawl, 3) custom flow, 4) intelligent 5) local file',
+      'Type of scan, 1) sitemap, 2) website crawl, 3) custom flow, 4) intelligent, 5) local file',
     requiresArg: true,
     coerce: option => {
       const choices = ['sitemap', 'website', 'custom', 'intelligent', 'localfile'];
@@ -208,10 +208,10 @@ export const cliOptions: { [key: string]: Options } = {
     alias: 'fileTypes',
     describe: 'File types to include in the scan. Defaults to html-only.',
     type: 'string',
-    choices: ['all', 'pdf-only', 'html-only'],
+    choices: [FileTypes.All, FileTypes.PdfOnly, FileTypes.HtmlOnly],
     demandOption: false,
     requiresArg: true,
-    default: 'html-only',
+    default: FileTypes.HtmlOnly,
   },
   x: {
     alias: 'blacklistedPatternsFilename',
@@ -370,6 +370,16 @@ To obtain the JSON files, you need to base64-decode the file followed by gunzip.
     type: 'string',
     requiresArg: true,
     demandOption: false,
+  },
+  'checkpoint-dir': {
+    type: 'string',
+    requiresArg: true,
+    describe: 'Local checkpoint location or scan results folder; use the original -c scanner with an existing checkpoint to resume. auto saves inside a new scan\'s results folder. Download cloud checkpoints locally before resuming',
+  },
+  'checkpoint-every-outcomes': {
+    type: 'number',
+    requiresArg: true,
+    describe: 'New scan checkpoint interval in page outcomes (default: 20)',
   },
 };
 

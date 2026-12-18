@@ -135,8 +135,9 @@ const combineRun = async (details: Data, deviceToScan: string) => {
     ? new URL(entryUrl)
     : new URL(pathToFileURL(entryUrl));
 
+  envDetails.checkpointProgressTracker?.startScanTimer();
   const scanDetails = {
-    startTime: new Date(),
+    startTime: envDetails.checkpointProgressTracker?.getScanStartedAt() ?? new Date(),
     endTime: new Date(),
     crawlType: type,
     requestUrl: finalUrl,
@@ -229,6 +230,9 @@ const combineRun = async (details: Data, deviceToScan: string) => {
         userUrl: url,
         scanDuration: effectiveScanDuration,
         ruleset,
+        checkpointProgressTracker: envDetails.checkpointProgressTracker,
+        scanDiscovery: envDetails.scanDiscovery,
+        scanCheckpoint: envDetails.scanCheckpoint,
       });
       urlsCrawledObj = sitemapResult.urlsCrawled;
       durationExceeded = sitemapResult.durationExceeded;
@@ -251,6 +255,9 @@ const combineRun = async (details: Data, deviceToScan: string) => {
         strategy,
         scanDuration: effectiveScanDuration,
         ruleset,
+        checkpointProgressTracker: envDetails.checkpointProgressTracker,
+        scanDiscovery: envDetails.scanDiscovery,
+        scanCheckpoint: envDetails.scanCheckpoint,
       });
       if (localFileResult) {
         if ('urlsCrawled' in localFileResult) {
@@ -281,6 +288,9 @@ const combineRun = async (details: Data, deviceToScan: string) => {
         safeMode,
         effectiveScanDuration,
         ruleset,
+        envDetails.checkpointProgressTracker,
+        envDetails.scanDiscovery,
+        envDetails.scanCheckpoint,
       );
       urlsCrawledObj = intelligentResult.urlsCrawled;
       durationExceeded = intelligentResult.durationExceeded;
@@ -305,6 +315,9 @@ const combineRun = async (details: Data, deviceToScan: string) => {
         scanDuration: effectiveScanDuration,
         safeMode,
         ruleset,
+        checkpointProgressTracker: envDetails.checkpointProgressTracker,
+        scanDiscovery: envDetails.scanDiscovery,
+        scanCheckpoint: envDetails.scanCheckpoint,
       });
       urlsCrawledObj = websiteResult.urlsCrawled;
       durationExceeded = websiteResult.durationExceeded;
@@ -316,13 +329,14 @@ const combineRun = async (details: Data, deviceToScan: string) => {
   }
 
   scanDetails.endTime = new Date();
+  envDetails.checkpointProgressTracker?.stopScanTimer();
   scanDetails.urlsCrawled = urlsCrawledObj;
 
   if (scanDetails.urlsCrawled) {
     if (scanDetails.urlsCrawled.scanned.length > 0) {
       await createAndUpdateResultsFolders(randomToken);
       try {
-        await writeManifest(randomToken);
+        if (!envDetails.checkpointProgressTracker) await writeManifest(randomToken);
       } finally {
         resetCaptureEntries();
       }
@@ -347,6 +361,7 @@ const combineRun = async (details: Data, deviceToScan: string) => {
         zip,
         generateJsonFiles,
         browser,
+        envDetails.checkpointProgressTracker,
       );
       // Upload results to S3 if environment variables are set
       if (isS3UploadEnabled()) {

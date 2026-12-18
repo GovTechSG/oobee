@@ -5,6 +5,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -97,6 +98,7 @@ describe('dist/cli.js --help', () => {
     for (const lang of SUPPORTED_LANGUAGES) {
       const r = run({}, ['--lang', lang, '--help']);
       assert.equal(r.status, 0, `${lang}: ${r.stderr}`);
+      assert.doesNotMatch(r.stdout, /--resume-preview|--checkpoint-s3|--scan-id/);
       assert.ok(widest(r.stdout) <= 80, `${lang}: widest line is ${widest(r.stdout)} columns`);
     }
   });
@@ -105,10 +107,112 @@ describe('dist/cli.js --help', () => {
     assert.match(run({ LANG: 'ja_JP.UTF-8' }, ['--lang', 'en', '--help']).stdout, /^Oobee version: /);
   });
 
-  test('yargs built-in errors are localised too', () => {
+  test('ordinary scans require a URL; real resume loads its checkpoint without a URL', t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'oobee-cli-resume-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const checkpointDirectory = path.join(directory, 'missing-checkpoint');
+    for (const [lang, message] of [
+      ['en', /Missing required argument: u/],
+      ['ja', /必須の引数が見つかりません: u/],
+    ]) {
+      const missing = run({}, ['--lang', lang, '-c', 'website']);
+      assert.notEqual(missing.status, 0);
+      assert.match(missing.stderr, message);
+      const resume = run({ OOBEE_VERBOSE: 'true', OOBEE_LOGS_PATH: directory }, [
+        '--lang', lang, '-c', 'website', '--checkpoint-dir', checkpointDirectory,
+      ]);
+      assert.equal(resume.status, 1, resume.stderr);
+      const output = resume.stdout + resume.stderr;
+      assert.match(output, /ENOENT.*latest\.json/);
+      assert.doesNotMatch(output, message);
+      assert.doesNotMatch(output, /Hello world|resume\.preview/);
+    }
+    assert.equal(fs.existsSync(checkpointDirectory), false);
+  });
+
+  test('resume errors are visible in quiet mode and verbose mode adds diagnostics', t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'oobee-cli-error-logging-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const checkpointDirectory = path.join(directory, 'missing-checkpoint');
+    for (const verbose of [undefined, 'false', '0', 'true', '1']) {
+      const result = run({ OOBEE_LOGS_PATH: directory,
+        ...(verbose !== undefined && { OOBEE_VERBOSE: verbose }) }, [
+        '-c', 'website', '--checkpoint-dir', checkpointDirectory,
+      ]);
+      assert.equal(result.status, 1, result.stderr);
+      const entries = (result.stdout + '\n' + result.stderr).split('\n').flatMap(line => {
+        try { return [JSON.parse(line)]; } catch { return []; }
+      });
+      const errors = entries.filter(entry => entry.level === 'error');
+      assert.equal(errors.length, 1, result.stdout + result.stderr);
+      assert.match(errors[0].message, /ENOENT.*latest\.json/);
+      assert.match(result.stderr, /ENOENT.*latest\.json/);
+      const details = entries.filter(entry => entry.level === 'info');
+      if (verbose === 'true' || verbose === '1') {
+        assert.ok(details.some(entry => entry.message.startsWith('Logger writing to:')), result.stdout);
+      } else {
+        assert.deepEqual(details, []);
+        assert.doesNotMatch(result.stdout + result.stderr, /crawling::|details:|Logger writing to:/);
+      }
+    }
+    assert.equal(fs.existsSync(checkpointDirectory), false);
+  });
+
+  test('removed resume inputs are rejected before accessing checkpoints', t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'oobee-cli-removed-inputs-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const checkpointDirectory = path.join(directory, 'missing-checkpoint');
+    for (const [option, values] of [['resume-preview', []], ['scan-id', ['job-123']]]) {
+      for (const lang of SUPPORTED_LANGUAGES) {
+        const result = run({}, [
+          '--lang', lang, '-c', 'website', `--${option}`, ...values, '--checkpoint-dir', checkpointDirectory,
+        ]);
+        assert.equal(result.status, 1, result.stderr);
+        assert.ok(result.stderr.includes(option), result.stderr);
+        assert.doesNotMatch(result.stdout + result.stderr, /Hello world|resume\.preview|ENOENT/);
+      }
+    }
+    assert.equal(fs.existsSync(checkpointDirectory), false);
+  });
+
+  test('resume requires its original scanner and rejects the removed resume scanner values', t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'oobee-cli-original-scanner-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const missing = run({}, ['--checkpoint-dir', directory]);
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /Missing required argument: c/);
+    for (const scanner of ['6', 'resume']) {
+      const result = run({ OOBEE_LOGS_PATH: directory }, ['-c', scanner, '--checkpoint-dir', directory]);
+      assert.equal(result.status, 1);
+      assert.match(result.stdout + result.stderr, /Invalid option:/);
+      assert.doesNotMatch(result.stdout + result.stderr, /ENOENT.*latest\.json|Starting scan/);
+    }
+  });
+
+  test('the removed S3 option is rejected and local-directory errors explain cloud handoff', t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'oobee-cli-s3-option-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const checkpointDirectory = path.join(directory, 'missing-checkpoint');
+    for (const lang of SUPPORTED_LANGUAGES) {
+      const remote = run({}, [
+        '--lang', lang, '-c', 'website', '--checkpoint-dir', checkpointDirectory,
+        '--checkpoint-s3', 's3://bucket/scan-001',
+      ]);
+      assert.equal(remote.status, 1, remote.stderr);
+      assert.match(remote.stderr, /checkpoint-s3/);
+      assert.doesNotMatch(remote.stdout + remote.stderr, /ENOENT|not implemented/);
+      const uri = run({}, ['--lang', lang, '-c', 'website', '--checkpoint-dir', 's3://bucket/scan-001']);
+      assert.equal(uri.status, 1, uri.stderr);
+      assert.match(uri.stderr, /local directory.*Download S3 checkpoints through your wrapper/);
+      assert.doesNotMatch(uri.stdout + uri.stderr, /ENOENT|not implemented/);
+    }
+    assert.equal(fs.existsSync(checkpointDirectory), false);
+  });
+
+  test('new scans still require scanner and URL with localized errors', () => {
     const r = run({ LANG: 'ja_JP.UTF-8' }, []);
     assert.notEqual(r.status, 0);
-    assert.match(r.stderr, /必須の引数が見つかりません: c, u/);
+    assert.match(r.stderr, /必須の引数が見つかりません: c(?:\n|$)/);
   });
 });
 

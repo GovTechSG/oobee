@@ -20,6 +20,9 @@ const worker = `
   import dns from 'node:dns/promises';
   import { chromium } from 'playwright';
   const config = JSON.parse(process.env.OOBEE_REDIRECT_CASE);
+  let suppressedNavigationResponses = 0;
+  let checkpointPauseRequested = false;
+  const checkpointPauses = [];
   const load = p => import(pathToFileURL(path.resolve('dist', p)).href);
   if (!config.live) {
     const lookup = dns.lookup;
@@ -29,6 +32,42 @@ const worker = `
     const launch = chromium.launchPersistentContext.bind(chromium);
     chromium.launchPersistentContext = async (...args) => {
       const context = await launch(...args);
+      if (config.checkpointDrain) {
+        context.on('page', page => {
+          const query = page.$$.bind(page);
+          page.$$ = async (...args) => {
+            // Hold the seed's post-scan click discovery until checkpoint pause starts.
+            // Other handlers can run: accepting outcome 2 must request the pause,
+            // without waiting for the seed's discovery to finish first.
+            if (page.url() === config.url && !checkpointPauseRequested) {
+              const deadline = Date.now() + 30_000;
+              while (!checkpointPauseRequested && Date.now() < deadline) {
+                await new Promise(resolve => setTimeout(resolve, 20));
+              }
+              if (!checkpointPauseRequested) throw new Error('Checkpoint pause was never requested');
+            }
+            return query(...args);
+          };
+        });
+      }
+      if (config.missingNavigationResponse) {
+        context.on('page', page => {
+          if (config.missingNavigationResponse === 'always') {
+            const on = page.on.bind(page);
+            page.on = (event, listener) => event === 'response' ? page : on(event, listener);
+          }
+          const goto = page.goto.bind(page);
+          page.goto = async (...navigationArgs) => {
+            const response = await goto(...navigationArgs);
+            if (navigationArgs[0] === config.url &&
+              (config.missingNavigationResponse === 'always' || suppressedNavigationResponses === 0)) {
+              suppressedNavigationResponses++;
+              return null;
+            }
+            return response;
+          };
+        });
+      }
       await context.route('**/*', route => {
         const url = route.request().url();
         if (config.routes?.[url]) return route.fulfill(config.routes[url]);
@@ -56,19 +95,83 @@ const worker = `
   const crawl = config.domain ? crawlDomain : config.sitemapDefaults || config.remote ? crawlSitemap : crawlLocalFile;
   constants.exportDirectory = path.join(config.dir, 'results');
   process.env.CRAWLEE_STORAGE_DIR = constants.exportDirectory;
+  let checkpointProgressTracker;
+  let scanDiscovery;
+  let scanCheckpoint;
+  if (config.trackProgress) {
+    const { CheckpointScanPageProgressTracker } = await load('resume/checkpointScanPageProgressTracker.js');
+    checkpointProgressTracker = await CheckpointScanPageProgressTracker.open('discovery-test', path.join(config.dir, 'temporary-scan-state'), config.dir);
+    const { ScanDiscoveryQueue } = await load('resume/pageDiscovery/scanDiscoveryQueue.js');
+    scanDiscovery = await ScanDiscoveryQueue.open('discovery-test', path.join(config.dir, 'temporary-scan-state'), config.domain ? 'crawlDomain' : 'crawlSitemap');
+    if (config.checkpointDrain) {
+      const { ScanCheckpointCoordinator } = await load('resume/scanCheckpointCoordinator.js');
+      scanCheckpoint = new ScanCheckpointCoordinator({
+        schemaVersion: 1, scanId: 'discovery-test',
+        checkpoint: { kind: 'local', directory: config.dir },
+        checkpointEveryOutcomes: 2,
+        entryUrl: config.url,
+        scanOptions: { scanner: 'Website', maxpages: config.maxPages, fileTypes: FileTypes.HtmlOnly },
+      }, checkpointProgressTracker, scanDiscovery);
+      const record = scanCheckpoint.recordOutcome.bind(scanCheckpoint);
+      const observedPools = new WeakSet();
+      scanCheckpoint.recordOutcome = (pool, canResume) => {
+        if (!observedPools.has(pool)) {
+          observedPools.add(pool);
+          const pause = pool.pause.bind(pool);
+          pool.pause = async () => {
+            checkpointPauseRequested = true;
+            const observation = {
+              acceptedAtPause: checkpointProgressTracker.getPages().filter(page => page.status === 'scanned').length,
+              activeAtPause: pool.currentConcurrency,
+              maxConcurrencyAtPause: pool.maxConcurrency,
+            };
+            checkpointPauses.push(observation);
+            await pause();
+            observation.activeAfterDrain = pool.currentConcurrency;
+          };
+        }
+        record(pool, canResume);
+      };
+    }
+    if (config.duplicateResumeRequests) {
+      // A previous 403 can leave both the original request and its retry record.
+      checkpointProgressTracker.recordFailure(config.url, 403, 'Previous attempt was forbidden');
+      await scanDiscovery.queue.addRequest({ url: config.url, label: config.url });
+      await scanDiscovery.queue.addRequest({
+        url: config.url, label: config.url, uniqueKey: 'ratelimit_' + config.url,
+        userData: { rateLimitRetried: true },
+      });
+    }
+  }
   const { urlsCrawled } = await crawl({
-    ...(config.domain ? { url: config.url, safeMode: true } : config.sitemapDefaults || config.remote
+    ...(config.domain ? { url: config.url, safeMode: !config.checkpointDrain } : config.sitemapDefaults || config.remote
       ? { sitemapUrl: config.sitemap, crawledFromLocalFile: !config.remote }
       : { url: config.sitemap }),
     randomToken: 'redirect-test', host: '',
     viewportSettings: { playwrightDeviceDetailsObject: { viewport: { width: 1280, height: 720 } } },
-    maxRequestsPerCrawl: 10, browser: process.env.OOBEE_REDIRECT_TEST_BROWSER || 'chromium',
-    userDataDirectory: path.join(config.dir, 'profile'), specifiedMaxConcurrency: 1,
+    maxRequestsPerCrawl: config.maxPages || 10, browser: process.env.OOBEE_REDIRECT_TEST_BROWSER || 'chromium',
+    userDataDirectory: path.join(config.dir, 'profile'), specifiedMaxConcurrency: config.concurrency || 1,
     fileTypes: FileTypes.HtmlOnly, blacklistedPatterns: [],
     includeScreenshots: false, extraHTTPHeaders: {},
     ...(config.strategy && { strategy: config.strategy }),
+    ...(checkpointProgressTracker && { checkpointProgressTracker }),
+    ...(scanDiscovery && { scanDiscovery }),
+    ...(scanCheckpoint && { scanCheckpoint }),
   });
-  fs.writeFileSync(path.join(config.dir, 'outcome.json'), JSON.stringify(urlsCrawled));
+  fs.writeFileSync(path.join(config.dir, 'outcome.json'), JSON.stringify({
+    ...urlsCrawled,
+    ...(config.missingNavigationResponse && { suppressedNavigationResponses }),
+    ...(checkpointProgressTracker && { progress: checkpointProgressTracker.getPages() }),
+    ...(scanDiscovery && { discovery: JSON.parse(fs.readFileSync(scanDiscovery.statePath, 'utf8')) }),
+    ...(scanCheckpoint && {
+      checkpointPauses,
+      checkpoints: fs.readdirSync(path.join(config.dir, 'checkpoint.snapshots'))
+        .filter(name => !name.startsWith('.'))
+        .map(name => JSON.parse(fs.readFileSync(path.join(config.dir, 'checkpoint.snapshots', name, 'checkpoint.json'), 'utf8'))),
+    }),
+  }));
+  await scanDiscovery?.close();
+  checkpointProgressTracker?.close();
   // Crawlee's shared local proxy keeps the worker alive after run() resolves.
   process.exit(0);
 `;
@@ -176,6 +279,32 @@ for (const strategy of [undefined, 'same-hostname', 'all']) {
 
 // Remote sitemap index whose children and pages span a sibling host and an unrelated domain.
 const page = title => ({ contentType: 'text/html', body: `<!doctype html><html lang="en"><title>${title}</title><main><h1>${title}</h1></main></html>` });
+
+test('website checkpoints pause at the outcome threshold before slow discovery and drain concurrent work', async () => {
+  const url = 'https://drain.example.test/page-1';
+  const urls = Array.from({ length: 15 }, (_, index) => 'https://drain.example.test/page-' + (index + 1));
+  const routes = Object.fromEntries(urls.map((url, index) => [url, page('Page ' + (index + 1))]));
+  routes[url].body += urls.slice(1).map(url => '<a href="' + url + '">Next page</a>').join('');
+  const result = await crawl({
+    url, routes, domain: true, trackProgress: true, checkpointDrain: true,
+    maxPages: 15, concurrency: 10,
+  });
+  assert.equal(result.scanned.length, 15);
+  assert.ok(result.checkpointPauses.length > 0);
+  assert.equal(result.checkpointPauses[0].acceptedAtPause, 2,
+    'Accepting the second result must request pause before further discovery');
+  assert.ok(result.checkpointPauses[0].activeAtPause > 1);
+  assert.ok(result.checkpointPauses.every(pause => pause.maxConcurrencyAtPause === 2),
+    'Requested concurrency 10 must be capped to the checkpoint interval of 2');
+  assert.ok(result.checkpointPauses.every(pause => pause.activeAfterDrain === 0));
+  const periodic = result.checkpoints.filter(checkpoint => checkpoint.reason === 'periodic')
+    .sort((a, b) => a.outcomeCount - b.outcomeCount);
+  assert.ok(periodic.length > 0);
+  assert.ok(periodic[0].outcomeCount >= 2 && periodic[0].outcomeCount < 15,
+    'Publish drained progress before the full 15-page budget is consumed');
+  assert.equal(periodic[0].findingsCount, periodic[0].pages.scanned);
+  assert.equal(periodic[0].pages.in_progress, 0);
+});
 const urlset = urls => ({ contentType: 'application/xml', body: `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.map(u => `<url><loc>${u}</loc></url>`).join('')}</urlset>` });
 const remoteIndex = 'https://proxy.example.test/sitemap.xml';
 const remotePages = ['https://proxy.example.test/a', 'https://site.example.test/b', 'https://unrelated.test/c', 'https://unrelated.test/d'];
@@ -236,7 +365,158 @@ for (const strategy of [undefined, 'same-hostname']) {
   });
 }
 
+test('website resume accepts a successful URL only once when restored retry records run concurrently', async () => {
+  const result = await crawl({
+    url: proxy, domain: true, trackProgress: true, duplicateResumeRequests: true,
+    concurrency: 2, maxPages: 3,
+    routes: { [proxy]: page('Concurrent resumed page') },
+  });
+  assert.equal(result.progress.filter(page => page.status === 'scanned').length, 1);
+  assert.equal(result.scanned.length, 1, 'Duplicate requests must not claim two successful-page slots');
+  assert.equal(result.scanned[0].url, proxy);
+});
+
+test('website progress uses the observed document response when navigation returns no response', async () => {
+  const result = await crawl({
+    url: proxy, domain: true, trackProgress: true, missingNavigationResponse: true,
+    routes: { [proxy]: { ...page('HTTP error fixture'), status: 529 } },
+  });
+  assert.equal(result.suppressedNavigationResponses, 1);
+  assert.equal(result.scanned.length, 0, 'Missing HTTP response must never become a successful scan');
+  assert.equal(result.progress[0].status, 'failed');
+  assert.equal(result.progress[0].http_status, 529);
+  assert.equal(result.progress[0].attempts, 1, 'Observed HTTP status needs no navigation retry');
+});
+
+test('website progress keeps an unavailable HTTP response failed for a later resume', async () => {
+  const result = await crawl({
+    url: proxy, domain: true, trackProgress: true, missingNavigationResponse: 'always',
+    routes: { [proxy]: { ...page('HTTP error fixture'), status: 529 } },
+  });
+  assert.equal(result.suppressedNavigationResponses, 1);
+  assert.equal(result.scanned.length, 0);
+  assert.equal(result.progress[0].status, 'failed');
+  assert.equal(result.progress[0].http_status, 0, 'Unavailable HTTP status must remain unknown');
+  assert.equal(result.progress[0].findings_file, null);
+  assert.match(result.progress[0].reason, /Missing HTTP navigation response/);
+});
+
+for (const strategy of ['same-domain', 'same-hostname']) {
+  test(`website progress: ${strategy} records accepted URLs after scope filtering`, async () => {
+    // Discover all links from the seed, then stop after one more successful page.
+    const internalUrls = Array.from({ length: strategy === 'same-domain' ? 1001 : 2 },
+      (_, index) => `https://proxy.example.test/pending-${index}`);
+    const externalUrl = 'https://unrelated.test/external';
+    const excludedUrl = 'mailto:ignored@example.test';
+    const links = [...internalUrls, internalUrls[0], proxy, destination, externalUrl, excludedUrl];
+    const result = await crawl({
+      url: proxy, domain: true, trackProgress: true, maxPages: 2, strategy,
+      routes: {
+        [proxy]: {
+          contentType: 'text/html',
+          body: '<!doctype html><html lang="en"><title>Discovery fixture</title><main><h1>Discovery</h1><div hidden>' +
+            links.map(url => `<a href="${url}">Discovered link</a>`).join('') + '</div></main></html>',
+        },
+        [internalUrls[0]]: page('Second scanned page'),
+      },
+    });
+    assert.deepEqual(result.scanned.map(page => page.url).sort(), [proxy, internalUrls[0]].sort());
+    const scannedUrls = new Set(result.scanned.map(page => page.url));
+    const expectedUrls = [proxy, ...internalUrls, ...(strategy === 'same-domain' ? [destination] : [])];
+    assert.deepEqual(result.progress.map(page => page.url).sort(), expectedUrls.sort());
+    const queueState = result.discovery.queues[0];
+    assert.deepEqual(queueState.requests.map(item => item.request.url).sort(), expectedUrls.sort());
+    assert.equal(queueState.totalRequests, expectedUrls.length);
+    assert.ok(queueState.pendingRequests > 0);
+    const seedRequest = queueState.requests.find(item => item.request.url === proxy);
+    assert.equal(seedRequest.request.userData.oobeeDiscoveryComplete, true);
+    for (const item of queueState.requests) {
+      if (item.state === 'handled') assert.ok(item.request.handledAt);
+      else assert.equal(item.request.handledAt, undefined);
+    }
+    for (const page of result.progress) {
+      assert.equal(page.status, scannedUrls.has(page.url) ? 'scanned' : 'pending');
+      assert.equal(page.attempts, scannedUrls.has(page.url) ? 1 : 0);
+      if (page.status === 'pending') {
+        assert.equal(page.http_status, null);
+        assert.equal(page.findings_file, null);
+      }
+    }
+  });
+}
+
 const liveUrls = JSON.parse(process.env.OOBEE_REDIRECT_TEST_URLS || '[]');
+
+test('tracked sitemap uses the observed document response when goto returns null', async () => {
+  const result = await crawl({
+    url: proxy,
+    remote: true,
+    trackProgress: true,
+    missingNavigationResponse: true,
+    routes: {
+      [proxy]: {
+        ...page('HTTP error fixture'),
+        status: 529
+      }
+    },
+  });
+
+  assert.equal(result.suppressedNavigationResponses, 1);
+  assert.equal(result.scanned.length, 0);
+  assert.equal(result.progress[0].status, 'failed');
+  assert.equal(result.progress[0].http_status, 529);
+});
+
+test('tracked sitemap keeps a wholly unavailable response eligible for a later resume', async () => {
+  const result = await crawl({
+    url: proxy,
+    remote: true,
+    trackProgress: true,
+    missingNavigationResponse: 'always',
+    routes: {
+      [proxy]: page('Unknown response fixture')
+    },
+  });
+
+  assert.equal(result.scanned.length, 0);
+  assert.equal(result.progress[0].status, 'failed');
+  assert.equal(result.progress[0].http_status, 0);
+  assert.equal(result.progress[0].findings_file, null);
+  assert.match(result.progress[0].reason, /Missing HTTP navigation response/);
+});
+
+test('tracked sitemap accepts concurrent restored retry records for a URL only once', async () => {
+  const result = await crawl({
+    url: proxy,
+    remote: true,
+    trackProgress: true,
+    duplicateResumeRequests: true,
+    concurrency: 2,
+    maxPages: 3,
+    routes: {
+      [proxy]: page('Concurrent sitemap page')
+    },
+  });
+
+  assert.equal(result.scanned.length, 1);
+  assert.equal(result.progress.filter(page => page.status === 'scanned').length, 1);
+  assert.equal(result.discovery.queues[0].name, 'crawlSitemap');
+});
+
+for (const [description, url] of [
+  ['unsupported document', 'https://proxy.example.test/image.png'],
+  ['metadata target', 'http://169.254.169.254/latest/meta-data/'],
+]) {
+  test(`tracked sitemap records an early ${description} exclusion without findings`, async () => {
+    const result = await crawl({ url, remote: true, trackProgress: true });
+    assert.equal(result.scanned.length, 0);
+    assert.equal(result.progress.length, 1);
+    assert.equal(result.progress[0].url, url);
+    assert.equal(result.progress[0].status, 'excluded');
+    assert.equal(result.progress[0].findings_file, null);
+  });
+}
+
 test('live proxy URLs follow sibling-host redirects', { skip: !liveUrls.length }, async () => {
   for (const url of liveUrls) {
     const result = await crawl({ url, live: true });
