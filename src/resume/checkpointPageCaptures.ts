@@ -16,98 +16,146 @@ const captureFileLocations = {
   mobileComputedStyles: [PageCaptureSubdirectories.MobileComputedStyles, 'json'],
 } as const;
 
+type CaptureFileField = keyof typeof captureFileLocations;
+
+const captureFileFields = Object.keys(captureFileLocations) as CaptureFileField[];
+
 /** Content-based names prevent later attempts from overwriting retained captures. */
 export async function retainPageCapture(
-  entry: PageCaptureEntry,
+  pageCaptureEntry: PageCaptureEntry,
   sourceDirectory: string,
   destinationDirectory: string,
 ): Promise<PageCaptureEntry> {
-  const retained = structuredClone(entry);
-  for (const field of Object.keys(captureFileLocations) as (keyof typeof captureFileLocations)[]) {
-    const originalPath = entry[field];
-    if (originalPath === undefined) continue;
-    const [folder, extension] = captureFileLocations[field];
+  const retainedPageCapture = structuredClone(pageCaptureEntry);
+
+  for (const captureField of captureFileFields) {
+    const originalCapturePath = pageCaptureEntry[captureField];
+
+    if (originalCapturePath === undefined) {
+      continue;
+    }
+
+    const [folder, extension] = captureFileLocations[captureField];
     const captureDirectory = `${PageCaptureRootDirectory}/${folder}/`;
     const isValidSourcePath =
-      typeof originalPath === 'string' &&
-      originalPath.startsWith(captureDirectory) &&
+      typeof originalCapturePath === 'string' &&
+      originalCapturePath.startsWith(captureDirectory) &&
       new RegExp(`^[a-zA-Z0-9_.-]+\\.${extension}$`).test(
-        originalPath.slice(captureDirectory.length),
+        originalCapturePath.slice(captureDirectory.length),
       );
-    if (!isValidSourcePath) throw new Error(`Invalid page capture reference: ${originalPath}`);
 
-    const content = await readCheckpointAsset(sourceDirectory, originalPath);
-    const digest = createHash('sha256').update(content).digest('hex');
-    const retainedPath = `${captureDirectory}${digest}.${extension}`;
-    await writeCheckpointAsset(destinationDirectory, retainedPath, content);
-    retained[field] = retainedPath;
+    if (!isValidSourcePath) {
+      throw new Error(`Invalid page capture reference: ${originalCapturePath}`);
+    }
+
+    const captureContent = await readCheckpointAsset(sourceDirectory, originalCapturePath);
+    const contentHash = createHash('sha256').update(captureContent).digest('hex');
+    const retainedCapturePath = `${captureDirectory}${contentHash}.${extension}`;
+
+    await writeCheckpointAsset(destinationDirectory, retainedCapturePath, captureContent);
+    retainedPageCapture[captureField] = retainedCapturePath;
   }
-  return retained;
+
+  return retainedPageCapture;
 }
 
 export function validatePageCaptureEntry(
   value: unknown,
   actualUrl: string,
 ): asserts value is PageCaptureEntry {
-  const entry = value as PageCaptureEntry;
-  const isValidEntry =
-    entry &&
-    entry.url === actualUrl &&
-    entry.hash === getUrlHash(actualUrl) &&
-    Array.isArray(entry.errors) &&
-    entry.errors.every(error => typeof error === 'string');
-  if (!isValidEntry) throw new Error(`Invalid saved page capture for ${actualUrl}`);
-  getPageCapturePaths(entry);
+  const pageCaptureEntry = value as PageCaptureEntry;
+  const isValidPageCaptureEntry =
+    pageCaptureEntry &&
+    pageCaptureEntry.url === actualUrl &&
+    pageCaptureEntry.hash === getUrlHash(actualUrl) &&
+    Array.isArray(pageCaptureEntry.errors) &&
+    pageCaptureEntry.errors.every(error => typeof error === 'string');
+
+  if (!isValidPageCaptureEntry) {
+    throw new Error(`Invalid saved page capture for ${actualUrl}`);
+  }
+
+  getPageCapturePaths(pageCaptureEntry);
 }
 
 /** Read only the files referenced by accepted page evaluations. */
-export function getPageCapturePaths(entry: PageCaptureEntry): string[] {
-  const files: string[] = [];
-  for (const field of Object.keys(captureFileLocations) as (keyof typeof captureFileLocations)[]) {
-    const file = entry[field];
-    if (file === undefined) continue;
-    const [folder, extension] = captureFileLocations[field];
+export function getPageCapturePaths(pageCaptureEntry: PageCaptureEntry): string[] {
+  const capturePaths: string[] = [];
+
+  for (const captureField of captureFileFields) {
+    const capturePath = pageCaptureEntry[captureField];
+
+    if (capturePath === undefined) {
+      continue;
+    }
+
+    const [folder, extension] = captureFileLocations[captureField];
     const captureDirectory = `${PageCaptureRootDirectory}/${folder}/`;
     const isValidSavedPath =
-      typeof file === 'string' &&
-      file.startsWith(captureDirectory) &&
-      new RegExp(`^[a-f0-9]{64}\\.${extension}$`).test(file.slice(captureDirectory.length));
-    if (!isValidSavedPath) throw new Error(`Invalid saved page capture reference: ${file}`);
-    files.push(file);
+      typeof capturePath === 'string' &&
+      capturePath.startsWith(captureDirectory) &&
+      new RegExp(`^[a-f0-9]{64}\\.${extension}$`).test(
+        capturePath.slice(captureDirectory.length),
+      );
+
+    if (!isValidSavedPath) {
+      throw new Error(`Invalid saved page capture reference: ${capturePath}`);
+    }
+
+    capturePaths.push(capturePath);
   }
-  return files;
+
+  return capturePaths;
 }
 
 /** Project capture paths for a report without changing the saved checkpoint entry. */
 export function prefixReportPageCapturePaths(
-  entry: PageCaptureEntry,
+  pageCaptureEntry: PageCaptureEntry,
   directory: string,
 ): PageCaptureEntry {
-  const reportEntry = structuredClone(entry);
-  for (const field of Object.keys(captureFileLocations) as (keyof typeof captureFileLocations)[]) {
-    if (entry[field]) reportEntry[field] = `${directory}/${entry[field]}`;
+  const reportPageCapture = structuredClone(pageCaptureEntry);
+
+  for (const captureField of captureFileFields) {
+    const capturePath = pageCaptureEntry[captureField];
+
+    if (capturePath) {
+      reportPageCapture[captureField] = `${directory}/${capturePath}`;
+    }
   }
-  return reportEntry;
+
+  return reportPageCapture;
 }
 
 export async function validatePageCaptures(
   directory: string,
-  entries: PageCaptureEntry[],
+  pageCaptureEntries: PageCaptureEntry[],
 ): Promise<void> {
-  for (const file of new Set(entries.flatMap(getPageCapturePaths))) {
-    await readCheckpointAsset(directory, file, path.parse(file).name);
+  const uniqueCapturePaths = new Set(pageCaptureEntries.flatMap(getPageCapturePaths));
+
+  for (const capturePath of uniqueCapturePaths) {
+    const expectedContentHash = path.parse(capturePath).name;
+
+    await readCheckpointAsset(directory, capturePath, expectedContentHash);
   }
 }
 
 export async function copyPageCaptures(
   sourceDirectory: string,
   destinationDirectory: string,
-  entries: PageCaptureEntry[],
+  pageCaptureEntries: PageCaptureEntry[],
 ): Promise<void> {
-  for (const file of new Set(entries.flatMap(getPageCapturePaths))) {
-    const content = await readCheckpointAsset(sourceDirectory, file, path.parse(file).name);
-    if (path.resolve(sourceDirectory, file) !== path.resolve(destinationDirectory, file)) {
-      await writeCheckpointAsset(destinationDirectory, file, content);
+  const uniqueCapturePaths = new Set(pageCaptureEntries.flatMap(getPageCapturePaths));
+
+  for (const capturePath of uniqueCapturePaths) {
+    const expectedContentHash = path.parse(capturePath).name;
+    const captureContent = await readCheckpointAsset(sourceDirectory, capturePath, expectedContentHash);
+    const isSameCaptureFile =
+      path.resolve(sourceDirectory, capturePath) === path.resolve(destinationDirectory, capturePath);
+
+    if (isSameCaptureFile) {
+      continue;
     }
+
+    await writeCheckpointAsset(destinationDirectory, capturePath, captureContent);
   }
 }
