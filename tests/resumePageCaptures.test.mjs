@@ -6,20 +6,20 @@ import path from 'node:path';
 import { writePageCapture } from './fixtures/pageCapture.mjs';
 
 process.env.OOBEE_DISABLE_TELEMETRY = '1';
-const { CheckpointProgressTracker } = await import('../dist/resume/checkpointProgressTracker.js');
-const { ScanDiscoveryQueue } = await import('../dist/resume/scanDiscoveryQueue.js');
+const { CheckpointScanPageProgressTracker } = await import('../dist/resume/checkpointScanPageProgressTracker.js');
+const { ScanDiscoveryQueue } = await import('../dist/resume/pageDiscovery/scanDiscoveryQueue.js');
 const { ScanCheckpointCoordinator } = await import('../dist/resume/scanCheckpointCoordinator.js');
 const { loadLocalCheckpoint, restoreLocalCheckpoint } =
   await import('../dist/resume/restoreLocalCheckpoint.js');
 const { getPageCapturePaths, validatePageCaptureEntry } =
-  await import('../dist/resume/checkpointPageCaptures.js');
+  await import('../dist/resume/pageCaptureFiles/checkpointHtmlPageAndFullScreenshotCaptures.js');
 
 async function fixture(t) {
   const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-resume-captures-'));
   const root = path.join(fixtureRoot, 'checkpoints');
   await fs.mkdir(root);
   const working = path.join(root, 'temporary-scan-state');
-  const progress = await CheckpointProgressTracker.open('captures', working, root);
+  const progress = await CheckpointScanPageProgressTracker.open('captures', working, root);
   const discovery = await ScanDiscoveryQueue.open('captures', working, 'crawlDomain');
   const url = 'https://example.com/page-1';
   const configuration = {

@@ -6,8 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { ScanCheckpointCoordinator } from '../dist/resume/scanCheckpointCoordinator.js';
-import { ScanDiscoveryQueue } from '../dist/resume/scanDiscoveryQueue.js';
-import { CheckpointProgressTracker } from '../dist/resume/checkpointProgressTracker.js';
+import { ScanDiscoveryQueue } from '../dist/resume/pageDiscovery/scanDiscoveryQueue.js';
+import { CheckpointScanPageProgressTracker } from '../dist/resume/checkpointScanPageProgressTracker.js';
 import { consoleLogger, logFormat } from '../dist/logs.js';
 import { copyPublishedCheckpoint } from './fixtures/copyPublishedCheckpoint.mjs';
 import { loadLocalCheckpoint } from '../dist/resume/restoreLocalCheckpoint.js';
@@ -18,7 +18,7 @@ async function fixture(t, interval = 2, intelligent = false) {
   const directory = path.join(fixtureRoot, 'checkpoints');
   await fs.mkdir(directory);
   const working = path.join(directory, 'temporary-scan-state');
-  const progress = await CheckpointProgressTracker.open('scan-001', working, directory);
+  const progress = await CheckpointScanPageProgressTracker.open('scan-001', working, directory);
   const discovery = await ScanDiscoveryQueue.open('scan-001', working, intelligent ? 'sitemap' : 'crawlDomain', intelligent ? 'discovery' : undefined);
   const configuration = {
     schemaVersion: 1,
@@ -215,7 +215,7 @@ test('latest metadata restores shared findings without earlier snapshot folders'
   await copyPublishedCheckpoint(directory, transferred);
   assert.equal(await fs.stat(path.join(transferred, first.pointer.checkpointDirectory)).catch(() => null), null);
   const loaded = await loadLocalCheckpoint(transferred);
-  const reader = await CheckpointProgressTracker.openReadOnly(
+  const reader = await CheckpointScanPageProgressTracker.openReadOnly(
     'scan-001', loaded.checkpointSnapshotDirectory, transferred,
   );
   try {

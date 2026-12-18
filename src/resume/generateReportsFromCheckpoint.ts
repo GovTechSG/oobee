@@ -6,7 +6,7 @@ import generateArtifacts, { type PageInfo } from '../mergeAxeResults.js';
 import { getStoragePath } from '../utils.js';
 import { getLanguage, setLanguage } from '../i18n/index.js';
 import { consoleLogger } from '../logs.js';
-import { CheckpointProgressTracker } from './checkpointProgressTracker.js';
+import { CheckpointScanPageProgressTracker } from './checkpointScanPageProgressTracker.js';
 import type { LocalCheckpoint } from './restoreLocalCheckpoint.js';
 
 /** Rebuild reports from published findings without restoring or running a crawler. */
@@ -32,7 +32,7 @@ export async function generateReportsFromCheckpoint(
   const previousWebsiteTag = process.env.OOBEE_TAGGED_WEBSITE;
   const previousLanguage = getLanguage();
 
-  const progress = CheckpointProgressTracker.openReadOnly(
+  const progress = CheckpointScanPageProgressTracker.openReadOnly(
     configuration.scanId,
     checkpointSnapshotDirectory,
     checkpoint.sharedAssetsDirectory,

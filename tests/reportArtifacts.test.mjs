@@ -24,7 +24,7 @@ const { default: constants, ScannerTypes } = await import('../dist/constants/con
 const { filterAxeResults } = await import('../dist/crawlers/commonCrawlerFunc.js');
 const { mergeScanResults } = await import('../dist/mergeAxeResults/mergeScanResults.js');
 const { generateReports } = await import('../dist/mergeAxeResults/generateReports.js');
-const { CheckpointProgressTracker } = await import('../dist/resume/checkpointProgressTracker.js');
+const { CheckpointScanPageProgressTracker } = await import('../dist/resume/checkpointScanPageProgressTracker.js');
 const { consoleLogger } = await import('../dist/logs.js');
 const { formatScanDuration } = await import('../dist/utils.js');
 
@@ -117,7 +117,7 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
     const dataset = path.join(directory, 'datasets', 'crawlee');
     const working = path.join(directory, 'checkpoints', 'temporary-scan-state');
     let progress = trackProgress
-      ? await CheckpointProgressTracker.open('report-fixture', working, path.dirname(working))
+      ? await CheckpointScanPageProgressTracker.open('report-fixture', working, path.dirname(working))
       : undefined;
     t.after(() => progress?.close());
     if (!trackProgress) await fs.mkdir(dataset, { recursive: true });
@@ -183,7 +183,7 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
       clock = 25 * 60_000;
       progress.stopScanTimer();
       progress.close();
-      progress = await CheckpointProgressTracker.open('report-fixture', working, path.dirname(working));
+      progress = await CheckpointScanPageProgressTracker.open('report-fixture', working, path.dirname(working));
       assert.equal(await fs.stat(dataset).catch(() => null), null, 'No report dataset is required');
     }
 

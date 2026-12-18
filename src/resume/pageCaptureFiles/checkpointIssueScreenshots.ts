@@ -1,6 +1,6 @@
 import path from 'node:path';
-import { readCheckpointAsset, writeCheckpointAsset } from './checkpointAssets.js';
-import { IssueScreenshotDirectories } from '../constants/scanCapturePaths.js';
+import { readCheckpointFile, writeCheckpointFile } from '../checkpointFileStorage.js';
+import { IssueScreenshotDirectories } from '../../constants/scanCapturePaths.js';
 
 type ScreenshotFindings = Partial<
   Record<
@@ -68,7 +68,7 @@ export async function copyIssueScreenshots(
       continue;
     }
 
-    await writeCheckpointAsset(destinationDirectory, screenshotPath, image);
+    await writeCheckpointFile(destinationDirectory, screenshotPath, image);
   }
 }
 
@@ -85,5 +85,5 @@ function validateIssueScreenshotPath(value: unknown): asserts value is string {
 
 async function readIssueScreenshot(directory: string, screenshotPath: string): Promise<Buffer> {
   validateIssueScreenshotPath(screenshotPath);
-  return readCheckpointAsset(directory, screenshotPath, path.parse(screenshotPath).name);
+  return readCheckpointFile(directory, screenshotPath, path.parse(screenshotPath).name);
 }

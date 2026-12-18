@@ -43,9 +43,9 @@ import { writeHTML, writeReportArtifacts } from './mergeAxeResults/reportArtifac
 import populateScanPagesDetail from './mergeAxeResults/scanPages.js';
 import sendWcagBreakdownToSentry from './mergeAxeResults/sentryTelemetry.js';
 import type { AllIssues, PageInfo, RuleInfo } from './mergeAxeResults/types.js';
-import type { CheckpointProgressTracker } from './resume/checkpointProgressTracker.js';
-import { collectIssueScreenshotPaths, copyIssueScreenshots, prefixReportScreenshotPaths } from './resume/checkpointIssueScreenshots.js';
-import { copyPageCaptures, getPageCapturePaths, prefixReportPageCapturePaths } from './resume/checkpointPageCaptures.js';
+import type { CheckpointScanPageProgressTracker } from './resume/checkpointScanPageProgressTracker.js';
+import { collectIssueScreenshotPaths, copyIssueScreenshots, prefixReportScreenshotPaths } from './resume/pageCaptureFiles/checkpointIssueScreenshots.js';
+import { copyPageCaptures, getPageCapturePaths, prefixReportPageCapturePaths } from './resume/pageCaptureFiles/checkpointHtmlPageAndFullScreenshotCaptures.js';
 import { writeManifest, type PageCaptureEntry } from './crawlers/pageCapture.js';
 
 export type {
@@ -459,7 +459,7 @@ const generateArtifacts = async (
   zip: string = undefined, // optional
   generateJsonFiles = false,
   preferredBrowser?: string,
-  checkpointProgressTracker?: CheckpointProgressTracker,
+  checkpointProgressTracker?: CheckpointScanPageProgressTracker,
   checkpointDirectory = checkpointProgressTracker ? path.dirname(checkpointProgressTracker.temporaryScanStateDirectory) : undefined,
 ) => {
   consoleLogger.info('Generating report artifacts');

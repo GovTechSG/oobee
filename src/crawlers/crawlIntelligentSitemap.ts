@@ -18,8 +18,8 @@ import {
 } from '../constants/common.js';
 import { register, normUrl } from '../utils.js';
 import { isShutdownRequested } from '../shutdownController.js';
-import type { CheckpointProgressTracker } from '../resume/checkpointProgressTracker.js';
-import type { ScanDiscoveryQueue, DiscoveryQueueSnapshot } from '../resume/scanDiscoveryQueue.js';
+import type { CheckpointScanPageProgressTracker } from '../resume/checkpointScanPageProgressTracker.js';
+import type { ScanDiscoveryQueue, DiscoveryQueueSnapshot } from '../resume/pageDiscovery/scanDiscoveryQueue.js';
 import type { ScanCheckpointCoordinator } from '../resume/scanCheckpointCoordinator.js';
 
 const crawlIntelligentSitemap = async (
@@ -40,7 +40,7 @@ const crawlIntelligentSitemap = async (
   safeMode: boolean,
   scanDuration: number,
   ruleset: RuleFlags[] = [],
-  checkpointProgressTracker?: CheckpointProgressTracker,
+  checkpointProgressTracker?: CheckpointScanPageProgressTracker,
   scanDiscovery?: ScanDiscoveryQueue,
   scanCheckpoint?: ScanCheckpointCoordinator,
 ) => {

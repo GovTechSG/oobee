@@ -9,8 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { collectIssueScreenshotPaths } from '../dist/resume/checkpointIssueScreenshots.js';
-import { getPageCapturePaths } from '../dist/resume/checkpointPageCaptures.js';
+import { collectIssueScreenshotPaths } from '../dist/resume/pageCaptureFiles/checkpointIssueScreenshots.js';
+import { getPageCapturePaths } from '../dist/resume/pageCaptureFiles/checkpointHtmlPageAndFullScreenshotCaptures.js';
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const browser =

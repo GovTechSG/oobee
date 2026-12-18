@@ -8,8 +8,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ScanCheckpointCoordinator } from '../dist/resume/scanCheckpointCoordinator.js';
-import { ScanDiscoveryQueue } from '../dist/resume/scanDiscoveryQueue.js';
-import { CheckpointProgressTracker } from '../dist/resume/checkpointProgressTracker.js';
+import { ScanDiscoveryQueue } from '../dist/resume/pageDiscovery/scanDiscoveryQueue.js';
+import { CheckpointScanPageProgressTracker } from '../dist/resume/checkpointScanPageProgressTracker.js';
 import { loadLocalCheckpoint, restoreLocalCheckpoint } from '../dist/resume/restoreLocalCheckpoint.js';
 import { consoleLogger } from '../dist/logs.js';
 import { filterAxeResults } from '../dist/crawlers/commonCrawlerFunc.js';
@@ -22,7 +22,7 @@ async function fixture(t, { unfinishedDiscovery = false, initial = false, scanne
   const directory = path.join(fixtureRoot, 'checkpoints');
   await fs.mkdir(directory);
   const working = path.join(directory, 'temporary-scan-state');
-  let progress = await CheckpointProgressTracker.open('scan-001', working, directory);
+  let progress = await CheckpointScanPageProgressTracker.open('scan-001', working, directory);
   const queueName = scanner === 'Intelligent' ? 'crawlIntelligent-sitemap' : scanner === 'LocalFile' ? 'crawlLocalFile' : scanner === 'Sitemap' ? 'crawlSitemap' : 'crawlDomain';
   const discoveryQueueName = scanner === 'Intelligent' ? 'crawlIntelligent-discovery' : undefined;
   let discovery = await ScanDiscoveryQueue.open('scan-001', working, queueName, discoveryQueueName);
@@ -114,7 +114,7 @@ async function fixture(t, { unfinishedDiscovery = false, initial = false, scanne
     await discovery.close();
     progress.close();
     await restoreLocalCheckpoint(loaded);
-    progress = await CheckpointProgressTracker.open('scan-001', working, directory);
+    progress = await CheckpointScanPageProgressTracker.open('scan-001', working, directory);
     discovery = await ScanDiscoveryQueue.open('scan-001', working, queueName, discoveryQueueName);
     discovery.sitemapFetchSummary = loaded.discoveryQueueSnapshot.sitemapFetchSummary;
     discovery.intelligentCrawl = loaded.discoveryQueueSnapshot.intelligentCrawl;
@@ -428,7 +428,7 @@ test('a relocated checkpoint restores without any surviving working files', asyn
   const loaded = await loadLocalCheckpoint(fresh);
   assert.equal(loaded.configuration.checkpoint.directory, fresh);
   await restoreLocalCheckpoint(loaded);
-  const progress = await CheckpointProgressTracker.open('scan-001', loaded.temporaryScanStateDirectory, loaded.sharedAssetsDirectory);
+  const progress = await CheckpointScanPageProgressTracker.open('scan-001', loaded.temporaryScanStateDirectory, loaded.sharedAssetsDirectory);
   const discovery = await ScanDiscoveryQueue.open(
     'scan-001',
     loaded.temporaryScanStateDirectory,

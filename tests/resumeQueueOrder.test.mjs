@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { ScanDiscoveryQueue } from '../dist/resume/scanDiscoveryQueue.js';
+import { ScanDiscoveryQueue } from '../dist/resume/pageDiscovery/scanDiscoveryQueue.js';
 
 async function fixture(t, secondQueue = false) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-queue-order-'));
@@ -63,7 +63,7 @@ test('a checkpoint retains the prefetched head and every pending URL beyond 1,00
   await restored.close();
 
   // Reopen native files in another process, as the CLI does after staging restore.
-  const moduleUrl = new URL('../dist/resume/scanDiscoveryQueue.js', import.meta.url).href;
+  const moduleUrl = new URL('../dist/resume/pageDiscovery/scanDiscoveryQueue.js', import.meta.url).href;
   const child = spawnSync(
     process.execPath,
     [

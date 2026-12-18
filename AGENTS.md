@@ -39,6 +39,13 @@ commands. [RESUME.md](./RESUME.md) is the detailed reference for configuration,
 checkpoint files, scanner behaviour, cloud integration and report-generation tools.
 Keep source comments and contributor links aligned with that guide.
 
+Resume source files are grouped by responsibility: `configuration/` validates inputs
+and saves scan settings, `pageDiscovery/` manages Crawlee queues and pending order, and
+`pageCaptureFiles/` retains screenshot, DOM and computed-style files. Shared progress,
+checkpoint coordination, restoration, report generation, file storage and schema
+versions remain directly under `src/resume/`. These source folders do not change
+the checkpoint layout on disk or the wrapper's transfer contract.
+
 ### Supported scans and CLI integration
 
 - Resume supports HTML-only Website, remote Sitemap, Intelligent and local XML/TXT
@@ -49,7 +56,7 @@ Keep source comments and contributor links aligned with that guide.
 - Keep `-c` required and use the original scanner name or value: Sitemap `1`,
   Website `2`, Custom `3`, Intelligent `4`, LocalFile `5`. Resume is selected by the
   checkpoint location; it is not a `ScannerTypes` value or a separate CLI command.
-- `src/resume/resumeScanRequest.ts` validates parsed arguments. A fresh path or `auto` with a
+- `src/resume/configuration/resumeScanRequest.ts` validates parsed arguments. A fresh path or `auto` with a
   URL starts a tracked scan. A concrete path with a published pointer selects
   resume, including when original scan arguments are repeated. A concrete path
   without a URL attempts resume and fails if its checkpoint is missing.
@@ -72,7 +79,7 @@ Keep source comments and contributor links aligned with that guide.
 - Require Node.js >=24.22.1 and use built-in `node:sqlite`. Do not add an npm SQLite
   dependency or a separate system installation. Run `npm run verify:sqlite` for
   runtime changes; it verifies file persistence and removes its temporary database.
-- `src/resume/savedScanConfiguration.ts` reserves a fresh destination, saves `scan-config.json`
+- `src/resume/configuration/savedScanConfiguration.ts` reserves a fresh destination, saves `scan-config.json`
   and creates `temporary-scan-state/` after new-scan validation. Never overwrite existing scan
   state or automatically relocate an older scan's files.
 - `--checkpoint-dir auto` resolves to `checkpoints/` inside the generated results
@@ -120,15 +127,15 @@ Keep source comments and contributor links aligned with that guide.
   Reports rebuild `checkpoints/pageDOMs/domManifest.json` from all accepted entries and include
   the retained files in the output and ZIP, including completed-scan report recovery.
   Ordinary scans retain their existing capture filenames and manifest flow. Shared
-  asset reads and atomic writes live in `src/resume/checkpointAssets.ts`; capture
-  reference handling lives in `src/resume/checkpointPageCaptures.ts`.
+  asset reads and atomic writes live in `src/resume/checkpointFileStorage.ts`; capture
+  reference handling lives in `src/resume/pageCaptureFiles/checkpointHtmlPageAndFullScreenshotCaptures.ts`.
 - Checkpoints do not bundle browser profiles or login sessions.
   Resume recreates browser resources through normal setup, so
   required authentication and external assets must be available again.
 
 ### Accessibility progress and findings
 
-- `src/resume/checkpointProgressTracker.ts` owns the SQLite connection and findings files. Preserve
+- `src/resume/checkpointScanPageProgressTracker.ts` owns the SQLite connection and findings files. Preserve
   `scan_metadata` identity/timing and page statuses: `pending`, `in_progress`,
   `scanned`, `failed` and `excluded`.
 - Record pending URLs only after Crawlee accepts them. When tracking is enabled,
@@ -153,7 +160,7 @@ Keep source comments and contributor links aligned with that guide.
 
 ### Discovery state and queue order
 
-- `src/resume/scanDiscoveryQueue.ts` uses named native `RequestQueue` instances with a
+- `src/resume/pageDiscovery/scanDiscoveryQueue.ts` uses named native `RequestQueue` instances with a
   dedicated persistent `MemoryStorage` and `Configuration`. Supply these queues
   to `createCrawleeSubFolders()`; preserve ordinary scan storage and do not change
   the process-wide `CRAWLEE_STORAGE_DIR` to configure the resume store.
@@ -165,7 +172,7 @@ Keep source comments and contributor links aligned with that guide.
   finishes. Queue handling and accessibility success are separate: a handled page
   can have failed its evaluation, and a scanned page can still need discovery.
   Replay unfinished discovery using saved findings without another axe evaluation.
-- `src/resume/pendingRequestOrder.ts` combines the prefetched queue head with the storage
+- `src/resume/pageDiscovery/pendingCrawleeRequestOrder.ts` combines the prefetched queue head with the storage
   head at drained boundaries. Keep its protected Crawlee API adapter isolated and
   verify it when upgrading Crawlee; do not consume or handle requests during capture.
 - `ResumeMemoryStorage` reuses cached native clients so forefront priority and
@@ -283,7 +290,7 @@ Keep source comments and contributor links aligned with that guide.
   contents. Exclude the active checkpoint store from ZIPs without removing it from disk.
 - When the retained successful-page limit is already reached,
   `src/resume/generateReportsFromCheckpoint.ts` reads the published database
-  through `CheckpointProgressTracker.openReadOnly()` and invokes the shared report pipeline.
+  through `CheckpointScanPageProgressTracker.openReadOnly()` and invokes the shared report pipeline.
   Do not run a crawler, check website connectivity, rebuild queues or replace working
   state. The PDF writer still launches its reporting browser.
 - Regenerate reports on every completed resume. Preserve attempts, active time,

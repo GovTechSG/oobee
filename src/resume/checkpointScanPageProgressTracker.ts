@@ -4,11 +4,11 @@ import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { performance } from 'node:perf_hooks';
-import { collectIssueScreenshotPaths, copyIssueScreenshots } from './checkpointIssueScreenshots.js';
+import { collectIssueScreenshotPaths, copyIssueScreenshots } from './pageCaptureFiles/checkpointIssueScreenshots.js';
 import type { PageCaptureEntry } from '../crawlers/pageCapture.js';
-import { retainPageCapture } from './checkpointPageCaptures.js';
+import { retainPageCapture } from './pageCaptureFiles/checkpointHtmlPageAndFullScreenshotCaptures.js';
 import { RESUME_SCHEMA_VERSION, RESUME_SQLITE_SCHEMA_VERSION } from './resumeSchemaVersion.js';
-import { writeCheckpointAsset } from './checkpointAssets.js';
+import { writeCheckpointFile } from './checkpointFileStorage.js';
 
 export type PageProgressStatus = 'pending' | 'in_progress' | 'scanned' | 'failed' | 'excluded';
 
@@ -33,7 +33,7 @@ type SavedFindings = {
 };
 
 /** One local database per scan. Crawlee remains responsible for its work queue. */
-export class CheckpointProgressTracker {
+export class CheckpointScanPageProgressTracker {
   private scanTimerStartedAt: number | undefined;
   private retainedDurationMs = 0;
 
@@ -51,7 +51,7 @@ export class CheckpointProgressTracker {
     scanId: string,
     directory: string,
     sharedAssetsDirectory: string,
-  ): CheckpointProgressTracker {
+  ): CheckpointScanPageProgressTracker {
     const database = new DatabaseSync(path.join(directory, 'progress.sqlite'), { readOnly: true });
 
     try {
@@ -63,7 +63,7 @@ export class CheckpointProgressTracker {
         throw new Error('Progress database belongs to a different scan ID.');
       }
 
-      const tracker = new CheckpointProgressTracker(
+      const tracker = new CheckpointScanPageProgressTracker(
         database,
         scanId,
         directory,
@@ -82,7 +82,7 @@ export class CheckpointProgressTracker {
     scanId: string,
     temporaryScanStateDirectory: string,
     sharedAssetsDirectory: string,
-  ): Promise<CheckpointProgressTracker> {
+  ): Promise<CheckpointScanPageProgressTracker> {
     await mkdir(path.join(sharedAssetsDirectory, 'findings'), {
       recursive: true,
       mode: 0o700,
@@ -135,7 +135,7 @@ export class CheckpointProgressTracker {
         database.exec(`PRAGMA user_version = ${RESUME_SQLITE_SCHEMA_VERSION}`);
       }
 
-      const tracker = new CheckpointProgressTracker(
+      const tracker = new CheckpointScanPageProgressTracker(
         database,
         scanId,
         temporaryScanStateDirectory,
@@ -233,7 +233,7 @@ export class CheckpointProgressTracker {
       })}\n`;
       const digest = createHash('sha256').update(payload).digest('hex');
       const findingsFile = `findings/${digest}.json`;
-      await writeCheckpointAsset(this.sharedAssetsDirectory, findingsFile, Buffer.from(payload));
+      await writeCheckpointFile(this.sharedAssetsDirectory, findingsFile, Buffer.from(payload));
 
       return { url, actualUrl, httpStatus, scannedAt, findingsFile };
     } catch (error) {

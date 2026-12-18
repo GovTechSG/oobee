@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { getUrlHash, type PageCaptureEntry } from '../crawlers/pageCapture.js';
-import { readCheckpointAsset, writeCheckpointAsset } from './checkpointAssets.js';
+import { getUrlHash, type PageCaptureEntry } from '../../crawlers/pageCapture.js';
+import { readCheckpointFile, writeCheckpointFile } from '../checkpointFileStorage.js';
 import {
   PageCaptureRootDirectory,
   PageCaptureSubdirectories,
-} from '../constants/scanCapturePaths.js';
+} from '../../constants/scanCapturePaths.js';
 
+// Retain DOM HTML and full-page screenshots, plus optional computed-style JSON files.
 const captureFileLocations = {
   desktopDom: [PageCaptureSubdirectories.DesktopDom, 'html'],
   mobileDom: [PageCaptureSubdirectories.MobileDom, 'html'],
@@ -48,11 +49,11 @@ export async function retainPageCapture(
       throw new Error(`Invalid page capture reference: ${originalCapturePath}`);
     }
 
-    const captureContent = await readCheckpointAsset(sourceDirectory, originalCapturePath);
+    const captureContent = await readCheckpointFile(sourceDirectory, originalCapturePath);
     const contentHash = createHash('sha256').update(captureContent).digest('hex');
     const retainedCapturePath = `${captureDirectory}${contentHash}.${extension}`;
 
-    await writeCheckpointAsset(destinationDirectory, retainedCapturePath, captureContent);
+    await writeCheckpointFile(destinationDirectory, retainedCapturePath, captureContent);
     retainedPageCapture[captureField] = retainedCapturePath;
   }
 
@@ -135,7 +136,7 @@ export async function validatePageCaptures(
   for (const capturePath of uniqueCapturePaths) {
     const expectedContentHash = path.parse(capturePath).name;
 
-    await readCheckpointAsset(directory, capturePath, expectedContentHash);
+    await readCheckpointFile(directory, capturePath, expectedContentHash);
   }
 }
 
@@ -148,7 +149,7 @@ export async function copyPageCaptures(
 
   for (const capturePath of uniqueCapturePaths) {
     const expectedContentHash = path.parse(capturePath).name;
-    const captureContent = await readCheckpointAsset(sourceDirectory, capturePath, expectedContentHash);
+    const captureContent = await readCheckpointFile(sourceDirectory, capturePath, expectedContentHash);
     const isSameCaptureFile =
       path.resolve(sourceDirectory, capturePath) === path.resolve(destinationDirectory, capturePath);
 
@@ -156,6 +157,6 @@ export async function copyPageCaptures(
       continue;
     }
 
-    await writeCheckpointAsset(destinationDirectory, capturePath, captureContent);
+    await writeCheckpointFile(destinationDirectory, capturePath, captureContent);
   }
 }

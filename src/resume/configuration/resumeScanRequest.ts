@@ -7,9 +7,9 @@ import constants, {
   ResumeScanRequestMode,
   FileTypes,
   ScannerTypes,
-} from '../constants/constants.js';
-import type { Answers } from '../index.js';
-import { isFilePath } from '../constants/common.js';
+} from '../../constants/constants.js';
+import type { Answers } from '../../index.js';
+import { isFilePath } from '../../constants/common.js';
 import type { SavedScanConfiguration } from './savedScanConfiguration.js';
 
 export type ResumeCliArgs = Omit<Partial<Answers>, 'scanner'> & {

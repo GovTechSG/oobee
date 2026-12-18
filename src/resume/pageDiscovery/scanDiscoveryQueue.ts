@@ -3,10 +3,10 @@ import { mkdir, open, readdir, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { Configuration, MemoryStorage, RequestQueue } from 'crawlee';
 import type { Request, RequestOptions } from 'crawlee';
-import type { PageProgress } from './checkpointProgressTracker.js';
-import { consoleLogger } from '../logs.js';
-import { getPendingRequestIdsInQueueOrder } from './pendingRequestOrder.js';
-import { RESUME_SCHEMA_VERSION } from './resumeSchemaVersion.js';
+import type { PageProgress } from '../checkpointScanPageProgressTracker.js';
+import { consoleLogger } from '../../logs.js';
+import { getPendingRequestIdsInQueueOrder } from './pendingCrawleeRequestOrder.js';
+import { RESUME_SCHEMA_VERSION } from '../resumeSchemaVersion.js';
 
 class ResumeMemoryStorage extends MemoryStorage {
   override requestQueue(id: string, options: Parameters<MemoryStorage['requestQueue']>[1] = {}) {

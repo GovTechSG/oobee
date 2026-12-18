@@ -10,8 +10,8 @@ import {
 } from './fixtures/issueScreenshot.mjs';
 
 process.env.OOBEE_DISABLE_TELEMETRY = '1';
-const { CheckpointProgressTracker } = await import('../dist/resume/checkpointProgressTracker.js');
-const { ScanDiscoveryQueue } = await import('../dist/resume/scanDiscoveryQueue.js');
+const { CheckpointScanPageProgressTracker } = await import('../dist/resume/checkpointScanPageProgressTracker.js');
+const { ScanDiscoveryQueue } = await import('../dist/resume/pageDiscovery/scanDiscoveryQueue.js');
 const { ScanCheckpointCoordinator } = await import('../dist/resume/scanCheckpointCoordinator.js');
 const { loadLocalCheckpoint, restoreLocalCheckpoint } =
   await import('../dist/resume/restoreLocalCheckpoint.js');
@@ -28,7 +28,7 @@ async function fixture(t) {
   const directory = path.join(root, 'scan');
   const temporary = path.join(directory, 'temporary-scan-state');
   const source = path.join(root, 'original-attempt');
-  const progress = await CheckpointProgressTracker.open('screenshots', temporary, directory);
+  const progress = await CheckpointScanPageProgressTracker.open('screenshots', temporary, directory);
   const discovery = await ScanDiscoveryQueue.open('screenshots', temporary, 'crawlDomain');
   const configuration = {
     schemaVersion: 1,
@@ -158,7 +158,7 @@ test('published images survive loss of the original attempt and repeated checkpo
     );
     await restoreLocalCheckpoint(checkpoint);
     assert.deepEqual(await fs.readFile(path.join(progress.sharedAssetsDirectory, issueScreenshotPath)), issueScreenshot);
-    const restored = await CheckpointProgressTracker.open('screenshots', temporary, directory);
+    const restored = await CheckpointScanPageProgressTracker.open('screenshots', temporary, directory);
     assert.equal(
       (await restored.readFindings(restored.getPage(url))).mustFix.rules['image-alt'].items[0]
         .screenshotPath,

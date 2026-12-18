@@ -1,15 +1,15 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { Answers, Data } from '../index.js';
+import type { Answers, Data } from '../../index.js';
 import type { NewScanWithResumeRequest } from './resumeScanRequest.js';
-import { getStoragePath } from '../utils.js';
-import constants, { ResumeCheckpointLocationType } from '../constants/constants.js';
-import { RESUME_SCHEMA_VERSION } from './resumeSchemaVersion.js';
+import { getStoragePath } from '../../utils.js';
+import constants, { ResumeCheckpointLocationType } from '../../constants/constants.js';
+import { RESUME_SCHEMA_VERSION } from '../resumeSchemaVersion.js';
 import {
   isSaveDomEnabled,
   isSavePageScreenshotEnabled,
   isSaveComputedStylesEnabled,
-} from '../crawlers/pageCapture.js';
+} from '../../crawlers/pageCapture.js';
 
 type SavedScanOptions = Omit<
   Answers,

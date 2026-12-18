@@ -99,9 +99,9 @@ const worker = `
   let scanDiscovery;
   let scanCheckpoint;
   if (config.trackProgress) {
-    const { CheckpointProgressTracker } = await load('resume/checkpointProgressTracker.js');
-    checkpointProgressTracker = await CheckpointProgressTracker.open('discovery-test', path.join(config.dir, 'temporary-scan-state'), config.dir);
-    const { ScanDiscoveryQueue } = await load('resume/scanDiscoveryQueue.js');
+    const { CheckpointScanPageProgressTracker } = await load('resume/checkpointScanPageProgressTracker.js');
+    checkpointProgressTracker = await CheckpointScanPageProgressTracker.open('discovery-test', path.join(config.dir, 'temporary-scan-state'), config.dir);
+    const { ScanDiscoveryQueue } = await load('resume/pageDiscovery/scanDiscoveryQueue.js');
     scanDiscovery = await ScanDiscoveryQueue.open('discovery-test', path.join(config.dir, 'temporary-scan-state'), config.domain ? 'crawlDomain' : 'crawlSitemap');
     if (config.checkpointDrain) {
       const { ScanCheckpointCoordinator } = await load('resume/scanCheckpointCoordinator.js');

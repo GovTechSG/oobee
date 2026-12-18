@@ -4,20 +4,20 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { consoleLogger } from '../logs.js';
 import { ResumeCheckpointLocationType, FileTypes, ScannerTypes } from '../constants/constants.js';
-import { ScanDiscoveryQueue, type DiscoveryQueueSnapshot } from './scanDiscoveryQueue.js';
+import { ScanDiscoveryQueue, type DiscoveryQueueSnapshot } from './pageDiscovery/scanDiscoveryQueue.js';
 import type { CheckpointManifest, LatestCheckpoint } from './scanCheckpointCoordinator.js';
-import type { PageProgress, PageProgressStatus } from './checkpointProgressTracker.js';
-import type { SavedScanConfiguration } from './savedScanConfiguration.js';
+import type { PageProgress, PageProgressStatus } from './checkpointScanPageProgressTracker.js';
+import type { SavedScanConfiguration } from './configuration/savedScanConfiguration.js';
 import { RESUME_SCHEMA_VERSION, RESUME_SQLITE_SCHEMA_VERSION } from './resumeSchemaVersion.js';
 import {
   collectIssueScreenshotPaths,
   validateIssueScreenshots,
-} from './checkpointIssueScreenshots.js';
+} from './pageCaptureFiles/checkpointIssueScreenshots.js';
 import {
   getPageCapturePaths,
   validatePageCaptureEntry,
   validatePageCaptures,
-} from './checkpointPageCaptures.js';
+} from './pageCaptureFiles/checkpointHtmlPageAndFullScreenshotCaptures.js';
 import type { PageCaptureEntry } from '../crawlers/pageCapture.js';
 
 export type LocalCheckpoint = {

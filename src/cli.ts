@@ -31,8 +31,8 @@ import { cliOptions, messageOptions } from './constants/cliFunctions.js';
 import combineRun from './combine.js';
 import { Answers } from './index.js';
 import { consoleLogger } from './logs.js';
-import { buildResumeRequest, validateResumeScanOptions, type ResumeCliArgs, type ResumeRequest } from './resume/resumeScanRequest.js';
-import { initializeScanState } from './resume/savedScanConfiguration.js';
+import { buildResumeRequest, validateResumeScanOptions, type ResumeCliArgs, type ResumeRequest } from './resume/configuration/resumeScanRequest.js';
+import { initializeScanState } from './resume/configuration/savedScanConfiguration.js';
 import type { LocalCheckpoint } from './resume/restoreLocalCheckpoint.js';
 
 import { getLanguage, setLanguage } from './i18n/index.js';
@@ -379,15 +379,15 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
       process.env.OOBEE_SAVE_PAGE_SCREENSHOT = configuration.pageCaptureOptions.savePageScreenshot ? '1' : '0';
       process.env.OOBEE_SAVE_COMPUTED_STYLES = configuration.pageCaptureOptions.saveComputedStyles ? '1' : '0';
 
-      const { CheckpointProgressTracker } = await import('./resume/checkpointProgressTracker.js');
+      const { CheckpointScanPageProgressTracker } = await import('./resume/checkpointScanPageProgressTracker.js');
 
-      data.checkpointProgressTracker = await CheckpointProgressTracker.open(
+      data.checkpointProgressTracker = await CheckpointScanPageProgressTracker.open(
         configuration.scanId,
         temporaryScanStateDirectory,
         configuration.checkpoint.directory,
       );
 
-      const { ScanDiscoveryQueue } = await import('./resume/scanDiscoveryQueue.js');
+      const { ScanDiscoveryQueue } = await import('./resume/pageDiscovery/scanDiscoveryQueue.js');
 
       data.scanDiscovery = await ScanDiscoveryQueue.open(
         configuration.scanId,

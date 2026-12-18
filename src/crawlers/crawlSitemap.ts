@@ -51,8 +51,8 @@ import { ViewportSettingsClass } from '../combine.js';
 import { capturePageData } from './pageCapture.js';
 import { registerCrawler, unregisterCrawler, isShutdownRequested } from '../shutdownController.js';
 import type { Response } from 'playwright';
-import type { CheckpointProgressTracker } from '../resume/checkpointProgressTracker.js';
-import type { ScanDiscoveryQueue } from '../resume/scanDiscoveryQueue.js';
+import type { CheckpointScanPageProgressTracker } from '../resume/checkpointScanPageProgressTracker.js';
+import type { ScanDiscoveryQueue } from '../resume/pageDiscovery/scanDiscoveryQueue.js';
 import type { ScanCheckpointCoordinator } from '../resume/scanCheckpointCoordinator.js';
 
 const crawlSitemap = async ({
@@ -111,7 +111,7 @@ const crawlSitemap = async ({
   requestQueueName?: string;
   discoveredPageRequestQueue?: crawlee.RequestQueue;
   sitemapPageUrls?: Set<string>;
-  checkpointProgressTracker?: CheckpointProgressTracker;
+  checkpointProgressTracker?: CheckpointScanPageProgressTracker;
   scanDiscovery?: ScanDiscoveryQueue;
   scanCheckpoint?: ScanCheckpointCoordinator;
 }) => {

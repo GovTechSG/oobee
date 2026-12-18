@@ -5,11 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { performance } from 'node:perf_hooks';
-import { CheckpointProgressTracker } from '../dist/resume/checkpointProgressTracker.js';
+import { CheckpointScanPageProgressTracker } from '../dist/resume/checkpointScanPageProgressTracker.js';
 
 async function fixture(t) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-progress-'));
-  const tracker = await CheckpointProgressTracker.open('scan-001', directory, directory);
+  const tracker = await CheckpointScanPageProgressTracker.open('scan-001', directory, directory);
   t.after(async () => {
     tracker.close();
     await fs.rm(directory, { recursive: true, force: true });
@@ -43,7 +43,7 @@ test('active scan duration survives checkpoints and excludes time between attemp
   const restored = path.join(directory, 'restored');
   await fs.mkdir(restored);
   await fs.copyFile(snapshot, path.join(restored, 'progress.sqlite'));
-  const resumed = await CheckpointProgressTracker.open('scan-001', restored, restored);
+  const resumed = await CheckpointScanPageProgressTracker.open('scan-001', restored, restored);
   try {
     assert.equal(resumed.getActiveScanDurationMs(), 20 * 60_000);
     assert.equal(resumed.getScanStartedAt().toISOString(), firstStart);
@@ -70,7 +70,7 @@ test('older development databases are rejected without adding missing timing col
   const database = new DatabaseSync(path.join(directory, 'progress.sqlite'));
   database.exec("CREATE TABLE scan_metadata (scan_id TEXT PRIMARY KEY); INSERT INTO scan_metadata VALUES ('scan-001'); PRAGMA user_version = 1;");
   database.close();
-  await assert.rejects(CheckpointProgressTracker.open('scan-001', directory, directory), /no such column/);
+  await assert.rejects(CheckpointScanPageProgressTracker.open('scan-001', directory, directory), /no such column/);
   const saved = new DatabaseSync(path.join(directory, 'progress.sqlite'), { readOnly: true });
   try {
     assert.deepEqual(saved.prepare('PRAGMA table_info(scan_metadata)').all().map(column => column.name), ['scan_id']);
@@ -84,7 +84,7 @@ test('existing unversioned databases are rejected rather than upgraded', async t
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const database = new DatabaseSync(path.join(directory, 'progress.sqlite'));
   database.close();
-  await assert.rejects(CheckpointProgressTracker.open('scan-001', directory, directory), /Unsupported progress database schema: 0/);
+  await assert.rejects(CheckpointScanPageProgressTracker.open('scan-001', directory, directory), /Unsupported progress database schema: 0/);
 });
 
 test('report readers retain saved timing and findings while refusing database writes', async t => {
@@ -94,7 +94,7 @@ test('report readers retain saved timing and findings while refusing database wr
   tracker.stopScanTimer();
   const expectedDuration = tracker.getActiveScanDurationMs();
   const before = await fs.readFile(path.join(directory, 'progress.sqlite'));
-  const reader = CheckpointProgressTracker.openReadOnly('scan-001', directory, directory);
+  const reader = CheckpointScanPageProgressTracker.openReadOnly('scan-001', directory, directory);
   try {
     assert.equal(reader.getActiveScanDurationMs(), expectedDuration);
     assert.deepEqual(await reader.readFindings(reader.getPages()[0]), findings);
@@ -103,7 +103,7 @@ test('report readers retain saved timing and findings while refusing database wr
     reader.close();
   }
   assert.deepEqual(await fs.readFile(path.join(directory, 'progress.sqlite')), before);
-  assert.throws(() => CheckpointProgressTracker.openReadOnly('wrong-scan', directory, directory), /different scan ID/);
+  assert.throws(() => CheckpointScanPageProgressTracker.openReadOnly('wrong-scan', directory, directory), /different scan ID/);
 });
 
 test('discovered and interrupted pages persist when the database is reopened', async t => {
@@ -112,7 +112,7 @@ test('discovered and interrupted pages persist when the database is reopened', a
   tracker.discover(url);
   tracker.beginAttempt('https://example.com/page-2');
   tracker.close();
-  const reopened = await CheckpointProgressTracker.open('scan-001', directory, directory);
+  const reopened = await CheckpointScanPageProgressTracker.open('scan-001', directory, directory);
   try {
     const pages = reopened.getPages();
     assert.equal(pages.length, 2);
@@ -137,7 +137,7 @@ test('findings are readable on disk before a page can be marked scanned', async 
   assert.equal(retained.scanId, 'scan-001');
   tracker.markScanned(saved);
   tracker.close();
-  const reopened = await CheckpointProgressTracker.open('scan-001', directory, directory);
+  const reopened = await CheckpointScanPageProgressTracker.open('scan-001', directory, directory);
   try {
     const [page] = reopened.getPages();
     assert.equal(page.status, 'scanned');
@@ -193,7 +193,7 @@ test('HTTP failures retain their codes; 410 is excluded', async t => {
 test('a progress database refuses another scan ID without replacing existing rows', async t => {
   const { directory, tracker } = await fixture(t);
   tracker.beginAttempt(url);
-  await assert.rejects(CheckpointProgressTracker.open('other-scan', directory, directory), /different scan ID/);
+  await assert.rejects(CheckpointScanPageProgressTracker.open('other-scan', directory, directory), /different scan ID/);
   assert.equal(tracker.getPages()[0].attempts, 1);
 });
 
@@ -203,7 +203,7 @@ test('an unsupported schema is refused', async t => {
   const database = new DatabaseSync(path.join(directory, 'progress.sqlite'));
   database.exec('PRAGMA user_version = 999');
   database.close();
-  await assert.rejects(CheckpointProgressTracker.open('scan-001', directory, directory), /Unsupported progress database schema/);
+  await assert.rejects(CheckpointScanPageProgressTracker.open('scan-001', directory, directory), /Unsupported progress database schema/);
 });
 
 test('parallel page handlers retain separate findings and references', async t => {

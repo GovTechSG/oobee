@@ -56,8 +56,8 @@ import { ViewportSettingsClass } from '../combine.js';
 import { capturePageData } from './pageCapture.js';
 import { registerCrawler, unregisterCrawler, isShutdownRequested } from '../shutdownController.js';
 import { addUrlGuardScript } from './guards/urlGuard.js';
-import type { CheckpointProgressTracker } from '../resume/checkpointProgressTracker.js';
-import type { ScanDiscoveryQueue } from '../resume/scanDiscoveryQueue.js';
+import type { CheckpointScanPageProgressTracker } from '../resume/checkpointScanPageProgressTracker.js';
+import type { ScanDiscoveryQueue } from '../resume/pageDiscovery/scanDiscoveryQueue.js';
 import type { ScanCheckpointCoordinator } from '../resume/scanCheckpointCoordinator.js';
 
 const ALLOWED_NAV_PROTOCOLS = new Set(['http:', 'https:']);
@@ -132,7 +132,7 @@ const crawlDomain = async ({
   requestQueueOverride?: crawlee.RequestQueue;
   shouldAddStartingUrlToQueue?: boolean;
   sitemapPageUrls?: Set<string>;
-  checkpointProgressTracker?: CheckpointProgressTracker;
+  checkpointProgressTracker?: CheckpointScanPageProgressTracker;
   scanDiscovery?: ScanDiscoveryQueue;
   scanCheckpoint?: ScanCheckpointCoordinator;
 }) => {

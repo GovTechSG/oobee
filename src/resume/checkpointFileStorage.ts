@@ -3,7 +3,7 @@ import { link, lstat, mkdir, open, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 
 /** Callers validate relative paths; verify content when an expected hash is supplied. */
-export async function readCheckpointAsset(
+export async function readCheckpointFile(
   directory: string,
   relativePath: string,
   expectedDigest?: string,
@@ -23,7 +23,7 @@ export async function readCheckpointAsset(
 }
 
 /** Finish and flush an asset before publishing findings that reference it. */
-export async function writeCheckpointAsset(
+export async function writeCheckpointFile(
   directory: string,
   relativePath: string,
   content: Buffer,
@@ -32,7 +32,7 @@ export async function writeCheckpointAsset(
   await mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
   const digest = createHash('sha256').update(content).digest('hex');
   try {
-    await readCheckpointAsset(directory, relativePath, digest);
+    await readCheckpointFile(directory, relativePath, digest);
     return;
   } catch (error) {
     if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
@@ -51,7 +51,7 @@ export async function writeCheckpointAsset(
       await link(temporaryPath, destination);
     } catch (error) {
       if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
-      await readCheckpointAsset(directory, relativePath, digest);
+      await readCheckpointFile(directory, relativePath, digest);
     }
   } finally {
     await rm(temporaryPath, { force: true }).catch(() => {});

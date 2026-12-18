@@ -5,13 +5,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
 import { consoleLogger } from '../logs.js';
 import type { AutoscaledPool } from 'crawlee';
-import type { ScanDiscoveryQueue } from './scanDiscoveryQueue.js';
-import type { PageProgress, PageProgressStatus, CheckpointProgressTracker } from './checkpointProgressTracker.js';
-import type { SavedScanConfiguration } from './savedScanConfiguration.js';
+import type { ScanDiscoveryQueue } from './pageDiscovery/scanDiscoveryQueue.js';
+import type { PageProgress, PageProgressStatus, CheckpointScanPageProgressTracker } from './checkpointScanPageProgressTracker.js';
+import type { SavedScanConfiguration } from './configuration/savedScanConfiguration.js';
 import { RESUME_SCHEMA_VERSION } from './resumeSchemaVersion.js';
-import { collectIssueScreenshotPaths, validateIssueScreenshots } from './checkpointIssueScreenshots.js';
-import { getPageCapturePaths, validatePageCaptures } from './checkpointPageCaptures.js';
-import { readCheckpointAsset } from './checkpointAssets.js';
+import { collectIssueScreenshotPaths, validateIssueScreenshots } from './pageCaptureFiles/checkpointIssueScreenshots.js';
+import { getPageCapturePaths, validatePageCaptures } from './pageCaptureFiles/checkpointHtmlPageAndFullScreenshotCaptures.js';
+import { readCheckpointFile } from './checkpointFileStorage.js';
 import { PageCaptureRootDirectory } from '../constants/scanCapturePaths.js';
 import type { PageCaptureEntry } from '../crawlers/pageCapture.js';
 
@@ -50,7 +50,7 @@ export class ScanCheckpointCoordinator {
 
   constructor(
     private readonly configuration: SavedScanConfiguration,
-    private readonly progress: CheckpointProgressTracker,
+    private readonly progress: CheckpointScanPageProgressTracker,
     private readonly discovery: ScanDiscoveryQueue,
     restoredOutcomeCount?: number,
     restoredAssetFiles: readonly string[] = [],
@@ -228,7 +228,7 @@ export class ScanCheckpointCoordinator {
       const pageCaptures: PageCaptureEntry[] = [];
 
       for (const file of findings) {
-        const content = await readCheckpointAsset(this.progress.sharedAssetsDirectory, file, path.parse(file).name);
+        const content = await readCheckpointFile(this.progress.sharedAssetsDirectory, file, path.parse(file).name);
         const payload = JSON.parse(content.toString('utf8'));
         if (payload.pageCapture) pageCaptures.push(payload.pageCapture);
         for (const screenshotPath of collectIssueScreenshotPaths(payload.findings)) {

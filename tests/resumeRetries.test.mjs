@@ -4,8 +4,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { ScanCheckpointCoordinator } from '../dist/resume/scanCheckpointCoordinator.js';
-import { ScanDiscoveryQueue } from '../dist/resume/scanDiscoveryQueue.js';
-import { CheckpointProgressTracker } from '../dist/resume/checkpointProgressTracker.js';
+import { ScanDiscoveryQueue } from '../dist/resume/pageDiscovery/scanDiscoveryQueue.js';
+import { CheckpointScanPageProgressTracker } from '../dist/resume/checkpointScanPageProgressTracker.js';
 import { loadLocalCheckpoint, restoreLocalCheckpoint } from '../dist/resume/restoreLocalCheckpoint.js';
 
 test('eligible failures recover on the third resume while exclusions and successful findings survive further resumes', async t => {
@@ -14,7 +14,7 @@ test('eligible failures recover on the third resume while exclusions and success
   await fs.mkdir(directory);
   const working = path.join(directory, 'temporary-scan-state');
   const scanId = 'retry-state';
-  let progress = await CheckpointProgressTracker.open(scanId, working, directory);
+  let progress = await CheckpointScanPageProgressTracker.open(scanId, working, directory);
   let discovery = await ScanDiscoveryQueue.open(scanId, working, 'crawlDomain');
   t.after(async () => {
     await discovery.close();
@@ -102,7 +102,7 @@ test('eligible failures recover on the third resume while exclusions and success
     await discovery.close();
     progress.close();
     await restoreLocalCheckpoint(loaded);
-    progress = await CheckpointProgressTracker.open(scanId, working, directory);
+    progress = await CheckpointScanPageProgressTracker.open(scanId, working, directory);
     discovery = await ScanDiscoveryQueue.open(scanId, working, 'crawlDomain');
     const restored = await discovery.saveState();
     const pending = restored.queues[0].requests.filter(item => item.state === 'pending');

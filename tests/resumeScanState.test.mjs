@@ -6,8 +6,8 @@ import path from 'node:path';
 
 process.env.OOBEE_DISABLE_TELEMETRY = '1';
 
-const { buildResumeRequest, validateResumeScanOptions } = await import('../dist/resume/resumeScanRequest.js');
-const { initializeScanState } = await import('../dist/resume/savedScanConfiguration.js');
+const { buildResumeRequest, validateResumeScanOptions } = await import('../dist/resume/configuration/resumeScanRequest.js');
+const { initializeScanState } = await import('../dist/resume/configuration/savedScanConfiguration.js');
 const { default: constants, ScannerTypes } = await import('../dist/constants/constants.js');
 const { getStoragePath } = await import('../dist/utils.js');
 
