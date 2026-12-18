@@ -78,7 +78,7 @@ async function checkpoint(directory) {
   return {
     pointer,
     folder,
-    assetsDirectory: path.dirname(directory),
+    assetsDirectory: directory,
     timing,
     pages: readPages(path.join(folder, 'progress.sqlite')),
     discovery: JSON.parse(await fs.readFile(path.join(folder, 'crawlee-queues.json'), 'utf8')),
@@ -248,6 +248,30 @@ test(
       child = undefined;
       scanDirectory ??= await generatedCheckpointDirectory(reports);
       const saved = await checkpoint(scanDirectory);
+      const metadata = JSON.parse(await fs.readFile(path.join(saved.folder, 'checkpoint.json'), 'utf8'));
+      assert.equal(Object.hasOwn(metadata, 'assetFiles'), false);
+      const assetEvents = log.split('\n').flatMap(line => {
+        try {
+          const event = JSON.parse(line);
+          return event.event === 'checkpoint.assets' ? [event] : [];
+        } catch { return []; }
+      });
+      assert.ok(assetEvents.length > 0, 'Published checkpoints must provide upload instructions');
+      assert.equal(assetEvents[0].previousCheckpointId, phase === 2 ? retained.pointer.checkpointId : null);
+      for (let index = 1; index < assetEvents.length; index++) {
+        assert.equal(assetEvents[index].previousCheckpointId, assetEvents[index - 1].checkpointId);
+      }
+      for (const event of assetEvents) {
+        assert.equal(event.latestCheckpoint.checkpointId, event.checkpointId);
+        assert.equal(event.snapshotFiles.length, 4);
+      }
+      assert.equal(new Set(assetEvents.map(event => event.checkpointId)).size, assetEvents.length);
+      const announcedAssets = assetEvents.flatMap(event => event.assets);
+      assert.equal(new Set(announcedAssets.map(asset => asset.relativePath)).size, announcedAssets.length);
+      for (const asset of announcedAssets) {
+        assert.equal(asset.filePath, path.join(scanDirectory, asset.relativePath));
+        if (phase === 2) assert.ok(!retained.assetFiles.has(asset.relativePath), 'Resume must not announce retained files again');
+      }
       const issueScreenshotPaths = new Set();
       const pageCaptureFiles = new Set();
 
@@ -317,10 +341,13 @@ test(
         if (verifyIssueScreenshots) {
           await fs.rm(path.join(directory, 'cli-work', savedConfiguration.initialRunToken), { recursive: true, force: true });
         }
-        for (const folder of ['findings', 'elemScreenshots', 'pageDOMs']) {
-          await fs.rm(path.join(saved.assetsDirectory, folder), { recursive: true, force: true });
-        }
-        retained.assetsDirectory = path.dirname(resumedDirectory);
+        await fs.rm(saved.assetsDirectory, { recursive: true, force: true });
+        retained.assetsDirectory = resumedDirectory;
+        retained.assetFiles = new Set([
+          ...retained.pages.filter(page => page.status === 'scanned').map(page => page.findings_file),
+          ...issueScreenshotPaths,
+          ...pageCaptureFiles,
+        ]);
         await fs.unlink(source);
       } else {
         assert.equal(code, 0, log);
@@ -332,16 +359,16 @@ test(
         );
         for (const screenshotPath of issueScreenshotPaths) {
           assert.deepEqual(
-            await fs.readFile(path.join(reports, folders[0], screenshotPath)),
+            await fs.readFile(path.join(reports, folders[0], 'checkpoints', screenshotPath)),
             await fs.readFile(path.join(saved.assetsDirectory, screenshotPath)),
           );
         }
         if (verifyPageCaptures) {
           const reportDirectory = path.join(reports, folders[0]);
-          const manifest = JSON.parse(await fs.readFile(path.join(reportDirectory, 'pageDOMs/domManifest.json'), 'utf8'));
+          const manifest = JSON.parse(await fs.readFile(path.join(reportDirectory, 'checkpoints/pageDOMs/domManifest.json'), 'utf8'));
           assert.deepEqual(manifest.pages.map(page => page.url).sort(), [...expected].sort());
           for (const file of pageCaptureFiles) {
-            assert.deepEqual(await fs.readFile(path.join(reportDirectory, file)), await fs.readFile(path.join(saved.assetsDirectory, file)));
+            assert.deepEqual(await fs.readFile(path.join(reportDirectory, 'checkpoints', file)), await fs.readFile(path.join(saved.assetsDirectory, file)));
           }
         }
         assert.equal(report.totalPagesScanned, 5);

@@ -18,11 +18,13 @@ const logLevel = isLoggingFlagEnabled(process.env.RUNNING_FROM_PH_GUI) ||
 
 // Sample output
 // {"timestamp":"2020-11-25 17:29:07","level":"error","message":"hello world"}
-const logFormat = printf(({ timestamp, level, message }) => {
+const logFormat = printf(({ timestamp, level, message, ...metadata }) => {
   const log = {
     timestamp: `${timestamp}`,
     level: `${level}`,
     message: `${message}`,
+    // Checkpoint upload events carry structured fields for stdout consumers.
+    ...(metadata.event === 'checkpoint.assets' ? metadata : {}),
   };
 
   return JSON.stringify(log);

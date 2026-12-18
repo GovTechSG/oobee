@@ -62,7 +62,7 @@ async function snapshot(directory) {
   const folder = path.join(directory, pointer.checkpointDirectory);
   return {
     folder,
-    assetsDirectory: path.dirname(directory),
+    assetsDirectory: directory,
     pointer,
     manifest: JSON.parse(await fs.readFile(path.join(folder, 'checkpoint.json'), 'utf8')),
     discovery: JSON.parse(await fs.readFile(path.join(folder, 'crawlee-queues.json'), 'utf8')),

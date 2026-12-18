@@ -117,7 +117,7 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
     const dataset = path.join(directory, 'datasets', 'crawlee');
     const working = path.join(directory, 'checkpoints', 'temporary-scan-state');
     let progress = trackProgress
-      ? await CheckpointProgressTracker.open('report-fixture', working, directory)
+      ? await CheckpointProgressTracker.open('report-fixture', working, path.dirname(working))
       : undefined;
     t.after(() => progress?.close());
     if (!trackProgress) await fs.mkdir(dataset, { recursive: true });
@@ -127,7 +127,7 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
         target: ['img'],
         impact: 'serious',
         failureSummary: 'Add alternative text',
-        ...(trackProgress && { screenshotPath: await writeIssueScreenshot(directory) }),
+        ...(trackProgress && { screenshotPath: await writeIssueScreenshot(path.dirname(working)) }),
       };
       const result = filterAxeResults(
         {
@@ -174,7 +174,7 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
         200,
         {},
       );
-      await writeIssueScreenshot(directory, Buffer.concat([issueScreenshot, Buffer.from('unaccepted')]));
+      await writeIssueScreenshot(path.dirname(working), Buffer.concat([issueScreenshot, Buffer.from('unaccepted')]));
       progress.recordFailure(notScanned[0].url, 403, 'Forbidden');
       progress.discover('https://example.test/pending');
       let clock = 0;
@@ -183,7 +183,7 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
       clock = 25 * 60_000;
       progress.stopScanTimer();
       progress.close();
-      progress = await CheckpointProgressTracker.open('report-fixture', working, directory);
+      progress = await CheckpointProgressTracker.open('report-fixture', working, path.dirname(working));
       assert.equal(await fs.stat(dataset).catch(() => null), null, 'No report dataset is required');
     }
 
@@ -255,11 +255,11 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
     assert.ok((await fs.stat(path.join(directory, 'results.zip'))).size > 0);
     if (progress) {
       const archive = await JSZip.loadAsync(await fs.readFile(path.join(directory, 'results.zip')));
-      assert.ok(!Object.keys(archive.files).some(file => file.startsWith('findings/')));
-      assert.deepEqual(Object.keys(archive.files).filter(file => /^elemScreenshots\/html\/.*\.jpeg$/.test(file)), [issueScreenshotPath]);
-      assert.deepEqual(await fs.readFile(path.join(directory, issueScreenshotPath)), issueScreenshot);
-      assert.deepEqual(await archive.file(issueScreenshotPath).async('nodebuffer'), issueScreenshot);
-      const captures = JSON.parse(await fs.readFile(path.join(directory, 'pageDOMs/domManifest.json'), 'utf8'));
+      assert.ok(!Object.keys(archive.files).some(file => file.includes('/findings/')));
+      assert.deepEqual(Object.keys(archive.files).filter(file => /^checkpoints\/elemScreenshots\/html\/.*\.jpeg$/.test(file)), [`checkpoints/${issueScreenshotPath}`]);
+      assert.deepEqual(await fs.readFile(path.join(directory, 'checkpoints', issueScreenshotPath)), issueScreenshot);
+      assert.deepEqual(await archive.file(`checkpoints/${issueScreenshotPath}`).async('nodebuffer'), issueScreenshot);
+      const captures = JSON.parse(await fs.readFile(path.join(directory, 'checkpoints/pageDOMs/domManifest.json'), 'utf8'));
       assert.deepEqual(captures.pages.map(page => page.url), progress.getPages().filter(page => page.status === 'scanned').map(page => page.actual_url));
       for (const capture of captures.pages) {
         for (const [field, file] of Object.entries(capture).filter(([field]) => /Dom$|Screenshot$|ComputedStyles$/.test(field))) {
@@ -268,9 +268,9 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
         }
       }
       assert.equal(embeddedItems.mustFix.rules[0].htmlGroups['<img src="test.png">\u0000img'].screenshotPath,
-        issueScreenshotPath);
+        `checkpoints/${issueScreenshotPath}`);
       assert.ok(
-        !Object.keys(archive.files).some(file => file.startsWith('checkpoints/')),
+        !Object.keys(archive.files).some(file => /progress\.sqlite|crawlee-queues\.json|scan-config\.json|checkpoint\.json|findings\//.test(file)),
         'Report ZIP must not contain the retained checkpoint store',
       );
     }
@@ -320,7 +320,7 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
         );
       }
       // A missing accepted file must stop reports, rather than silently omit a page.
-      await fs.unlink(path.join(directory, saved[1].findings_file));
+      await fs.unlink(path.join(path.dirname(working), saved[1].findings_file));
       await assert.rejects(generate(), /ENOENT/);
       assert.equal(await fs.readFile(path.join(directory, 'report.html'), 'utf8'), html);
       assert.equal(await fs.stat(path.join(directory, 'tmp-items')).catch(() => null), null);

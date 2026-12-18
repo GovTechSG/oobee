@@ -840,12 +840,18 @@ export async function capturePageData(
   return entry;
 }
 
-export async function writeManifest(randomToken: string, retainedEntries?: PageCaptureEntry[]): Promise<void> {
+export async function writeManifest(
+  randomToken: string,
+  retainedEntries?: PageCaptureEntry[],
+  captureOutputDirectory?: string,
+): Promise<void> {
   if (!retainedEntries && !isPageCaptureEnabled()) return;
   const entries = retainedEntries ?? Array.from(captureEntries.values());
   if (entries.length === 0) return;
 
-  const pageDomsDir = getPageDomsDir(randomToken);
+  const pageDomsDir = captureOutputDirectory
+    ? path.join(captureOutputDirectory, PageCaptureRootDirectory)
+    : getPageDomsDir(randomToken);
   await fs.ensureDir(pageDomsDir);
 
   const manifest = {

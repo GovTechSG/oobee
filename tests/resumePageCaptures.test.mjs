@@ -19,7 +19,7 @@ async function fixture(t) {
   const root = path.join(fixtureRoot, 'checkpoints');
   await fs.mkdir(root);
   const working = path.join(root, 'temporary-scan-state');
-  const progress = await CheckpointProgressTracker.open('captures', working, path.dirname(root));
+  const progress = await CheckpointProgressTracker.open('captures', working, root);
   const discovery = await ScanDiscoveryQueue.open('captures', working, 'crawlDomain');
   const url = 'https://example.com/page-1';
   const configuration = {
@@ -78,7 +78,7 @@ test('accepted desktop/mobile captures survive source loss and repeated checkpoi
     assert.equal(checkpoint.configuration.pageCaptureOptions.saveDom, true);
     const files = getPageCapturePaths(checkpoint.pageCaptures[0]);
     assert.equal(files.length, 6);
-    const published = checkpoint.checkpointMetadata.assetFiles.filter(file => file.startsWith('pageDOMs/'));
+    const published = checkpoint.referencedAssetFiles.filter(file => file.startsWith('pageDOMs/'));
     assert.equal(published.length, 6, 'Unaccepted captures must not enter the checkpoint');
     assert.equal(await fs.stat(path.join(checkpoint.checkpointSnapshotDirectory, 'pageDOMs')).catch(() => null), null);
     await restoreLocalCheckpoint(checkpoint);

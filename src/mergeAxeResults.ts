@@ -1,4 +1,4 @@
-import { ScreenshotRootDirectory } from './constants/scanCapturePaths.js';
+import { ScreenshotRootDirectory, PageCaptureRootDirectory, ReportCheckpointAssetsDirectory } from './constants/scanCapturePaths.js';
 /* eslint-disable consistent-return */
 /* eslint-disable no-console */
 import fs, { ensureDirSync } from 'fs-extra';
@@ -44,8 +44,8 @@ import populateScanPagesDetail from './mergeAxeResults/scanPages.js';
 import sendWcagBreakdownToSentry from './mergeAxeResults/sentryTelemetry.js';
 import type { AllIssues, PageInfo, RuleInfo } from './mergeAxeResults/types.js';
 import type { CheckpointProgressTracker } from './resume/checkpointProgressTracker.js';
-import { collectIssueScreenshotPaths, copyIssueScreenshots } from './resume/checkpointIssueScreenshots.js';
-import { copyPageCaptures, getPageCapturePaths } from './resume/checkpointPageCaptures.js';
+import { collectIssueScreenshotPaths, copyIssueScreenshots, prefixReportScreenshotPaths } from './resume/checkpointIssueScreenshots.js';
+import { copyPageCaptures, getPageCapturePaths, prefixReportPageCapturePaths } from './resume/checkpointPageCaptures.js';
 import { writeManifest, type PageCaptureEntry } from './crawlers/pageCapture.js';
 
 export type {
@@ -596,6 +596,7 @@ const generateArtifacts = async (
           issueScreenshotPaths.add(screenshotPath);
           retainedReportAssetFiles.add(screenshotPath);
         }
+        prefixReportScreenshotPaths(findings, ReportCheckpointAssetsDirectory);
 
         await pushResults(
           {
@@ -609,13 +610,19 @@ const generateArtifacts = async (
         );
       }
 
+      const reportCaptureDirectory = path.join(storagePath, ReportCheckpointAssetsDirectory);
       await copyIssueScreenshots(
         checkpointProgressTracker.sharedAssetsDirectory,
-        storagePath,
+        reportCaptureDirectory,
         issueScreenshotPaths,
       );
-      await copyPageCaptures(checkpointProgressTracker.sharedAssetsDirectory, storagePath, pageCaptures);
-      await writeManifest(randomToken, pageCaptures);
+      await copyPageCaptures(checkpointProgressTracker.sharedAssetsDirectory, reportCaptureDirectory, pageCaptures);
+      await writeManifest(
+        randomToken,
+        pageCaptures.map(entry => prefixReportPageCapturePaths(entry, ReportCheckpointAssetsDirectory)),
+        reportCaptureDirectory,
+      );
+      if (pageCaptures.length) retainedReportAssetFiles.add(`${PageCaptureRootDirectory}/domManifest.json`);
     } catch (error) {
       await itemsStore.cleanup();
       throw error;
@@ -843,7 +850,6 @@ const generateArtifacts = async (
 
     await zipResults(constants.cliZipFileName, storagePath, checkpointDirectory,
       checkpointProgressTracker ? {
-        sharedAssetsDirectory: checkpointProgressTracker.sharedAssetsDirectory,
         reportAssetFiles: retainedReportAssetFiles,
       } : undefined);
 

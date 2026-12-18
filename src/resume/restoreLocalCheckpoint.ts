@@ -30,6 +30,7 @@ export type LocalCheckpoint = {
   checkpointSnapshotDirectory: string;
   temporaryScanStateDirectory: string;
   sharedAssetsDirectory: string;
+  referencedAssetFiles: string[];
 };
 
 /** Read only a published checkpoint. Newer working files never influence restore. */
@@ -39,7 +40,7 @@ export async function loadLocalCheckpoint(scanDirectory: string): Promise<LocalC
 
   const scanId = latest.scanId;
   const checkpointSnapshotDirectory = path.join(scanDirectory, latest.checkpointDirectory);
-  const sharedAssetsDirectory = path.dirname(scanDirectory);
+  const sharedAssetsDirectory = scanDirectory;
 
   const checkpointMetadata = await readVersionedJson<CheckpointManifest>(
     path.join(checkpointSnapshotDirectory, 'checkpoint.json'),
@@ -72,7 +73,7 @@ export async function loadLocalCheckpoint(scanDirectory: string): Promise<LocalC
     pageProgressRecords,
   );
   validateCheckpointCounts(checkpointMetadata, counts, findingsCount);
-  const expectedAssetFiles = [
+  const referencedAssetFiles = [
     ...new Set([
       ...pageProgressRecords
         .filter(page => page.status === 'scanned')
@@ -81,12 +82,6 @@ export async function loadLocalCheckpoint(scanDirectory: string): Promise<LocalC
       ...pageCaptures.flatMap(getPageCapturePaths),
     ]),
   ].sort();
-  if (
-    !Array.isArray(checkpointMetadata.assetFiles) ||
-    JSON.stringify(checkpointMetadata.assetFiles) !== JSON.stringify(expectedAssetFiles)
-  ) {
-    throw new Error('Checkpoint asset references do not match retained findings.');
-  }
 
   consoleLogger.info(
     `Resume checkpoint validated: scanId=${scanId}, checkpointId=${checkpointMetadata.checkpointId}, outcomes=${checkpointMetadata.outcomeCount}, ` +
@@ -104,6 +99,7 @@ export async function loadLocalCheckpoint(scanDirectory: string): Promise<LocalC
     checkpointSnapshotDirectory,
     temporaryScanStateDirectory: path.join(scanDirectory, 'temporary-scan-state'),
     sharedAssetsDirectory,
+    referencedAssetFiles,
   };
 }
 

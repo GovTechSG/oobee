@@ -6,6 +6,7 @@ export const IssueScreenshotDirectories = {
 } as const;
 
 export const PageCaptureRootDirectory = 'pageDOMs';
+export const ReportCheckpointAssetsDirectory = 'checkpoints';
 export const PageCaptureSubdirectories = {
   DesktopDom: 'desktopPageDOMs',
   MobileDom: 'mobilePageDOMs',

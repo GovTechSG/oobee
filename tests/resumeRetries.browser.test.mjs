@@ -335,7 +335,7 @@ async function loadCheckpoint(directory) {
     assert.equal(database.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
     return {
       folder,
-    assetsDirectory: path.dirname(directory),
+    assetsDirectory: directory,
       manifest,
       discovery,
       pages: database.prepare('SELECT * FROM pages ORDER BY url').all(),

@@ -14,7 +14,7 @@ test('eligible failures recover on the third resume while exclusions and success
   await fs.mkdir(directory);
   const working = path.join(directory, 'temporary-scan-state');
   const scanId = 'retry-state';
-  let progress = await CheckpointProgressTracker.open(scanId, working, path.dirname(directory));
+  let progress = await CheckpointProgressTracker.open(scanId, working, directory);
   let discovery = await ScanDiscoveryQueue.open(scanId, working, 'crawlDomain');
   t.after(async () => {
     await discovery.close();
@@ -102,7 +102,7 @@ test('eligible failures recover on the third resume while exclusions and success
     await discovery.close();
     progress.close();
     await restoreLocalCheckpoint(loaded);
-    progress = await CheckpointProgressTracker.open(scanId, working, path.dirname(directory));
+    progress = await CheckpointProgressTracker.open(scanId, working, directory);
     discovery = await ScanDiscoveryQueue.open(scanId, working, 'crawlDomain');
     const restored = await discovery.saveState();
     const pending = restored.queues[0].requests.filter(item => item.state === 'pending');
@@ -121,6 +121,8 @@ test('eligible failures recover on the third resume while exclusions and success
       progress,
       discovery,
       loaded.checkpointMetadata.outcomeCount,
+      loaded.referencedAssetFiles,
+      loaded.checkpointMetadata.checkpointId,
     );
     await nextCoordinator.initialize();
     for (

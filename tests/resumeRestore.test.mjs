@@ -22,7 +22,7 @@ async function fixture(t, { unfinishedDiscovery = false, initial = false, scanne
   const directory = path.join(fixtureRoot, 'checkpoints');
   await fs.mkdir(directory);
   const working = path.join(directory, 'temporary-scan-state');
-  let progress = await CheckpointProgressTracker.open('scan-001', working, path.dirname(directory));
+  let progress = await CheckpointProgressTracker.open('scan-001', working, directory);
   const queueName = scanner === 'Intelligent' ? 'crawlIntelligent-sitemap' : scanner === 'LocalFile' ? 'crawlLocalFile' : scanner === 'Sitemap' ? 'crawlSitemap' : 'crawlDomain';
   const discoveryQueueName = scanner === 'Intelligent' ? 'crawlIntelligent-discovery' : undefined;
   let discovery = await ScanDiscoveryQueue.open('scan-001', working, queueName, discoveryQueueName);
@@ -87,7 +87,7 @@ async function fixture(t, { unfinishedDiscovery = false, initial = false, scanne
             id: 'image-alt', help: 'Alternative text', helpUrl: 'https://example.com/help',
             tags: ['wcag2a', 'wcag111'],
             nodes: [{ html: '<img src="test.png">', target: ['img'], impact: 'serious', failureSummary: 'Add alternative text',
-              screenshotPath: await writeIssueScreenshot(path.dirname(directory)) }],
+              screenshotPath: await writeIssueScreenshot(directory) }],
           }],
           incomplete: [],
           passes: [],
@@ -114,7 +114,7 @@ async function fixture(t, { unfinishedDiscovery = false, initial = false, scanne
     await discovery.close();
     progress.close();
     await restoreLocalCheckpoint(loaded);
-    progress = await CheckpointProgressTracker.open('scan-001', working, path.dirname(directory));
+    progress = await CheckpointProgressTracker.open('scan-001', working, directory);
     discovery = await ScanDiscoveryQueue.open('scan-001', working, queueName, discoveryQueueName);
     discovery.sitemapFetchSummary = loaded.discoveryQueueSnapshot.sitemapFetchSummary;
     discovery.intelligentCrawl = loaded.discoveryQueueSnapshot.intelligentCrawl;
@@ -165,6 +165,8 @@ test('restore uses the published state, retains findings and recovers pending na
     restored.progress,
     restored.discovery,
     loaded.checkpointMetadata.outcomeCount,
+    loaded.referencedAssetFiles,
+    loaded.checkpointMetadata.checkpointId,
   );
   await coordinator.initialize();
   assert.equal(await fs.readFile(path.join(directory, 'latest.json'), 'utf8'), pointerBefore);
@@ -257,16 +259,16 @@ test(`${scanner}: completed CLI resumes rebuild reports without crawling or chan
     assert.equal(data.activeScanDurationMs, 60_000);
     assert.equal(data.endTime, JSON.parse(await fs.readFile(path.join(directory, pointer.checkpointDirectory, 'checkpoint.json'), 'utf8')).createdAt);
     const archive = await JSZip.loadAsync(await fs.readFile(path.join(config.reportDirectory, 'oobee-scan-results.zip')));
-    assert.deepEqual(await fs.readFile(path.join(config.reportDirectory, issueScreenshotPath)), issueScreenshot);
-    assert.deepEqual(await archive.file(issueScreenshotPath).async('nodebuffer'), issueScreenshot);
-    const captures = JSON.parse(await fs.readFile(path.join(config.reportDirectory, 'pageDOMs/domManifest.json'), 'utf8'));
+    assert.deepEqual(await fs.readFile(path.join(config.reportDirectory, 'checkpoints', issueScreenshotPath)), issueScreenshot);
+    assert.deepEqual(await archive.file(`checkpoints/${issueScreenshotPath}`).async('nodebuffer'), issueScreenshot);
+    const captures = JSON.parse(await fs.readFile(path.join(config.reportDirectory, 'checkpoints/pageDOMs/domManifest.json'), 'utf8'));
     assert.equal(captures.pages.length, 2);
     for (const capture of captures.pages) {
       assert.deepEqual(await archive.file(capture.desktopScreenshot).async('nodebuffer'), issueScreenshot);
       assert.match(await fs.readFile(path.join(config.reportDirectory, capture.desktopDom), 'utf8'), /example.com/);
     }
     assert.ok(Object.keys(archive.files).some(file => file.endsWith('report.html')));
-    assert.ok(!Object.keys(archive.files).some(file => file.startsWith('checkpoints/')));
+    assert.ok(!Object.keys(archive.files).some(file => /progress\.sqlite|crawlee-queues\.json|scan-config\.json|checkpoint\.json|findings\//.test(file)));
     assert.equal(await fs.stat(path.join(scanDirectory, 'temporary-scan-state')).catch(() => null), null);
     await fs.writeFile(path.join(config.reportDirectory, 'report.html'), 'Interrupted report write');
   }
@@ -282,8 +284,8 @@ test(`${scanner}: completed CLI resumes rebuild reports without crawling or chan
   assert.equal(await fs.readFile(path.join(directory, 'latest.json'), 'utf8'), pointerBefore);
   const recovered = run(['-e', outputRoot]);
   assert.equal(recovered.status, 0, recovered.stdout + recovered.stderr);
-  assert.deepEqual(await fs.readFile(path.join(outputRoot, 'original-run', issueScreenshotPath)), issueScreenshot);
-  const recoveredCaptures = JSON.parse(await fs.readFile(path.join(outputRoot, 'original-run/pageDOMs/domManifest.json'), 'utf8'));
+  assert.deepEqual(await fs.readFile(path.join(outputRoot, 'original-run', 'checkpoints', issueScreenshotPath)), issueScreenshot);
+  const recoveredCaptures = JSON.parse(await fs.readFile(path.join(outputRoot, 'original-run/checkpoints/pageDOMs/domManifest.json'), 'utf8'));
   assert.equal(recoveredCaptures.pages.length, 2);
   assert.deepEqual(await fs.readFile(path.join(outputRoot, 'original-run', recoveredCaptures.pages[0].mobileScreenshot)), issueScreenshot);
   assert.deepEqual(await fs.readdir(outputRoot), ['original-run']);
@@ -346,7 +348,7 @@ test('sitemap checkpoints restore all pending seeds, saved successes and origina
   assert.equal(restored.progress.getPages().filter(page => page.status === 'scanned').length, 2);
   assert.equal((await restored.discovery.queue.getInfo()).pendingRequestCount, 2);
 
-  const coordinator = new ScanCheckpointCoordinator(loaded.configuration, restored.progress, restored.discovery, loaded.checkpointMetadata.outcomeCount);
+  const coordinator = new ScanCheckpointCoordinator(loaded.configuration, restored.progress, restored.discovery, loaded.checkpointMetadata.outcomeCount, loaded.referencedAssetFiles, loaded.checkpointMetadata.checkpointId);
   await coordinator.finish();
   const next = await loadLocalCheckpoint(directory);
 
@@ -440,6 +442,8 @@ test('a relocated checkpoint restores without any surviving working files', asyn
       progress,
       discovery,
       loaded.checkpointMetadata.outcomeCount,
+      loaded.referencedAssetFiles,
+      loaded.checkpointMetadata.checkpointId,
     );
     const pool = { currentConcurrency: 0, async pause() {}, resume() {}, async abort() {} };
     coordinator.recordOutcome(pool, () => true);

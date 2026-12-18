@@ -28,7 +28,7 @@ async function fixture(t) {
   const directory = path.join(root, 'scan');
   const temporary = path.join(directory, 'temporary-scan-state');
   const source = path.join(root, 'original-attempt');
-  const progress = await CheckpointProgressTracker.open('screenshots', temporary, root);
+  const progress = await CheckpointProgressTracker.open('screenshots', temporary, directory);
   const discovery = await ScanDiscoveryQueue.open('screenshots', temporary, 'crawlDomain');
   const configuration = {
     schemaVersion: 1,
@@ -143,7 +143,7 @@ test('published images survive loss of the original attempt and repeated checkpo
     assert.deepEqual(checkpoint.issueScreenshotPaths, [issueScreenshotPath]);
     assert.equal(checkpoint.checkpointMetadata.findingsCount, 1);
     assert.deepEqual(
-      checkpoint.checkpointMetadata.assetFiles.filter(file => file.startsWith('elemScreenshots/')),
+      checkpoint.referencedAssetFiles.filter(file => file.startsWith('elemScreenshots/')),
       [issueScreenshotPath],
     );
     assert.equal(
@@ -158,7 +158,7 @@ test('published images survive loss of the original attempt and repeated checkpo
     );
     await restoreLocalCheckpoint(checkpoint);
     assert.deepEqual(await fs.readFile(path.join(progress.sharedAssetsDirectory, issueScreenshotPath)), issueScreenshot);
-    const restored = await CheckpointProgressTracker.open('screenshots', temporary, path.dirname(directory));
+    const restored = await CheckpointProgressTracker.open('screenshots', temporary, directory);
     assert.equal(
       (await restored.readFindings(restored.getPage(url))).mustFix.rules['image-alt'].items[0]
         .screenshotPath,

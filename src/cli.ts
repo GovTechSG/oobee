@@ -384,7 +384,7 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
       data.checkpointProgressTracker = await CheckpointProgressTracker.open(
         configuration.scanId,
         temporaryScanStateDirectory,
-        path.dirname(configuration.checkpoint.directory),
+        configuration.checkpoint.directory,
       );
 
       const { ScanDiscoveryQueue } = await import('./resume/scanDiscoveryQueue.js');
@@ -417,6 +417,8 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
         data.checkpointProgressTracker,
         data.scanDiscovery,
         restoredCheckpoint?.checkpointMetadata.outcomeCount,
+        restoredCheckpoint?.referencedAssetFiles,
+        restoredCheckpoint?.checkpointMetadata.checkpointId,
       );
 
       consoleLogger.info(

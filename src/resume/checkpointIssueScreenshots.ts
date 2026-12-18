@@ -31,6 +31,19 @@ export function collectIssueScreenshotPaths(findings: unknown): string[] {
   return [...screenshotPaths];
 }
 
+/** Change only parsed report data; saved findings remain immutable. */
+export function prefixReportScreenshotPaths(findings: unknown, directory: string): void {
+  for (const category of ['mustFix', 'goodToFix', 'needsReview', 'passed'] as const) {
+    for (const rule of Object.values((findings as ScreenshotFindings)?.[category]?.rules ?? {})) {
+      for (const item of rule.items ?? []) {
+        if (item.screenshotPath === undefined || item.screenshotPath === '') continue;
+        validateIssueScreenshotPath(item.screenshotPath);
+        item.screenshotPath = `${directory}/${item.screenshotPath}`;
+      }
+    }
+  }
+}
+
 /** Validate every referenced image before replacing the current attempt's state. */
 export async function validateIssueScreenshots(
   directory: string,

@@ -96,10 +96,10 @@ Keep source comments and contributor links aligned with that guide.
   published snapshots and the latest pointer. Restore rebuilds this temporary folder;
   do not upload it or migrate surviving legacy `working/` folders automatically.
 - Checkpoints retain accessibility issue screenshots referenced by accepted findings,
-  using shared `elemScreenshots/html/<content-hash>.jpeg` files beside the checkpoint store.
+  using shared `elemScreenshots/html/<content-hash>.jpeg` files inside the checkpoint store.
   Await capture writes, copy/validate images before saving findings, publish only
   referenced images, and validate their content hashes before restoring state.
-  Reports copy retained images alongside new findings into their output and ZIP.
+  Reports prefix capture references with `checkpoints/`, copy accepted media only when output differs, and include them in the ZIP. Never rewrite saved findings to change report paths.
   Wrappers include these images in checkpoint transfer inventories.
 - Unit capture coverage lives in `tests/resumeIssueScreenshots.test.mjs`,
   `tests/resumePageCaptures.test.mjs` and report/restore regressions.
@@ -117,7 +117,7 @@ Keep source comments and contributor links aligned with that guide.
   files under `pageDOMs/<capture-type>/<sha256>.<extension>` before accepting findings,
   and save the entry (including capture errors) in that page's findings envelope.
   Include only accepted references in checkpoint metadata and validate every file before restore.
-  Reports rebuild `pageDOMs/domManifest.json` from all accepted entries and include
+  Reports rebuild `checkpoints/pageDOMs/domManifest.json` from all accepted entries and include
   the retained files in the output and ZIP, including completed-scan report recovery.
   Ordinary scans retain their existing capture filenames and manifest flow. Shared
   asset reads and atomic writes live in `src/resume/checkpointAssets.ts`; capture
@@ -229,19 +229,27 @@ Keep source comments and contributor links aligned with that guide.
   requests can take a checkpoint beyond the interval; do not enforce exact batches.
 - Use `node:sqlite.backup()` for a consistent SQLite snapshot. Derive accepted
   findings references from that backup and validate all referenced shared assets.
-  Store the sorted, complete `assetFiles` list in `checkpoint.json`, with only
-  SQLite, queue and configuration metadata inside each snapshot. Flush and rename
-  staging before atomically replacing `latest.json`. Shared `findings/`,
-  `elemScreenshots/html/` and `pageDOMs/` live in the checkpoint store's parent.
-  Publish immutable files once using flushed temporary files and exclusive links;
-  verify existing content rather than overwriting it. Never delete shared assets
-  during restore or snapshot cleanup. ZIPs exclude shared findings and unreferenced
-  capture files while retaining accepted report images and the DOM manifest.
-  After successful publication at a drained boundary, remove temporary raw page
-  captures; referenced content-named copies already exist in the shared store.
-- Snapshots under `checkpoint.snapshots/C<outcomes>-<uuid>/` are cumulative and
-  immutable. Publication failure preserves the previous pointer and stops the
-  tracked scan; an unreferenced complete snapshot may remain after pointer failure.
+  Keep `findings/`, `elemScreenshots/html/` and `pageDOMs/` directly inside the
+  checkpoint directory, beside `checkpoint.snapshots/`. Store each content-named
+  asset once before accepting its page result. Snapshots contain only complete
+  SQLite, queue, configuration and checkpoint metadata; never copy findings into
+  individual snapshots or maintain a cross-snapshot findings-location map.
+  Keep asset lists out of `checkpoint.json`. Derive accepted files from the
+  snapshot SQLite rows and screenshot/page-capture references in their findings.
+  `LocalCheckpoint.referencedAssetFiles` is an in-memory result, not serialized
+  metadata. Flush/rename snapshot staging before replacing `latest.json`.
+- Publish immutable shared files using flushed temporary files and exclusive links;
+  verify existing content rather than overwriting it. Restore needs the selected
+  metadata and every referenced shared file, with no dependency on older snapshot
+  folders. Do not delete shared assets while any retained checkpoint references them.
+- ZIPs exclude findings and checkpoint metadata, then explicitly add accepted report
+  images, page captures and the DOM manifest under `checkpoints/`. Output overrides
+  copy only accepted captures into their own `checkpoints/` directory. Ordinary scans
+  retain their existing output/ZIP paths. Remove temporary raw captures only after
+  successful drained publication.
+- Snapshot metadata is cumulative and immutable; findings and captures are shared.
+  Publication failure preserves the previous pointer and stops the tracked scan;
+  an unreferenced complete snapshot may remain after pointer failure.
 - `src/resume/restoreLocalCheckpoint.ts` follows only `latest.json` and its published snapshot.
   Validate schemas, identity, safe paths, SQLite integrity/version, queue roles,
   pending order, manifest counts and every referenced findings hash before replacing
@@ -319,18 +327,34 @@ Keep source comments and contributor links aligned with that guide.
 - Oobee reads and writes local checkpoint files. Wrappers own S3 transfers, remote
   pointer publication and replacement ECS tasks. Do not add S3 credentials,
   checkpoint transfer or task orchestration to the engine.
-- A wrapper uploads the selected complete snapshot and all referenced files before
-  advancing remote `latest.json`. Store shared files once at the scan prefix and
-  metadata under `checkpoints/`. Resume downloads that pointer, snapshot and shared
-  references with the original relative layout into a writable local directory. Working files and
-  older snapshots are not required; a local publication does not confirm remote durability.
-- Reuse `consoleLogger`. Errors stay visible without verbose mode; info/GUI logs
-  require enabled `OOBEE_VERBOSE` or `RUNNING_FROM_PH_GUI`. Unset, empty, `false`
-  and `0` disable those flags. Keep headers, cookies and other credentials out of logs.
-- Preserve the JSON log message emitted only after local pointer publication:
+- Emit structured `checkpoint.assets` upload instructions after local pointer
+  publication and before the matching `Checkpoint published:` marker. Include
+  `scanId`, `checkpointId`, `previousCheckpointId`, `latestCheckpoint`, the four
+  `snapshotFiles` and newly referenced `assets`; each file has `relativePath` and
+  absolute `filePath`. Emit instructions even when there are no new assets, so
+  seed/final metadata transfers remain possible. Seed the published-file set and
+  preceding checkpoint ID from validated restore data; do not repeat retained files.
+- `logFormat` exposes fields for this event at the top level as one JSON record.
+  Preserve the existing timestamp/level/message output for all other logs. Require
+  the existing verbose/GUI flags. Never log orphan files or failed publications.
+  Keep credentials out of logs.
+- Preserve the matching completion message:
   `Checkpoint published: <id>; scanId=<id>, outcomes=<count>, scanned=<count>, findings=<count>, reason=<initial|periodic|final>`.
-  Wrappers assemble complete stdout lines and use this marker to serialize uploads.
-  Keep producer and consumer formats aligned when changing it.
+  Wrappers assemble complete child stdout lines, buffer instructions by ID and
+  serialize uploads only after the matching marker. They copy logged paths rather
+  than reading local latest.json, SQLite or findings to select files. Validate
+  allowed paths/identity and preceding checkpoint continuity; stop on missing
+  instructions instead of publishing an incomplete remote pointer.
+- The wrapper saves its cumulative transferred shared paths and selected snapshot
+  paths in remote `transfer.json`, then publishes `latest.json` from the event's
+  pointer object. Restore copies the listed files; Oobee owns scan-data validation.
+  This transport inventory is wrapper-owned and separate from `checkpoint.json`,
+  which contains no asset list. Keep all shared paths below the checkpoint prefix.
+  A local publication does not confirm remote durability.
+- `tests/resumeCheckpoint.test.mjs` verifies structured logging, legacy log-format
+  preservation, post-publication timing, grouping, orphan exclusion and retained
+  resume assets. The manual queue-order browser test verifies the instruction chain
+  across real interrupted/restored crawling, screenshots, captures and reports.
 - Keep engine and wrapper changes independently reviewable. Do not commit, push,
   deploy or change external repositories unless explicitly authorized.
 

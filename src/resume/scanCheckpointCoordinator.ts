@@ -27,7 +27,6 @@ export type CheckpointManifest = {
   outcomeCount: number;
   pages: Record<PageProgressStatus, number>;
   findingsCount: number;
-  assetFiles: string[];
 };
 
 export type LatestCheckpoint = {
@@ -45,6 +44,8 @@ export class ScanCheckpointCoordinator {
   private publishedOutcomeCount = 0;
   private publication: Promise<void> | undefined;
   private finishing = false;
+  private publishedAssetFiles: Set<string>;
+  private publishedCheckpointId: string | undefined;
   failure: Error | undefined;
 
   constructor(
@@ -52,7 +53,11 @@ export class ScanCheckpointCoordinator {
     private readonly progress: CheckpointProgressTracker,
     private readonly discovery: ScanDiscoveryQueue,
     restoredOutcomeCount?: number,
+    restoredAssetFiles: readonly string[] = [],
+    restoredCheckpointId?: string,
   ) {
+    this.publishedAssetFiles = new Set(restoredAssetFiles);
+    this.publishedCheckpointId = restoredCheckpointId;
     this.restored = restoredOutcomeCount !== undefined;
     this.outcomeCount = restoredOutcomeCount ?? 0;
     this.publishedOutcomeCount = this.outcomeCount;
@@ -234,6 +239,9 @@ export class ScanCheckpointCoordinator {
       await validateIssueScreenshots(this.progress.sharedAssetsDirectory, issueScreenshotPaths);
       await validatePageCaptures(this.progress.sharedAssetsDirectory, pageCaptures);
 
+      const referencedAssetFiles = [
+        ...new Set([...findings, ...issueScreenshotPaths, ...pageCaptures.flatMap(getPageCapturePaths)]),
+      ].sort();
       const manifest: CheckpointManifest = {
         schemaVersion: RESUME_SCHEMA_VERSION,
         scanId,
@@ -243,7 +251,6 @@ export class ScanCheckpointCoordinator {
         outcomeCount: this.outcomeCount,
         pages: counts,
         findingsCount: findings.size,
-        assetFiles: [...new Set([...findings, ...issueScreenshotPaths, ...pageCaptures.flatMap(getPageCapturePaths)])].sort(),
       };
       await this.writeJson(path.join(staging, 'checkpoint.json'), manifest);
       await rename(staging, destination);
@@ -257,6 +264,29 @@ export class ScanCheckpointCoordinator {
       };
       await this.writeJson(pointerTemporaryPath, latest);
       await rename(pointerTemporaryPath, path.join(scanDirectory, 'latest.json'));
+      // The wrapper copies these exact files after the matching publication marker.
+      // Emit for every checkpoint, including seed/final checkpoints without new assets.
+      const newAssets = referencedAssetFiles
+        .filter(relativePath => !this.publishedAssetFiles.has(relativePath))
+        .map(relativePath => ({
+          relativePath,
+          filePath: path.join(scanDirectory, relativePath),
+        }));
+      consoleLogger.info('Checkpoint files available', {
+        event: 'checkpoint.assets',
+        scanId,
+        checkpointId,
+        previousCheckpointId: this.publishedCheckpointId ?? null,
+        latestCheckpoint: latest,
+        snapshotFiles: ['checkpoint.json', 'scan-config.json', 'progress.sqlite', 'crawlee-queues.json']
+          .map(file => ({
+            relativePath: `${relativeDirectory}/${file}`,
+            filePath: path.join(destination, file),
+          })),
+        assets: newAssets,
+      });
+      this.publishedAssetFiles = new Set(referencedAssetFiles);
+      this.publishedCheckpointId = checkpointId;
       this.publishedOutcomeCount = manifest.outcomeCount;
       // The pool is drained and accepted captures are retained in the shared store.
       await rm(path.join(this.progress.temporaryScanStateDirectory, PageCaptureRootDirectory), { recursive: true, force: true })

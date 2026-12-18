@@ -78,6 +78,18 @@ export function getPageCapturePaths(entry: PageCaptureEntry): string[] {
   return files;
 }
 
+/** Project capture paths for a report without changing the saved checkpoint entry. */
+export function prefixReportPageCapturePaths(
+  entry: PageCaptureEntry,
+  directory: string,
+): PageCaptureEntry {
+  const reportEntry = structuredClone(entry);
+  for (const field of Object.keys(captureFileLocations) as (keyof typeof captureFileLocations)[]) {
+    if (entry[field]) reportEntry[field] = `${directory}/${entry[field]}`;
+  }
+  return reportEntry;
+}
+
 export async function validatePageCaptures(
   directory: string,
   entries: PageCaptureEntry[],
