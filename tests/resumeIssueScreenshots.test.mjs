@@ -116,7 +116,7 @@ test('published images survive loss of the original attempt and repeated checkpo
   assert.deepEqual(await fs.readFile(path.join(progress.sharedAssetsDirectory, issueScreenshotPath)), issueScreenshot);
   progress.markScanned(saved);
   const request = await discovery.queue.fetchNextRequest();
-  discovery.setDiscoveryComplete(request, true);
+  discovery.setPageLinkDiscoveryCompleted(request, true);
   await discovery.queue.markRequestHandled(request);
   // An image referenced only by unaccepted findings must not enter the checkpoint.
   const orphan = await writeIssueScreenshot(

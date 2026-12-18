@@ -36,7 +36,7 @@ test('the export retains handled state and complete pending request options', as
   const { state } = await fixture(t);
   const first = await state.queue.addRequest({ url: 'https://example.com/page-1' });
   const firstRequest = await state.queue.getRequest(first.requestId);
-  state.setDiscoveryComplete(firstRequest, true);
+  state.setPageLinkDiscoveryCompleted(firstRequest, true);
   await state.queue.markRequestHandled(firstRequest);
   const second = await state.queue.addRequest({
     url: 'https://example.com/page-2', uniqueKey: 'custom-page-key',
@@ -102,7 +102,7 @@ test('saved axe findings can coexist with unfinished native discovery work', asy
     await state.queue.addRequest({ url });
     const active = await state.queue.fetchNextRequest();
     assert.equal(active.url, url);
-    state.setDiscoveryComplete(active, false);
+    state.setPageLinkDiscoveryCompleted(active, false);
     progress.beginAttempt(url);
     const saved = await progress.saveFindings(url, url, 200, { url, pageTitle: 'Page 1' });
     progress.markScanned(saved);

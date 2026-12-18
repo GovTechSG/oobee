@@ -98,7 +98,7 @@ async function fixture(t, { unfinishedDiscovery = false, initial = false, scanne
         }, undefined, reporting ? await writePageCapture(working, url) : undefined),
       );
       const request = await targetQueue.getRequest(added.requestId);
-      discovery.setDiscoveryComplete(request, !(unfinishedDiscovery && number === 2));
+      discovery.setPageLinkDiscoveryCompleted(request, !(unfinishedDiscovery && number === 2));
       await targetQueue.markRequestHandled(request);
     }
   }

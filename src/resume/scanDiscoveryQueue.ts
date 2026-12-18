@@ -184,7 +184,7 @@ export class ScanDiscoveryQueue {
     return snapshot;
   }
 
-  setDiscoveryComplete(request: Request, complete: boolean): void {
+  setPageLinkDiscoveryCompleted(request: Request, complete: boolean): void {
     // Crawlee persists userData when it handles or retries the request. A
     // pending request or this false flag retains unfinished discovery work.
     request.userData.oobeeDiscoveryComplete = complete;

@@ -316,7 +316,7 @@ const crawlIntelligentSitemap = async (
             followRobots,
             safeMode,
             requestQueueOverride: discoveryQueue,
-            seedEntryUrl: !sitemapPageUrls.has(normUrl(url)),
+            shouldAddStartingUrlToQueue: !sitemapPageUrls.has(normUrl(url)),
             sitemapPageUrls,
             scanDuration: remainingDuration()
           }

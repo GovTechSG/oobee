@@ -71,7 +71,7 @@ async function fixture(t, interval = 2, intelligent = false) {
       progress.recordFailure(url, status, `HTTP ${status}`);
     }
     const request = await discovery.queue.getRequest(operation.requestId);
-    discovery.setDiscoveryComplete(request, status === 200);
+    discovery.setPageLinkDiscoveryCompleted(request, status === 200);
     await discovery.queue.markRequestHandled(request);
     return progress.getPage(url);
   }

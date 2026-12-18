@@ -439,13 +439,13 @@ const crawlSitemap = async ({
       maxRequestRetries: 3,
       postNavigationHooks: [
         async context => {
-          const observed = navigationResponses.get(context.request);
+          const navigationResponseCapture = navigationResponses.get(context.request);
 
-          if (!context.response && observed?.response) {
-            context.response = observed.response;
+          if (!context.response && navigationResponseCapture?.response) {
+            context.response = navigationResponseCapture.response;
           }
 
-          observed?.stop();
+          navigationResponseCapture?.stop();
 
           if (checkpointProgressTracker && !context.response && !context.request.skipNavigation) {
             context.request.noRetry = true;
@@ -531,10 +531,10 @@ const crawlSitemap = async ({
               response.request().isNavigationRequest() &&
               response.frame() === page.mainFrame()
             ) {
-              const observed = navigationResponses.get(request);
+              const navigationResponseCapture = navigationResponses.get(request);
 
-              if (observed) {
-                observed.response = response;
+              if (navigationResponseCapture) {
+                navigationResponseCapture.response = response;
               }
             }
           };
@@ -626,7 +626,7 @@ const crawlSitemap = async ({
         const exclusionsBeforeRequest = urlsCrawled.userExcluded.length;
         const invalidBeforeRequest = urlsCrawled.invalid.length;
         const redirectsBeforeRequest = urlsCrawled.notScannedRedirects.length;
-        if (scanDiscovery) scanDiscovery.setDiscoveryComplete(request, false);
+        if (scanDiscovery) scanDiscovery.setPageLinkDiscoveryCompleted(request, false);
         const enqueueIntelligentLinks = async () => {
           if (!fromCrawlIntelligentSitemap) {
             return;
@@ -687,7 +687,7 @@ const crawlSitemap = async ({
               }
             }
 
-            scanDiscovery?.setDiscoveryComplete(request, true);
+            scanDiscovery?.setPageLinkDiscoveryCompleted(request, true);
           } catch (error) {
             // Keep unfinished discovery retryable, but never swallow a storage failure.
             if (checkpointProgressTracker?.failure) {
@@ -1151,7 +1151,7 @@ const crawlSitemap = async ({
             }
 
             if (!fromCrawlIntelligentSitemap && checkpointProgressTracker.getPage(request.url)?.status === 'scanned') {
-              scanDiscovery?.setDiscoveryComplete(request, true);
+              scanDiscovery?.setPageLinkDiscoveryCompleted(request, true);
             }
 
             recordCheckpointOutcome(request);

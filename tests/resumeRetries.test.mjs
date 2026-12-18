@@ -83,7 +83,7 @@ test('eligible failures recover on the third resume while exclusions and success
       if (status === 410) exclusions.add(url);
       else eligible.add(url);
     }
-    discovery.setDiscoveryComplete(request, status === 200);
+    discovery.setPageLinkDiscoveryCompleted(request, status === 200);
     await discovery.queue.markRequestHandled(request);
     coordinator.recordOutcome(pool, () => true);
   }
@@ -146,7 +146,7 @@ test('eligible failures recover on the third resume while exclusions and success
         );
       }
       assert.equal(progress.getPage(request.url).attempts, previousAttempts + 1);
-      discovery.setDiscoveryComplete(request, resume >= 3);
+      discovery.setPageLinkDiscoveryCompleted(request, resume >= 3);
       await discovery.queue.markRequestHandled(request);
       nextCoordinator.recordOutcome(pool, () => true);
     }
