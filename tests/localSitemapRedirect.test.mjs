@@ -22,6 +22,7 @@ const worker = `
   const config = JSON.parse(process.env.OOBEE_REDIRECT_CASE);
   let suppressedNavigationResponses = 0;
   let checkpointPauseRequested = false;
+  let injectedPeriodicFailures = 0;
   const checkpointPauses = [];
   const load = p => import(pathToFileURL(path.resolve('dist', p)).href);
   if (!config.live) {
@@ -116,7 +117,7 @@ const worker = `
         return saveFindings(...args);
       };
     }
-    if (config.checkpointDrain || config.failFindingsAssetUrl) {
+    if (config.checkpointDrain || config.failFindingsAssetUrl || config.failFirstPeriodicCheckpoint) {
       const { ScanCheckpointCoordinator } = await load('resume/scanCheckpointCoordinator.js');
       scanCheckpoint = new ScanCheckpointCoordinator({
         schemaVersion: 1, scanId: 'discovery-test',
@@ -125,6 +126,16 @@ const worker = `
         entryUrl: config.url,
         scanOptions: { scanner: 'Website', maxpages: config.maxPages, fileTypes: FileTypes.HtmlOnly },
       }, checkpointProgressTracker, scanDiscovery);
+      if (config.failFirstPeriodicCheckpoint) {
+        const publish = scanCheckpoint.publishCheckpoint.bind(scanCheckpoint);
+        scanCheckpoint.publishCheckpoint = async reason => {
+          if (reason === 'periodic' && injectedPeriodicFailures === 0) {
+            injectedPeriodicFailures++;
+            throw Object.assign(new Error('Intentional transient checkpoint write failure'), { code: 'ENOSPC' });
+          }
+          return publish(reason);
+        };
+      }
       const record = scanCheckpoint.recordOutcome.bind(scanCheckpoint);
       const observedPools = new WeakSet();
       scanCheckpoint.recordOutcome = (pool, canResume) => {
@@ -174,6 +185,7 @@ const worker = `
   fs.writeFileSync(path.join(config.dir, 'outcome.json'), JSON.stringify({
     ...urlsCrawled,
     ...(config.missingNavigationResponse && { suppressedNavigationResponses }),
+    ...(config.failFirstPeriodicCheckpoint && { injectedPeriodicFailures }),
     ...(checkpointProgressTracker && { progress: checkpointProgressTracker.getPages() }),
     ...(scanDiscovery && { discovery: JSON.parse(fs.readFileSync(scanDiscovery.statePath, 'utf8')) }),
     ...(scanCheckpoint && {
@@ -294,6 +306,32 @@ for (const strategy of [undefined, 'same-hostname', 'all']) {
 const page = title => ({ contentType: 'text/html', body: `<!doctype html><html lang="en"><title>${title}</title><main><h1>${title}</h1></main></html>` });
 
 for (const scanner of ['website', 'sitemap', 'local sitemap']) {
+  test(`${scanner}: a transient periodic checkpoint failure resumes crawling and later publishes`, async () => {
+    const urls = Array.from({ length: 5 }, (_, index) => `https://proxy.example.test/page-${index + 1}`);
+    const routes = Object.fromEntries(urls.map((url, index) => [url, page(`Page ${index + 1}`)]));
+    routes[urls[0]].body += urls.slice(1).map(url => `<a href="${url}">Next page</a>`).join('');
+    const result = await crawl({
+      url: urls[0],
+      domain: scanner === 'website',
+      remote: scanner === 'sitemap',
+      trackProgress: true,
+      maxPages: 5,
+      failFirstPeriodicCheckpoint: true,
+      sitemapBody: `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${
+        urls.map(url => `<url><loc>${url}</loc></url>`).join('')
+      }</urlset>`,
+      routes,
+    });
+    assert.equal(result.injectedPeriodicFailures, 1);
+    assert.deepEqual(result.scanned.map(page => page.url).sort(), urls.sort());
+    assert.equal(result.progress.filter(page => page.status === 'scanned').length, 5);
+    assert.ok(result.checkpoints.some(checkpoint => checkpoint.reason === 'periodic' && checkpoint.outcomeCount >= 4));
+    assert.ok(!result.checkpoints.some(checkpoint => checkpoint.reason === 'periodic' && checkpoint.outcomeCount === 2));
+    const final = result.checkpoints.find(checkpoint => checkpoint.reason === 'final');
+    assert.equal(final.pages.scanned, 5);
+    assert.equal(final.findingsCount, 5);
+  });
+
   test(`${scanner}: a page findings save failure does not stop other pages or checkpoints`, async () => {
     const failedUrl = 'https://proxy.example.test/missing-image';
     const nextUrl = 'https://proxy.example.test/next-page';

@@ -17,6 +17,8 @@ import type { PageCaptureEntry } from '../crawlers/pageCapture.js';
 
 type CheckpointPool = Pick<AutoscaledPool, 'pause' | 'resume' | 'abort' | 'currentConcurrency'>;
 
+const MAX_CONSECUTIVE_PERIODIC_FAILURES = 3;
+
 export type CheckpointManifest = {
   // Shared version for the resume JSON bundle; SQLite is versioned separately.
   schemaVersion: typeof RESUME_SCHEMA_VERSION;
@@ -41,7 +43,9 @@ export type LatestCheckpoint = {
 /** One worker owns a scan. Call publication only while crawler work is idle. */
 export class ScanCheckpointCoordinator {
   private outcomeCount = 0;
-  private publishedOutcomeCount = 0;
+  private lastCheckpointAttemptOutcomeCount = 0;
+  private consecutivePeriodicFailures = 0;
+  private readonly drainTimeoutMs = Number(process.env.OOBEE_CHECKPOINT_DRAIN_TIMEOUT_MS ?? 120_000);
   private publication: Promise<void> | undefined;
   private finishing = false;
   private publishedAssetFiles: Set<string>;
@@ -60,12 +64,23 @@ export class ScanCheckpointCoordinator {
     this.publishedCheckpointId = restoredCheckpointId;
     this.restored = restoredOutcomeCount !== undefined;
     this.outcomeCount = restoredOutcomeCount ?? 0;
-    this.publishedOutcomeCount = this.outcomeCount;
+    this.lastCheckpointAttemptOutcomeCount = this.outcomeCount;
     if (
       !Number.isSafeInteger(configuration.checkpointEveryOutcomes) ||
       configuration.checkpointEveryOutcomes < 1
     ) {
       throw new Error('Checkpoint interval must be a positive integer.');
+    }
+
+    // Node.js resets timer delays above 2³¹ − 1 milliseconds to 1 millisecond.
+    // https://nodejs.org/api/timers.html#settimeoutcallback-delay-args
+    const isValidCheckpointDrainTimeout =
+      Number.isSafeInteger(this.drainTimeoutMs) &&
+      this.drainTimeoutMs >= 1 &&
+      this.drainTimeoutMs <= 2_147_483_647;
+
+    if (!isValidCheckpointDrainTimeout) {
+      throw new Error('OOBEE_CHECKPOINT_DRAIN_TIMEOUT_MS must be a positive integer no greater than 2147483647.');
     }
   }
 
@@ -105,7 +120,7 @@ export class ScanCheckpointCoordinator {
       this.finishing ||
       this.publication ||
       !canResume() ||
-      this.outcomeCount - this.publishedOutcomeCount < this.configuration.checkpointEveryOutcomes
+      this.outcomeCount - this.lastCheckpointAttemptOutcomeCount < this.configuration.checkpointEveryOutcomes
     ) {
       return;
     }
@@ -115,20 +130,44 @@ export class ScanCheckpointCoordinator {
         `Checkpoint requested: scanId=${this.configuration.scanId}, outcomes=${this.outcomeCount}, ` +
         `interval=${this.configuration.checkpointEveryOutcomes}, activeRequests=${pool.currentConcurrency}; pausing new crawl tasks.`,
       );
-      await pool.pause();
-      await this.waitForIdle(pool);
+      await this.pauseAndDrain(pool);
       consoleLogger.info(
         `Checkpoint drain complete: scanId=${this.configuration.scanId}, outcomes=${this.outcomeCount}; publishing checkpoint.`,
       );
       await this.publishCheckpoint('periodic');
+      this.consecutivePeriodicFailures = 0;
       if (!this.finishing && canResume()) {
         pool.resume();
       }
     })()
       .catch(async error => {
-        this.failure = error instanceof Error ? error : new Error(String(error));
-        this.progress.failure = this.failure;
-        await pool.abort().catch(() => {});
+        const publicationError = error instanceof Error ? error : new Error(String(error));
+        this.consecutivePeriodicFailures++;
+        this.lastCheckpointAttemptOutcomeCount = this.outcomeCount;
+        const canContinueScanning = !this.finishing && canResume();
+        const hasUndrainedHandlersDuringStop =
+          publicationError instanceof CheckpointDrainTimeoutError &&
+          pool.currentConcurrency > 0 && !canContinueScanning;
+        const shouldStopScan = Boolean(this.progress.failure) ||
+          hasUndrainedHandlersDuringStop ||
+          !isRetryablePeriodicCheckpointError(publicationError) ||
+          this.consecutivePeriodicFailures >= MAX_CONSECUTIVE_PERIODIC_FAILURES;
+
+        consoleLogger.error(
+          `Periodic checkpoint failed: scanId=${this.configuration.scanId}, outcomes=${this.outcomeCount}, ` +
+          `consecutiveFailures=${this.consecutivePeriodicFailures}/${MAX_CONSECUTIVE_PERIODIC_FAILURES}, ` +
+          `error=${publicationError.message}; ` +
+          (shouldStopScan ? 'Stopping scan; the previous checkpoint remains available.' :
+            'Previous checkpoint retained; retrying at the next outcome interval or finalization.'),
+        );
+
+        if (shouldStopScan) {
+          this.failure = this.progress.failure ?? publicationError;
+          this.progress.failure = this.failure;
+          await pool.abort().catch(() => {});
+        } else if (canContinueScanning) {
+          pool.resume();
+        }
       })
       .finally(() => {
         this.publication = undefined;
@@ -153,14 +192,30 @@ export class ScanCheckpointCoordinator {
   }
 
   /** Drain an intelligent crawl phase before its orchestrator starts the next one. */
-  async waitForIdle(pool: CheckpointPool): Promise<void> {
+  async waitForIdle(pool: CheckpointPool, deadline = Date.now() + this.drainTimeoutMs): Promise<void> {
     // abort() can resolve crawler.run() before active request handlers finish.
-    const deadline = Date.now() + 120_000;
     while (pool.currentConcurrency > 0) {
       if (Date.now() >= deadline) {
-        throw new Error('Cannot checkpoint while crawl requests are still active.');
+        throw new CheckpointDrainTimeoutError('Cannot checkpoint while crawl requests are still active.');
       }
       await setTimeout(50);
+    }
+  }
+
+  private async pauseAndDrain(pool: CheckpointPool): Promise<void> {
+    const deadline = Date.now() + this.drainTimeoutMs;
+    const paused = pool.pause();
+    const timeoutController = new AbortController();
+    // Enforce our own deadline: Crawlee's pause timeout units vary by version.
+    const timedOut = setTimeout(this.drainTimeoutMs, undefined, { signal: timeoutController.signal })
+      .then(() => {
+        throw new CheckpointDrainTimeoutError('Timed out waiting for the crawler to pause.');
+      });
+    try {
+      await Promise.race([paused, timedOut]);
+      await this.waitForIdle(pool, deadline);
+    } finally {
+      timeoutController.abort();
     }
   }
 
@@ -287,7 +342,7 @@ export class ScanCheckpointCoordinator {
       });
       this.publishedAssetFiles = new Set(referencedAssetFiles);
       this.publishedCheckpointId = checkpointId;
-      this.publishedOutcomeCount = manifest.outcomeCount;
+      this.lastCheckpointAttemptOutcomeCount = manifest.outcomeCount;
       // The pool is drained and accepted captures are retained in the shared store.
       await rm(path.join(this.progress.temporaryScanStateDirectory, PageCaptureRootDirectory), { recursive: true, force: true })
         .catch(error => consoleLogger.warn(`Could not remove temporary page captures: ${String(error)}`));
@@ -318,4 +373,13 @@ export class ScanCheckpointCoordinator {
       await handle.close();
     }
   }
+}
+
+class CheckpointDrainTimeoutError extends Error {}
+
+function isRetryablePeriodicCheckpointError(error: Error): boolean {
+  // Missing accepted files and invalid checkpoint state remain fatal.
+  const code = 'code' in error ? String(error.code) : '';
+  return error instanceof CheckpointDrainTimeoutError ||
+    ['ENOSPC', 'EDQUOT', 'EACCES', 'EPERM', 'EBUSY', 'EMFILE', 'ENFILE', 'EIO', 'EAGAIN', 'ETIMEDOUT'].includes(code);
 }

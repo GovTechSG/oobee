@@ -175,9 +175,16 @@ report tools. Update these references when behaviour or source paths change.
   atomically replace `latest.json`. Save configuration only in snapshots, without
   a separate parent `scan-config.json`. Keep counts/identity in metadata, not asset lists.
 - Snapshots are cumulative and immutable. Restore requires the selected snapshot
-  and referenced shared files, not earlier snapshot folders. Publication failures
-  stop tracked scanning and preserve the prior pointer if replacement has not
-  succeeded; a complete unreferenced snapshot can remain after pointer failure.
+  and referenced shared files, not earlier snapshot folders. Recoverable periodic
+  I/O or drain failures retain the prior pointer and resume only when allowed;
+  retry after the next interval of new outcomes or at finalization. Stop after
+  three consecutive failures and reset the count on success. Invalid/missing
+  accepted state and database failures remain fatal; initial/final publication
+  failures propagate immediately. A complete unreferenced snapshot can remain
+  after pointer failure. Bound both pause and idle waiting with
+  `OOBEE_CHECKPOINT_DRAIN_TIMEOUT_MS`; never capture before active work drains.
+  A periodic drain timeout with active handlers during shutdown/finalization is
+  fatal, preventing a later final checkpoint from bypassing that failed drain.
 - Follow only the published pointer during restore. Validate schema, identity,
   safe paths, SQLite integrity/version, queue roles/order, counts and findings/
   capture hashes before changing temporary state. Keep per-file validation.
@@ -384,6 +391,7 @@ The `constants` default export object holds runtime state:
 | `OOBEE_CONSECUTIVE_MAX_RETRIES` | Max consecutive HTTP failures before circuit breaker aborts crawl. `0` disables this check (default `0`) |
 | `OOBEE_MAX_RATCHET_CYCLES` | Max number of concurrency halvings without a full recovery before the crawl aborts. `0` disables this check (default `0`) |
 | `OOBEE_MAX_IDLE_MINUTES` | Max minutes without a successful page scan before the crawl aborts and generates a partial report. `0` disables this check (default `0`) |
+| `OOBEE_CHECKPOINT_DRAIN_TIMEOUT_MS` | Checkpoint pause/drain deadline in milliseconds (default `120000`). Periodic timeouts preserve the last checkpoint and follow the bounded retry policy. |
 | `OOBEE_SSRF_PROTECTION` | `1`/`true`/`yes` = restrict `scanCustomFlow` to public `http(s)` targets (refuses `file://`, localhost and private hosts). **Required** for library consumers that forward untrusted URLs. Default off. |
 | `OOBEE_VALIDATE_URL` | If set, exit after URL validation without scanning |
 | `OOBEE_AXE_RECHECK_HYDRATION_MS` | Fixed post-axe delay before rechecking selected hydration-sensitive violations (`aria-valid-attr-value`, `target-size`, `aria-hidden-focus`, `color-contrast`, `color-contrast-enhanced`). Covers network-driven late updates. Default 1000ms; `0` skips the fixed delay. The wait only runs when one of those violations appears. |

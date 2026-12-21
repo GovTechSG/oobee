@@ -365,7 +365,11 @@ test('failure updating latest leaves the previous pointer and completed snapshot
   await fs.chmod(directory, 0o500);
   try {
     checkpoint.recordOutcome(pool, () => true);
-    await assert.rejects(checkpoint.waitForPublication(), /EACCES|EPERM/);
+    await checkpoint.waitForPublication();
+    assert.equal(checkpoint.failure, undefined);
+    assert.equal(progress.failure, undefined);
+    assert.equal(pool.aborts, 0);
+    assert.equal(pool.resumes, 1);
     assert.equal(await fs.readFile(path.join(directory, 'latest.json'), 'utf8'), before);
     assert.equal((await latest(directory)).manifest.reason, 'initial');
     assert.equal((await fs.readdir(path.join(directory, 'checkpoint.snapshots'))).length, 2);
@@ -374,6 +378,239 @@ test('failure updating latest leaves the previous pointer and completed snapshot
     assert.deepEqual(assetEvents, []);
   } finally {
     await fs.chmod(directory, 0o700);
+  }
+  await add(2);
+  checkpoint.recordOutcome(pool, () => true);
+  await checkpoint.waitForPublication();
+  const recovered = await latest(directory);
+  assert.equal(recovered.manifest.outcomeCount, 2);
+  assert.equal(recovered.manifest.findingsCount, 2);
+  assert.equal(assetEvents.length, 1);
+  assert.equal(assetEvents[0].previousCheckpointId, JSON.parse(before).checkpointId);
+  assert.equal(assetEvents[0].assets.filter(file => file.relativePath.startsWith('findings/')).length, 2);
+});
+
+test('a failed periodic checkpoint retries only after another full interval and retains all outcomes', async t => {
+  const { directory, checkpoint, progress, discovery, pool, add } = await fixture(t, 2);
+  await checkpoint.initialize();
+  const before = await fs.readFile(path.join(directory, 'latest.json'), 'utf8');
+  const saveState = discovery.saveState.bind(discovery);
+  let fail = true;
+  const publication = t.mock.method(discovery, 'saveState', async () => {
+    if (fail) throw Object.assign(new Error('Temporary disk full'), { code: 'ENOSPC' });
+    return saveState();
+  });
+  const pause = pool.pause.bind(pool);
+  let releasePause;
+  pool.currentConcurrency = 1;
+  pool.pause = () => {
+    pool.pauses++;
+    return new Promise(resolve => { releasePause = resolve; });
+  };
+  for (const number of [1, 2]) {
+    await add(number);
+    checkpoint.recordOutcome(pool, () => true);
+  }
+  await add(3);
+  checkpoint.recordOutcome(pool, () => true);
+  pool.currentConcurrency = 0;
+  releasePause();
+  await checkpoint.waitForPublication();
+  assert.equal(await fs.readFile(path.join(directory, 'latest.json'), 'utf8'), before);
+  assert.equal(checkpoint.failure, undefined);
+  assert.equal(progress.failure, undefined);
+  assert.equal(pool.aborts, 0);
+  assert.equal(pool.resumes, 1);
+
+  fail = false;
+  pool.pause = pause;
+  await add(4);
+  checkpoint.recordOutcome(pool, () => true);
+  await checkpoint.waitForPublication();
+  assert.equal(publication.mock.callCount(), 1, 'Do not retry on the very next outcome');
+  await add(5);
+  checkpoint.recordOutcome(pool, () => true);
+  await checkpoint.waitForPublication();
+  const recovered = await latest(directory);
+  assert.equal(publication.mock.callCount(), 2);
+  assert.equal(recovered.manifest.outcomeCount, 5);
+  assert.equal(recovered.manifest.findingsCount, 5);
+  assert.equal(pool.resumes, 2);
+});
+
+test('three consecutive periodic failures stop scanning and preserve the previous checkpoint', async t => {
+  const { directory, checkpoint, progress, discovery, pool, add } = await fixture(t, 1);
+  await checkpoint.initialize();
+  const before = await fs.readFile(path.join(directory, 'latest.json'), 'utf8');
+  t.mock.method(discovery, 'saveState', async () => {
+    throw Object.assign(new Error('Persistent disk full'), { code: 'ENOSPC' });
+  });
+  for (const number of [1, 2, 3]) {
+    await add(number);
+    checkpoint.recordOutcome(pool, () => true);
+    if (number < 3) await checkpoint.waitForPublication();
+    else await assert.rejects(checkpoint.waitForPublication(), /Persistent disk full/);
+  }
+  assert.equal(progress.failure, checkpoint.failure);
+  assert.equal(pool.resumes, 2);
+  assert.equal(pool.aborts, 1);
+  assert.equal(await fs.readFile(path.join(directory, 'latest.json'), 'utf8'), before);
+  await assert.rejects(checkpoint.finish(pool), /Persistent disk full/);
+  assert.ok((await fs.readdir(path.join(directory, 'checkpoint.snapshots'))).every(name => !name.endsWith('.tmp')));
+});
+
+test('a successful periodic publication resets the consecutive failure count', async t => {
+  const { directory, checkpoint, progress, discovery, pool, add } = await fixture(t, 1);
+  await checkpoint.initialize();
+  const saveState = discovery.saveState.bind(discovery);
+  let fail = true;
+  t.mock.method(discovery, 'saveState', async () => {
+    if (fail) throw Object.assign(new Error('Temporary disk full'), { code: 'ENOSPC' });
+    return saveState();
+  });
+  for (const number of [1, 2, 3, 4, 5]) {
+    fail = number !== 3;
+    await add(number);
+    checkpoint.recordOutcome(pool, () => true);
+    await checkpoint.waitForPublication();
+  }
+  assert.equal(checkpoint.failure, undefined);
+  assert.equal(progress.failure, undefined);
+  assert.equal(pool.aborts, 0);
+  assert.equal(pool.resumes, 5);
+  assert.equal((await latest(directory)).manifest.outcomeCount, 3);
+  fail = false;
+  await checkpoint.finish(pool);
+  assert.equal((await latest(directory)).manifest.outcomeCount, 5);
+});
+
+test('a periodic pause timeout resumes without capturing active work and a later checkpoint succeeds', async t => {
+  const previousTimeout = process.env.OOBEE_CHECKPOINT_DRAIN_TIMEOUT_MS;
+  process.env.OOBEE_CHECKPOINT_DRAIN_TIMEOUT_MS = '20';
+  t.after(() => {
+    if (previousTimeout === undefined) delete process.env.OOBEE_CHECKPOINT_DRAIN_TIMEOUT_MS;
+    else process.env.OOBEE_CHECKPOINT_DRAIN_TIMEOUT_MS = previousTimeout;
+  });
+  const { directory, checkpoint, discovery, pool, add } = await fixture(t, 1);
+  await checkpoint.initialize();
+  const before = await fs.readFile(path.join(directory, 'latest.json'), 'utf8');
+  const snapshot = t.mock.method(discovery, 'saveState');
+  pool.currentConcurrency = 1;
+  let completePause;
+  pool.pause = () => {
+    pool.pauses++;
+    return new Promise(resolve => { completePause = resolve; });
+  };
+  await add(1);
+  checkpoint.recordOutcome(pool, () => true);
+  await checkpoint.waitForPublication();
+  assert.equal(snapshot.mock.callCount(), 0, 'Never export queues while handlers are active');
+  assert.equal(await fs.readFile(path.join(directory, 'latest.json'), 'utf8'), before);
+  assert.equal(pool.resumes, 1);
+  assert.equal(pool.aborts, 0);
+
+  pool.currentConcurrency = 0;
+  completePause();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(snapshot.mock.callCount(), 0, 'A late pause completion must not publish the expired attempt');
+  pool.pause = async () => { pool.pauses++; };
+  await add(2);
+  checkpoint.recordOutcome(pool, () => true);
+  await checkpoint.waitForPublication();
+  assert.equal(snapshot.mock.callCount(), 1);
+  assert.equal((await latest(directory)).manifest.outcomeCount, 2);
+
+  // An already-stopped pool can return from pause() with active handlers.
+  pool.currentConcurrency = 1;
+  pool.pause = async () => { pool.pauses++; };
+  await add(3);
+  checkpoint.recordOutcome(pool, () => true);
+  await checkpoint.waitForPublication();
+  assert.equal(snapshot.mock.callCount(), 1);
+  assert.equal((await latest(directory)).manifest.outcomeCount, 2);
+  assert.equal(pool.aborts, 0);
+  pool.currentConcurrency = 0;
+  await checkpoint.finish(pool);
+  assert.equal((await latest(directory)).manifest.outcomeCount, 3);
+});
+
+test('a periodic failure never resumes an aborting scan, but finalization can recover', async t => {
+  const { directory, checkpoint, discovery, pool, add } = await fixture(t, 1);
+  await checkpoint.initialize();
+  const saveState = discovery.saveState.bind(discovery);
+  let fail = true;
+  t.mock.method(discovery, 'saveState', async () => {
+    if (fail) throw Object.assign(new Error('Temporary disk full'), { code: 'ENOSPC' });
+    return saveState();
+  });
+  let canResume = true;
+  await add(1);
+  checkpoint.recordOutcome(pool, () => canResume);
+  canResume = false;
+  await checkpoint.waitForPublication();
+  assert.equal(pool.resumes, 0);
+  assert.equal(pool.aborts, 0);
+  fail = false;
+  await checkpoint.finish(pool);
+  assert.equal((await latest(directory)).manifest.reason, 'final');
+  assert.equal(pool.resumes, 0);
+});
+
+test('a drain timeout during shutdown prevents an unsafe final checkpoint', async t => {
+  const previousTimeout = process.env.OOBEE_CHECKPOINT_DRAIN_TIMEOUT_MS;
+  process.env.OOBEE_CHECKPOINT_DRAIN_TIMEOUT_MS = '20';
+  t.after(() => {
+    if (previousTimeout === undefined) delete process.env.OOBEE_CHECKPOINT_DRAIN_TIMEOUT_MS;
+    else process.env.OOBEE_CHECKPOINT_DRAIN_TIMEOUT_MS = previousTimeout;
+  });
+  const { directory, checkpoint, progress, pool, add } = await fixture(t, 1);
+  await checkpoint.initialize();
+  const before = await fs.readFile(path.join(directory, 'latest.json'), 'utf8');
+  let completePause;
+  pool.currentConcurrency = 1;
+  pool.pause = () => new Promise(resolve => { completePause = resolve; });
+  let canResume = true;
+  await add(1);
+  checkpoint.recordOutcome(pool, () => canResume);
+  canResume = false;
+  await assert.rejects(checkpoint.waitForPublication(), /Timed out waiting for the crawler to pause/);
+  assert.equal(progress.failure, checkpoint.failure);
+  assert.equal(pool.aborts, 1);
+  assert.equal(pool.resumes, 0);
+  pool.currentConcurrency = 0;
+  completePause();
+  await assert.rejects(checkpoint.finish(), /Timed out waiting for the crawler to pause/);
+  assert.equal(await fs.readFile(path.join(directory, 'latest.json'), 'utf8'), before);
+});
+
+test('initial and final checkpoint failures propagate immediately', async t => {
+  const { directory, checkpoint, discovery, pool } = await fixture(t);
+  const snapshot = t.mock.method(discovery, 'saveState', async () => {
+    throw Object.assign(new Error('Disk full'), { code: 'ENOSPC' });
+  });
+  await assert.rejects(checkpoint.initialize(), /Disk full/);
+  assert.equal(await fs.stat(path.join(directory, 'latest.json')).catch(() => null), null);
+  snapshot.mock.restore();
+  await checkpoint.initialize();
+  const before = await fs.readFile(path.join(directory, 'latest.json'), 'utf8');
+  t.mock.method(discovery, 'saveState', async () => {
+    throw Object.assign(new Error('Disk full'), { code: 'ENOSPC' });
+  });
+  await assert.rejects(checkpoint.finish(pool), /Disk full/);
+  assert.equal(await fs.readFile(path.join(directory, 'latest.json'), 'utf8'), before);
+});
+
+test('invalid checkpoint drain timeouts fail before scanning', async t => {
+  const { configuration, progress, discovery } = await fixture(t);
+  const previousTimeout = process.env.OOBEE_CHECKPOINT_DRAIN_TIMEOUT_MS;
+  t.after(() => {
+    if (previousTimeout === undefined) delete process.env.OOBEE_CHECKPOINT_DRAIN_TIMEOUT_MS;
+    else process.env.OOBEE_CHECKPOINT_DRAIN_TIMEOUT_MS = previousTimeout;
+  });
+  for (const value of ['0', '-1', 'invalid', '1.5', '2147483648']) {
+    process.env.OOBEE_CHECKPOINT_DRAIN_TIMEOUT_MS = value;
+    assert.throws(() => new ScanCheckpointCoordinator(configuration, progress, discovery),
+      /OOBEE_CHECKPOINT_DRAIN_TIMEOUT_MS must be a positive integer/);
   }
 });
 

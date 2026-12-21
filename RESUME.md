@@ -90,6 +90,19 @@ Tracked concurrency is capped at the checkpoint interval. Active work can still
 finish after a checkpoint is requested, so its count may exceed the interval.
 For example, interval 2 can publish at 3 outcomes. The count is not a URL offset.
 
+A recoverable periodic checkpoint failure keeps the previous checkpoint selected
+and resumes crawling when allowed. Oobee retries after the next interval of new
+outcomes or during finalization. Three consecutive periodic failures stop the
+scan; a successful publication resets the count. Missing accepted files, invalid
+checkpoint state and database failures remain fatal. Initial and final checkpoint
+failures are reported immediately.
+
+`OOBEE_CHECKPOINT_DRAIN_TIMEOUT_MS` controls how long to wait for active work
+before capture (default: `120000`, or two minutes). A periodic drain timeout skips
+that capture and follows the retry policy; it never captures active handlers.
+A periodic drain timeout during shutdown or finalization stops the scan rather
+than publishing active work.
+
 ## Restore a local checkpoint
 
 Keep the original scanner and supply the saved results folder or its
