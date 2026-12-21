@@ -71,6 +71,11 @@ const worker = `
       }
       await context.route('**/*', route => {
         const url = route.request().url();
+        if (config.safeBrowsingBlock && url === config.url) {
+          // Simulate the navigation error used by the Safe Browsing handler.
+          process.env.GOOGLE_SAFE_BROWSING = '1';
+          return route.abort('blockedbyclient');
+        }
         if (config.routes?.[url]) return route.fulfill(config.routes[url]);
         if (config.remote && url === config.sitemap) return route.fulfill({
           contentType: config.extension === 'txt' ? 'text/plain' : 'application/xml',
@@ -90,6 +95,11 @@ const worker = `
     };
   }
   const { default: constants, FileTypes } = await load('constants/constants.js');
+  if (config.robotsDisallowedUrls) {
+    constants.robotsTxtUrls = {
+      [new URL(config.url).origin]: { disallowedUrls: config.robotsDisallowedUrls, allowedUrls: [] },
+    };
+  }
   const { crawlLocalFile } = await load('crawlers/crawlLocalFile.js');
   const { default: crawlSitemap } = await load('crawlers/crawlSitemap.js');
   const { default: crawlDomain } = await load('crawlers/crawlDomain.js');
@@ -303,7 +313,7 @@ for (const strategy of [undefined, 'same-hostname', 'all']) {
 }
 
 // Remote sitemap index whose children and pages span a sibling host and an unrelated domain.
-const page = title => ({ contentType: 'text/html', body: `<!doctype html><html lang="en"><title>${title}</title><main><h1>${title}</h1></main></html>` });
+const page = (title, content = '') => ({ contentType: 'text/html', body: `<!doctype html><html lang="en"><title>${title}</title><main><h1>${title}</h1>${content}</main></html>` });
 
 for (const scanner of ['website', 'sitemap', 'local sitemap']) {
   test(`${scanner}: a transient periodic checkpoint failure resumes crawling and later publishes`, async () => {
@@ -591,6 +601,61 @@ test('tracked sitemap accepts concurrent restored retry records for a URL only o
   assert.equal(result.scanned.length, 1);
   assert.equal(result.progress.filter(page => page.status === 'scanned').length, 1);
   assert.equal(result.discovery.queues[0].name, 'crawlSitemap');
+});
+
+test('checkpoint exclusions: website retains robots-disallowed links without queueing them', async () => {
+  const blocked = 'https://proxy.example.test/blocked';
+  const next = 'https://proxy.example.test/next';
+  const result = await crawl({
+    url: proxy, domain: true, trackProgress: true, maxPages: 2,
+    robotsDisallowedUrls: [blocked],
+    routes: {
+      [proxy]: page('Discovery', `<div hidden><a href="${blocked}">Blocked</a><a href="${next}">Next</a></div>`),
+      [next]: page('Next'),
+    },
+  });
+  const excluded = result.progress.find(page => page.url === blocked);
+  assert.equal(excluded?.status, 'excluded');
+  assert.equal(excluded.attempts, 0);
+  assert.equal(excluded.reason, 'Blocked by robots.txt');
+  assert.equal(excluded.findings_file, null);
+  assert.equal(result.discovery.queues[0].requests.some(item => item.request.url === blocked), false);
+});
+
+test('checkpoint exclusions: website retains a rejected redirect as excluded', async () => {
+  const result = await crawl({ url: proxy, destination, domain: true, trackProgress: true, strategy: 'same-hostname' });
+  const excluded = result.progress.find(page => page.url === proxy);
+  assert.equal(excluded?.status, 'excluded', JSON.stringify(result));
+  assert.equal(excluded.actual_url, destination);
+  assert.ok(result.notScannedRedirects.some(page => page.fromUrl === proxy && page.toUrl === destination));
+  assert.ok(result.userExcluded.some(page => page.url === proxy && page.actualUrl === excluded.actual_url));
+  assert.equal(excluded.findings_file, null);
+});
+
+for (const scanner of ['website', 'sitemap', 'local-sitemap']) {
+  test(`checkpoint exclusions: ${scanner} retains unsupported downloads as excluded`, async () => {
+    const result = await crawl({
+      url: proxy, trackProgress: true, domain: scanner === 'website', remote: scanner === 'sitemap',
+      routes: {
+        [proxy]: { contentType: 'application/octet-stream',
+          headers: { 'Content-Disposition': 'attachment; filename="fixture.bin"' }, body: 'fixture download' },
+      },
+    });
+    const excluded = result.progress.find(page => page.url === proxy);
+    assert.equal(excluded?.status, 'excluded');
+    assert.equal(excluded.reason, 'Not A Supported Document');
+    assert.equal(excluded.http_status, 0);
+    assert.equal(excluded.findings_file, null);
+    assert.ok(excluded.attempts > 0, 'The navigation reached the failed-request path');
+  });
+}
+
+test('checkpoint exclusions: sitemap retains simulated Safe Browsing blocks as excluded', async () => {
+  const result = await crawl({ url: proxy, remote: true, trackProgress: true, safeBrowsingBlock: true });
+  const excluded = result.progress.find(page => page.url === proxy);
+  assert.equal(excluded?.status, 'excluded');
+  assert.equal(excluded.reason, 'Blocked by Safe Browsing');
+  assert.equal(excluded.findings_file, null);
 });
 
 for (const [description, url] of [

@@ -102,6 +102,11 @@ report tools. Update these references when behaviour or source paths change.
 - Record pending URLs only after queue acceptance. With tracking enabled, await
   all enqueue batches and resolve accepted IDs to actual queued URLs. Do not record
   candidates in the transform callback; Crawlee applies scope filtering afterward.
+- Persist deliberate exclusions separately through `recordUserExcluded()` and
+  the tracker, even when rejected before queue acceptance. Sitemap parsing must
+  invoke its robots-exclusion callback; Intelligent prefetch must supply it too.
+  Excluded URLs keep zero attempts when never visited and must not be requeued
+  on restore. Failed-handler policy exclusions must also be saved as excluded.
 - Finish and flush findings and referenced captures before accepting success.
   After asynchronous writes, recheck URL deduplication, claim a successful-page
   slot, commit SQLite and update scanned sets without an asynchronous gap.

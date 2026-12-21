@@ -1583,8 +1583,11 @@ export const getLinksFromSitemap = async (
       }
       return;
     }
-    if (isDisallowedInRobotsTxt(url)) return;
     if (!isInSitemapScope(url)) return;
+    if (isDisallowedInRobotsTxt(url)) {
+      onRobotsDisallowed?.(url);
+      return;
+    }
 
     url = convertPathToLocalFile(url);
     allUrls.add(url);

@@ -84,6 +84,7 @@ test(
     let child;
     const requests = Array.from({ length: 6 }, () => ({}));
     const origin = 'https://intelligent.example.test';
+    const robotsExcludedPaths = ['/blocked-sitemap', '/blocked-discovery'];
     const server = createServer((request, response) => {
       const pathname = new URL(request.url, origin).pathname;
       requests[phase][pathname] = (requests[phase][pathname] || 0) + 1;
@@ -103,14 +104,14 @@ test(
           .end(
             `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${pages
               .map((number) => `<url><loc>${origin}/page-${number}</loc></url>`)
-              .join('')}</urlset>`,
+              .join('')}<url><loc>${origin}/blocked-sitemap</loc></url></urlset>`,
           );
       }
       const status = phase === 1 ? { '/page-4': 403, '/page-5': 529 }[pathname] || 200 : 200;
       const send = () =>
         response.writeHead(status, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' })
           .end(`<!doctype html><html lang="en"><title>Intelligent ${pathname}</title><main>
-          <h1>${pathname}</h1><button></button>${pathname === '/' || pathname === '/page-2' ? '<a href="/page-5">Discovered page</a><a href="/page-4">Sitemap page</a>' : ''}</main></html>`);
+          <h1>${pathname}</h1><button></button>${pathname === '/' || pathname === '/page-2' ? '<a href="/page-5">Discovered page</a><a href="/page-4">Sitemap page</a><a href="/blocked-discovery">Robots-excluded link</a>' : ''}</main></html>`);
       // Keep the domain child active long enough to kill after its root checkpoint.
       if (phase === 1 && pathname === '/page-5') {
         const timer = setTimeout(send, 8000);
@@ -131,6 +132,11 @@ test(
       import dns from 'node:dns/promises';
       import { syncBuiltinESMExports } from 'node:module';
       import { chromium } from ${JSON.stringify(import.meta.resolve('playwright'))};
+      // Supply known robots rules without adding network dependencies to this fixture.
+      const { default: constants } = await import(${JSON.stringify(new URL('../dist/constants/constants.js', import.meta.url).href)});
+      constants.robotsTxtUrls = {
+        ${JSON.stringify(origin)}: { disallowedUrls: ${JSON.stringify(robotsExcludedPaths.map(pathname => `${origin}${pathname}`))}, allowedUrls: [] },
+      };
       const lookup = dns.lookup;
       dns.lookup = (host, options) => host === 'intelligent.example.test'
         ? Promise.resolve(options?.all ? [{ address: '93.184.216.34', family: 4 }] : { address: '93.184.216.34', family: 4 })
@@ -239,9 +245,8 @@ test(
               try {
                 const ready =
                   phase === 0
-                    ? rows(path.join(scanDirectory, 'temporary-scan-state/progress.sqlite')).filter(
-                        (page) => page.status === 'scanned',
-                      ).length >= 3
+                    // Scan logs follow commits; polling live SQLite can lock a scanner write.
+                    ? (log.match(/^crawling::\d+::scanned::/gm) ?? []).length >= 3
                     : await snapshot(scanDirectory).then(
                         (saved) =>
                           saved.discovery.intelligentCrawl.phase === 'domain' &&
@@ -276,6 +281,16 @@ test(
       child = undefined;
       const saved = await snapshot(scanDirectory);
       const scanned = saved.pages.filter((page) => page.status === 'scanned');
+      for (const pathname of robotsExcludedPaths) {
+        const excludedUrl = `${origin}${pathname}`;
+        const excluded = saved.pages.find(page => page.url === excludedUrl);
+        assert.equal(excluded?.status, 'excluded', `Missing saved robots exclusion: ${pathname}`);
+        assert.equal(excluded.attempts, 0);
+        assert.equal(excluded.reason, 'Blocked by robots.txt');
+        assert.equal(excluded.findings_file, null);
+        assert.equal(requests[phase][pathname] || 0, 0, 'Excluded pages must never be visited');
+        assert.equal(saved.discovery.queues.some(queue => queue.requests.some(item => item.request.url === excludedUrl)), false);
+      }
       assert.equal(saved.discovery.queues[0].name, 'crawlIntelligent-sitemap');
       assert.deepEqual(
         saved.discovery.queues.map((queue) => queue.role),
@@ -365,6 +380,11 @@ test(
           await fs.readFile(path.join(reportDirectory, 'scanData.json'), 'utf8'),
         );
         assert.equal(data.totalPagesScanned, 5);
+        assert.equal(data.totalPagesNotScanned, robotsExcludedPaths.length);
+        for (const pathname of robotsExcludedPaths) {
+          const excluded = data.pagesNotScanned.find(page => page.url === `${origin}${pathname}`);
+          assert.equal(excluded?.metadata, 'Blocked by robots.txt');
+        }
         assert.equal(new Set(data.pagesScanned.map((page) => page.url)).size, 5);
         assert.equal(data.totalLinksFetchedFromSitemaps, 3);
         for (const name of [

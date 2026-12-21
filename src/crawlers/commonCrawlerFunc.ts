@@ -33,6 +33,7 @@ import { ensureAndInjectSafeBrowsing } from '../safeBrowsingProfile.js';
 import path from 'path';
 import { getDomain } from 'tldts';
 import { getAxeLocale, getOobeeAxeTexts, formatRuntime } from '../i18n/index.js';
+import type { CheckpointScanPageProgressTracker } from '../resume/checkpointScanPageProgressTracker.js';
 
 // types
 interface AxeResultsWithScreenshot extends AxeResults {
@@ -2234,13 +2235,22 @@ export const shouldSkipDueToUnsupportedContent = (
   return false;
 };
 
-// Records a URL the crawler deliberately did not scan so it appears in the unscanned-pages report.
+// Record deliberate exclusions in memory and, when enabled, in checkpoint progress.
 export const recordUserExcluded = (
   urlsCrawled: UrlsCrawled,
   url: string,
   statusCode: number,
   actualUrl: string = url,
+  checkpointProgressTracker?: CheckpointScanPageProgressTracker,
 ): void => {
+  // Oobee's reason codes (0–4) are not HTTP responses.
+  const checkpointHttpStatusCode = statusCode >= 100 ? statusCode : 0;
+  checkpointProgressTracker?.recordExclusion(
+    url,
+    checkpointHttpStatusCode,
+    STATUS_CODE_METADATA[statusCode] ?? 'Page excluded',
+    actualUrl,
+  );
   if (urlsCrawled.userExcluded.some(item => item.url === url)) return;
   urlsCrawled.userExcluded.push({
     url,

@@ -1,7 +1,7 @@
 import fs from 'fs';
 import { chromium, Page } from 'playwright';
 import { EnqueueStrategy } from 'crawlee';
-import { createCrawleeSubFolders, splitAuthHeaders, addAuthRouteHandler, addScopedHeaderRoute } from './commonCrawlerFunc.js';
+import { createCrawleeSubFolders, splitAuthHeaders, addAuthRouteHandler, addScopedHeaderRoute, recordUserExcluded } from './commonCrawlerFunc.js';
 import constants, { FileTypes, guiInfoStatusTypes, RuleFlags, sitemapPaths } from '../constants/constants.js';
 import { consoleLogger, guiInfoLog } from '../logs.js';
 import crawlDomain from './crawlDomain.js';
@@ -202,7 +202,8 @@ const crawlIntelligentSitemap = async (
           true,
           extraHTTPHeaders,
           strategy,
-          url
+          url,
+          robotsUrl => recordUserExcluded(urlsCrawled, robotsUrl, 4, robotsUrl, checkpointProgressTracker),
         );
 
         for (const request of requests) {

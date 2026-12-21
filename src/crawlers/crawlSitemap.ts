@@ -191,7 +191,7 @@ const crawlSitemap = async ({
     extraHTTPHeaders,
     strategy,
     userUrl || sitemapUrl,
-    robotsUrl => recordUserExcluded(urlsCrawled, robotsUrl, 4),
+    robotsUrl => recordUserExcluded(urlsCrawled, robotsUrl, 4, robotsUrl, checkpointProgressTracker),
   );
 
   if (scanDiscovery) {
@@ -650,7 +650,7 @@ const crawlSitemap = async ({
                 }
 
                 if (isDisallowedInRobotsTxt(req.url)) {
-                  recordUserExcluded(urlsCrawled, req.url, 4);
+                  recordUserExcluded(urlsCrawled, req.url, 4, req.url, checkpointProgressTracker);
                   return null;
                 }
 
@@ -1204,13 +1204,7 @@ const crawlSitemap = async ({
               numScanned: urlsCrawled.scanned.length,
               urlScanned: request.url,
             });
-            urlsCrawled.userExcluded.push({
-              url: request.url,
-              pageTitle: request.url,
-              actualUrl: request.url,
-              metadata: STATUS_CODE_METADATA[1],
-              httpStatusCode: 1,
-            });
+            recordUserExcluded(urlsCrawled, request.url, 1, request.url, checkpointProgressTracker);
           }
           return;
         }
@@ -1264,6 +1258,7 @@ const crawlSitemap = async ({
           );
 
         if (isSafeBrowsingBlock) {
+          checkpointProgressTracker?.recordExclusion(request.url, pageStatusCode ?? 0, STATUS_CODE_METADATA[3]);
           guiInfoLog(guiInfoStatusTypes.SKIPPED, {
             statusCode: pageStatusCode,
             message: pageMessage,

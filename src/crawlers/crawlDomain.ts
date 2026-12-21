@@ -496,7 +496,7 @@ const crawlDomain = async ({
             req.skipNavigation = true;
           }
           if (isDisallowedInRobotsTxt(req.url)) {
-            recordUserExcluded(urlsCrawled, req.url, 4);
+            recordUserExcluded(urlsCrawled, req.url, 4, req.url, checkpointProgressTracker);
             return null;
           }
           if (isBlacklisted(req.url, blacklistedPatterns)) return null;
@@ -877,7 +877,7 @@ const crawlDomain = async ({
           if (!isLoadedUrlFollowStrategy) {
             // Crawlee can drop this request before requestHandler runs, so record it here.
             urlsCrawled.notScannedRedirects.push({ fromUrl: requestLabelUrl, toUrl: finalUrl });
-            recordUserExcluded(urlsCrawled, requestLabelUrl, 0, finalUrl);
+            recordUserExcluded(urlsCrawled, requestLabelUrl, 0, finalUrl, checkpointProgressTracker);
             finalUrl = requestLabelUrl;
           }
 
@@ -1012,7 +1012,7 @@ const crawlDomain = async ({
               numScanned: urlsCrawled.scanned.length,
               urlScanned: actualUrl,
             });
-            recordUserExcluded(urlsCrawled, request.url, isBlacklisted(actualUrl, blacklistedPatterns) ? 0 : 1, actualUrl);
+            recordUserExcluded(urlsCrawled, request.url, isBlacklisted(actualUrl, blacklistedPatterns) ? 0 : 1, actualUrl, checkpointProgressTracker);
             return;
           }
 
@@ -1034,7 +1034,7 @@ const crawlDomain = async ({
           }
 
           if (isDisallowedInRobotsTxt(request.url)) {
-            recordUserExcluded(urlsCrawled, request.url, 4);
+            recordUserExcluded(urlsCrawled, request.url, 4, request.url, checkpointProgressTracker);
             await enqueueProcess(page, enqueueLinks, browserContext, request);
             return;
           }
@@ -1380,7 +1380,7 @@ const crawlDomain = async ({
               }
             }
           } else {
-            recordUserExcluded(urlsCrawled, request.url, 0, actualUrl);
+            recordUserExcluded(urlsCrawled, request.url, 0, actualUrl, checkpointProgressTracker);
           }
 
           if (followRobots)
@@ -1520,13 +1520,7 @@ const crawlDomain = async ({
               numScanned: urlsCrawled.scanned.length,
               urlScanned: request.url,
             });
-            urlsCrawled.userExcluded.push({
-              url: request.url,
-              pageTitle: request.url,
-              actualUrl: request.url,
-              metadata: STATUS_CODE_METADATA[1],
-              httpStatusCode: 1,
-            });
+            recordUserExcluded(urlsCrawled, request.url, 1, request.url, checkpointProgressTracker);
           }
           return;
         }
