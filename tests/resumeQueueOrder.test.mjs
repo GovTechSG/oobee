@@ -4,7 +4,26 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { ScanDiscoveryQueue } from '../dist/resume/pageDiscovery/scanDiscoveryQueue.js';
+
+test('the pending-order adapter uses the reviewed Crawlee version', async () => {
+  // Update only after reviewing the protected buffer adapter and running the
+  // ordering regressions below plus resumeQueueOrder.browser.test.mjs.
+  const reviewedCrawleeVersion = '3.18.2';
+  const packageJson = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(packageJson.dependencies.crawlee, reviewedCrawleeVersion, 'Keep Crawlee pinned exactly');
+
+  const require = createRequire(import.meta.url);
+  const crawleeRequire = createRequire(require.resolve('crawlee'));
+  for (const name of ['crawlee', '@crawlee/core', '@crawlee/memory-storage']) {
+    assert.equal(
+      crawleeRequire(`${name}/package.json`).version,
+      reviewedCrawleeVersion,
+      `${name} changed; review the pending-order adapter before accepting an upgrade`,
+    );
+  }
+});
 
 async function fixture(t, secondQueue = false) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-queue-order-'));

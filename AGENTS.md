@@ -131,8 +131,10 @@ report tools. Update these references when behaviour or source paths change.
   process-wide `CRAWLEE_STORAGE_DIR` to configure discovery storage.
 - Export native request records, handled/pending states and required
   `pendingRequestIds` at coordinated boundaries. Every pending ID must occur once
-  in scheduling order. Keep the protected Crawlee buffer adapter isolated and
-  verify it when upgrading Crawlee. Do not fetch/handle requests while reading order.
+  in scheduling order. Keep Crawlee pinned to the adapter's reviewed version
+  (3.18.2). Before upgrading, review the protected buffer adapter and native-client
+  reuse, update the version assertion in `resumeQueueOrder.test.mjs`, and run its
+  ordering regressions and browser suite. Do not fetch/handle requests while reading order.
 - `ResumeMemoryStorage` must reuse native clients so forefront priority and
   metadata writes share state. Restore pending requests through reverse forefront
   insertion; reopen handled failures/unfinished discovery after pending work.

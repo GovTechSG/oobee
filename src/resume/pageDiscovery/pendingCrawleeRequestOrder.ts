@@ -6,7 +6,8 @@ export async function getPendingRequestIdsInQueueOrder(
   pendingIds: Set<string>,
 ): Promise<string[]> {
   // Crawlee's public storage head omits the order of its prefetched buffer.
-  // Keep this protected-API adapter isolated and cover it when upgrading Crawlee.
+  // Verified against pinned Crawlee 3.18.2; review this adapter and its
+  // version/ordering tests before upgrading Crawlee.
   const nativeQueue = queue as unknown as {
     ensureHeadIsNonEmpty(): Promise<void>;
     queueHeadIds: {
