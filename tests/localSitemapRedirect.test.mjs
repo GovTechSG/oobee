@@ -154,7 +154,8 @@ const worker = `
         return saveFindings(...args);
       };
     }
-    if (config.checkpointDrain || config.failFindingsAssetUrl || config.failFirstPeriodicCheckpoint || config.intelligentStop) {
+    if (config.checkpointDrain || config.failFindingsAssetUrl || config.failFirstPeriodicCheckpoint ||
+      config.intelligentStop || config.checkpointAtPageLimit) {
       const { ScanCheckpointCoordinator } = await load('resume/scanCheckpointCoordinator.js');
       scanCheckpoint = new ScanCheckpointCoordinator({
         schemaVersion: 1, scanId: 'discovery-test',
@@ -693,15 +694,41 @@ test('checkpoint exclusions: sitemap retains simulated Safe Browsing blocks as e
   assert.equal(excluded.findings_file, null);
 });
 
-for (const stop of ['failure-threshold', 'initial-failures', 'idle-timeout']) {
-  test(`intelligent fallback: real ${stop} stop preserves sitemap work and scans discovered pages`, async () => {
+for (const scanner of ['website', 'sitemap', 'local-sitemap']) {
+  test(`checkpoint finalization: ${scanner} reaches its page limit during periodic publication`, async () => {
+    const second = 'https://proxy.example.test/finish-2';
+    const result = await crawl({
+      url: proxy, domain: scanner === 'website', remote: scanner === 'sitemap',
+      trackProgress: true, maxPages: 2, checkpointAtPageLimit: true,
+      sitemapBody: `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${proxy}</loc></url><url><loc>${second}</loc></url></urlset>`,
+      routes: {
+        [proxy]: page('First', `<a href="${second}">Second</a>`),
+        [second]: page('Second'),
+      },
+    });
+    assert.deepEqual(result.scanned.map(page => page.url).sort(), [proxy, second].sort());
+    const finalCheckpoint = result.checkpoints.find(item => item.checkpointId === result.latestCheckpoint.checkpointId);
+    assert.ok(finalCheckpoint);
+    assert.equal(finalCheckpoint.reason, 'final');
+    assert.equal(finalCheckpoint.pages.scanned, 2);
+  });
+}
+
+const intelligentStopCases = ['failure-threshold', 'initial-failures', 'idle-timeout']
+  .flatMap(stop => [{ stop, maxPages: 4 }, { stop, maxPages: 3 }]);
+
+for (const { stop, maxPages } of intelligentStopCases) {
+  const description = maxPages === 3
+    ? `intelligent finalization: ${stop} reaches the page limit during periodic publication`
+    : `intelligent fallback: real ${stop} stop preserves sitemap work and scans discovered pages`;
+  test(description, async () => {
     const sources = Array.from({ length: 8 }, (_, index) => `https://proxy.example.test/source-${index}`);
     const recovered = 'https://proxy.example.test/recovered';
     const another = 'https://proxy.example.test/another';
     const result = await crawl({
-      // Exhaust the three healthy domain URLs below the page cap; budget-stop
-      // behaviour is covered separately from this phase-transition fixture.
-      url: proxy, remote: true, trackProgress: true, maxPages: 4, intelligentStop: stop, sitemapSources: sources,
+      // Three healthy URLs either exhaust discovery or reach the page limit,
+      // depending on the scenario's allowance.
+      url: proxy, remote: true, trackProgress: true, maxPages, intelligentStop: stop, sitemapSources: sources,
       routes: {
         ...Object.fromEntries(sources.map(url => [url, { ...page('Unavailable sitemap page'), status: 403 }])),
         [proxy]: page('Working root', `<div hidden><a href="${recovered}">Recovered</a><a href="${another}">Another</a></div>`),

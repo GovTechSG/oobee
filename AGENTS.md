@@ -185,6 +185,11 @@ report tools. Update these references when behaviour or source paths change.
   awaiting it inside the handler. Pause new tasks and drain handlers and queue
   acknowledgements before capture, including after abort. Cap tracked concurrency
   at the interval; allow active-work overshoot. Never resume an aborting/shutdown scan.
+- After periodic publication, resume only when crawling can continue; otherwise
+  abort the drained pool so its `run()` promise settles. A pause alone does not
+  finish a crawl. Intelligent final publication requires both phases to return
+  successfully after draining. If a phase throws, skip final publication and
+  preserve the original error and last published checkpoint.
 - Back up SQLite with `node:sqlite.backup()` and derive accepted references from
   that backup. Validate all referenced shared files. Write complete configuration,
   queue, database and `checkpoint.json` in staging, rename the snapshot, then

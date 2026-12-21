@@ -143,6 +143,9 @@ export class ScanCheckpointCoordinator {
       this.consecutivePeriodicFailures = 0;
       if (!this.finishing && canResume()) {
         pool.resume();
+      } else {
+        // pause() alone leaves run() pending, even after every handler has finished.
+        await pool.abort();
       }
     })()
       .catch(async error => {
@@ -172,6 +175,8 @@ export class ScanCheckpointCoordinator {
           await pool.abort().catch(() => {});
         } else if (canContinueScanning) {
           pool.resume();
+        } else {
+          await pool.abort();
         }
       })
       .finally(() => {

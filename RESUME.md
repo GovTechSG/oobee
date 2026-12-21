@@ -82,6 +82,10 @@ results or checkpoint path to resume.
    files; publish the snapshot and update `latest.json` last.
 5. Continue crawling and publish a final checkpoint before generating reports.
 
+If an Intelligent crawl phase throws, Oobee keeps the last published checkpoint
+and skips final publication because handlers may still be active. A paused crawl
+that reaches its stopping condition is aborted after draining so it can finish.
+
 Successes, failures and exclusions count towards the interval. Pending URLs and
 retained successes revisited only for discovery do not. Retries can add outcomes
 for the same URL, so `C140` can coexist with a limit of 100 successful pages.

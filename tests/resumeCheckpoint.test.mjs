@@ -451,6 +451,69 @@ test('publication drains active work and coalesces outcomes arriving while pause
   assert.equal(pool.resumes, 1);
 });
 
+test('a stop requested during periodic publication releases the paused pool before finalization', async t => {
+  const { directory, checkpoint, pool, add } = await fixture(t, 1);
+  await checkpoint.initialize();
+  let canResume = true;
+  let releasePause;
+  let resolveRun;
+  const running = new Promise(resolve => { resolveRun = resolve; });
+  pool.currentConcurrency = 1;
+  pool.pause = () => {
+    pool.pauses++;
+    return new Promise(resolve => { releasePause = resolve; });
+  };
+  pool.abort = async () => { pool.aborts++; resolveRun('stopped'); };
+  await add(1);
+  checkpoint.recordOutcome(pool, () => canResume);
+  canResume = false;
+  pool.currentConcurrency = 0;
+  releasePause();
+  await checkpoint.waitForPublication();
+  assert.equal(pool.resumes, 0);
+  assert.equal(pool.aborts, 1, 'A paused pool needs abort() to settle its run promise');
+  assert.equal(await running, 'stopped');
+  await checkpoint.finish(pool);
+  assert.equal((await latest(directory)).manifest.reason, 'final');
+});
+
+test('finalization during a periodic publication stops the drained pool instead of resuming it', async t => {
+  const { directory, checkpoint, pool, add } = await fixture(t, 1);
+  await checkpoint.initialize();
+  let releasePause;
+  pool.currentConcurrency = 1;
+  pool.pause = () => new Promise(resolve => { releasePause = resolve; });
+  await add(1);
+  checkpoint.recordOutcome(pool, () => true);
+  const finishing = checkpoint.finish(pool);
+  pool.currentConcurrency = 0;
+  releasePause();
+  await finishing;
+  assert.equal(pool.resumes, 0);
+  assert.equal(pool.aborts, 1);
+  assert.equal((await latest(directory)).manifest.reason, 'final');
+});
+
+test('a final drain timeout keeps the published pointer and never captures active handlers', async t => {
+  const previousTimeout = process.env.OOBEE_CHECKPOINT_DRAIN_TIMEOUT_MS;
+  process.env.OOBEE_CHECKPOINT_DRAIN_TIMEOUT_MS = '20';
+  t.after(() => {
+    if (previousTimeout === undefined) delete process.env.OOBEE_CHECKPOINT_DRAIN_TIMEOUT_MS;
+    else process.env.OOBEE_CHECKPOINT_DRAIN_TIMEOUT_MS = previousTimeout;
+  });
+  const { directory, checkpoint, discovery, pool, add } = await fixture(t);
+  await checkpoint.initialize();
+  const before = await fs.readFile(path.join(directory, 'latest.json'), 'utf8');
+  const capture = t.mock.method(discovery, 'saveState');
+  await add(1);
+  pool.currentConcurrency = 1;
+  await assert.rejects(checkpoint.finish(pool), /Cannot checkpoint while crawl requests are still active/);
+  assert.equal(capture.mock.callCount(), 0);
+  assert.equal(await fs.readFile(path.join(directory, 'latest.json'), 'utf8'), before);
+  assert.equal((await latest(directory)).manifest.reason, 'initial');
+  pool.currentConcurrency = 0;
+});
+
 test('missing findings stop publication and leave the previous checkpoint usable', async t => {
   const {
     directory,
@@ -679,7 +742,7 @@ test('a periodic failure never resumes an aborting scan, but finalization can re
   canResume = false;
   await checkpoint.waitForPublication();
   assert.equal(pool.resumes, 0);
-  assert.equal(pool.aborts, 0);
+  assert.equal(pool.aborts, 1);
   fail = false;
   await checkpoint.finish(pool);
   assert.equal((await latest(directory)).manifest.reason, 'final');

@@ -39,6 +39,7 @@ const worker = `
       if (url === domainModule) return { format: 'module', shortCircuit: true, source:
         'export default async args => {' +
         '  fixture.calls.push("domain");' +
+        '  if (fixture.scenario.throwFromDomain) throw new Error("Domain drain timeout");' +
         '  fixture.domainDuration = args.scanDuration;' +
         '  fixture.separateQueue = args.requestQueueOverride === fixture.discoveryQueue;' +
         '  fixture.sitemapUrlCount = args.sitemapPageUrls.size;' +
@@ -65,7 +66,13 @@ const worker = `
     sitemapFetchSummary: { totalLinksFetchedFromSitemaps: 6, fetchedSitemaps: [] },
   };
   let finalCheckpoints = 0;
-  const checkpoint = { initialize: async () => {}, finish: async () => { finalCheckpoints++; } };
+  const checkpoint = {
+    initialize: async () => {},
+    finish: async () => {
+      finalCheckpoints++;
+      if (scenario.failFinalCheckpoint) throw new Error('Unsafe final publication');
+    },
+  };
   let failure;
   try {
     await crawlIntelligent('https://example.test/', 'fallback-fixture', '', {}, 3, 'chromium', '',
@@ -93,6 +100,8 @@ for (const scenario of [
   { name: 'shutdown after a failure stop', reason: 'failure-threshold', shutdown: true, fallback: false },
   { name: 'checkpoint failure with an empty queue', reason: 'checkpoint-failure', exhausted: true, fallback: false },
   { name: 'thrown sitemap failure', throwFromSitemap: true, fallback: false },
+  { name: 'sitemap error is preserved without final publication', throwFromSitemap: true, failFinalCheckpoint: true, fallback: false },
+  { name: 'domain drain failure skips final publication', reason: 'failure-threshold', throwFromDomain: true, failFinalCheckpoint: true, fallback: true },
 ]) {
   test(`intelligent fallback: ${scenario.name}`, async t => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-intelligent-fallback-'));
@@ -106,9 +115,11 @@ for (const scenario of [
     assert.deepEqual(output.calls, scenario.fallback ? ['sitemap', 'domain'] : ['sitemap']);
     assert.equal(output.phase, scenario.fallback ? 'domain' : 'sitemap');
     assert.equal(output.pending, scenario.exhausted ? 0 : 6, 'Fallback must retain unfinished sitemap work');
-    assert.equal(output.finalCheckpoints, 1);
-    assert.equal(output.failure, scenario.throwFromSitemap ? 'Sitemap storage failure' : undefined);
-    if (scenario.fallback) {
+    const didPhaseThrow = scenario.throwFromSitemap || scenario.throwFromDomain;
+    assert.equal(output.finalCheckpoints, didPhaseThrow ? 0 : 1);
+    assert.equal(output.failure, scenario.throwFromSitemap ? 'Sitemap storage failure' :
+      scenario.throwFromDomain ? 'Domain drain timeout' : undefined);
+    if (scenario.fallback && !scenario.throwFromDomain) {
       assert.equal(output.separateQueue, true);
       assert.equal(output.sitemapUrlCount, 6);
       assert.equal(output.domainDuration, scenario.scanDuration ? scenario.scanDuration - scenario.elapsedMs / 1000 : 0);

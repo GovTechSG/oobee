@@ -281,6 +281,7 @@ const crawlIntelligentSitemap = async (
       scanCheckpoint,
     };
 
+    let didCrawlPhasesComplete = false;
     try {
       let sitemapStopReason: SitemapCrawlStopReason = SitemapCrawlStopReasons.Completed;
       if (state.phase === 'sitemap' && hasTime() && !isShutdownRequested()) {
@@ -337,13 +338,16 @@ const crawlIntelligentSitemap = async (
         durationExceeded ||= Boolean(result.durationExceeded);
       }
       durationExceeded ||= !hasTime();
+      didCrawlPhasesComplete = true;
     } finally {
-      // Both phase crawlers drain their handlers before returning. One coordinator
-      // owns the cumulative outcome count and final checkpoint for the whole scan.
-      if (scanCheckpoint) {
-        await scanCheckpoint.finish();
-      } else {
-        await scanDiscovery.saveState();
+      // A throwing phase may still have active handlers. Keep the last published
+      // checkpoint and original error instead of trying another capture here.
+      if (didCrawlPhasesComplete) {
+        if (scanCheckpoint) {
+          await scanCheckpoint.finish();
+        } else {
+          await scanDiscovery.saveState();
+        }
       }
     }
 
