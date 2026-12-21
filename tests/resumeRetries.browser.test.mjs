@@ -159,6 +159,7 @@ test(
           '2',
         );
       else args.push('-c', 'website');
+      if (phase === 4) args.push('--regenerate-reports');
       console.log(
         `[resume-retries] Attempt ${attempt}: ${phase ? 'resume' : 'start'}; statuses=${statuses[phase].join(',')}`,
       );

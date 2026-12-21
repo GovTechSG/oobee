@@ -45,6 +45,10 @@ import {
   getYargsLocale,
 } from './i18n/cli.js';
 
+type ParsedCliOptions = Answers & {
+  'regenerate-reports'?: boolean;
+};
+
 const appVersion = getVersion();
 const rawArgv = hideBin(process.argv);
 // CLI text (help, validation messages) follows --lang / OOBEE_LANG, else the
@@ -72,6 +76,13 @@ const options = yargs
   })
   .check(argvs => {
     resumeRequest = buildResumeRequest(argvs as unknown as ResumeCliArgs);
+
+    const hasReportRegenerationOutsideResume =
+      argvs['regenerate-reports'] && resumeRequest?.mode !== ResumeScanRequestMode.ResumeScan;
+
+    if (hasReportRegenerationOutsideResume) {
+      throw new Error(tc('messages.regenerateReportsResumeOnly'));
+    }
 
     const cliOptionsAllowedToBeOmittedForResume = new Set(
       resumeRequest?.mode === ResumeScanRequestMode.ResumeScan ? ['u'] : [],
@@ -244,7 +255,7 @@ const options = yargs
     return true;
   })
   .conflicts('d', 'w')
-  .parse() as unknown as Answers;
+  .parse() as unknown as ParsedCliOptions;
 
 setLanguage((options as any).lang ?? process.env.OOBEE_LANG);
 
@@ -523,23 +534,37 @@ if (resumeRequest?.mode === ResumeScanRequestMode.ResumeScan) {
 
     const savedSuccessfulPages = restoredCheckpoint.checkpointMetadata.pages.scanned;
     const successfulPageLimit = restoredCheckpoint.configuration.scanOptions.maxpages;
+    const hasReachedSuccessfulPageLimit = savedSuccessfulPages >= successfulPageLimit;
+    const shouldRegenerateReports = options['regenerate-reports'] === true;
 
-    if (savedSuccessfulPages >= successfulPageLimit) {
+    if (shouldRegenerateReports && !hasReachedSuccessfulPageLimit) {
+      throw new Error(tc('messages.regenerateReportsCompletedOnly'));
+    }
+
+    if (hasReachedSuccessfulPageLimit) {
       printMessage(
         [
-          `Scan ${restoredCheckpoint.configuration.scanId} has already reached its successful-page limit ` +
-            `(${savedSuccessfulPages}/${successfulPageLimit}). Regenerating reports from saved findings; no pages will be scanned.`,
+          tc('messages.resumePageLimitReached', {
+            scanId: restoredCheckpoint.configuration.scanId,
+            scanned: savedSuccessfulPages,
+            limit: successfulPageLimit,
+          }),
+          tc(shouldRegenerateReports
+            ? 'messages.resumeReportsRegenerating'
+            : 'messages.resumeReportsRegenerationHint'),
         ],
         messageOptions,
       );
 
-      const { generateReportsFromCheckpoint } = await import('./resume/generateReportsFromCheckpoint.js');
+      if (shouldRegenerateReports) {
+        const { generateReportsFromCheckpoint } = await import('./resume/generateReportsFromCheckpoint.js');
 
-      await generateReportsFromCheckpoint(
-        restoredCheckpoint,
-        options.exportDirectory,
-        options.nameEmail,
-      );
+        await generateReportsFromCheckpoint(
+          restoredCheckpoint,
+          options.exportDirectory,
+          options.nameEmail,
+        );
+      }
 
       await cleanUpAndExit(0);
     } else {

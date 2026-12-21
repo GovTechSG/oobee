@@ -215,6 +215,7 @@ test(
           '2',
         );
       else args.push('-c', 'intelligent');
+      if (phase === 3) args.push('--regenerate-reports');
       let log = '';
       let interrupted = false;
       let checking = false;
@@ -436,6 +437,7 @@ test(
           '1',
         );
       else args.push('-c', 'intelligent');
+      if (phase === 5) args.push('--regenerate-reports');
       let log = '';
       child = spawn(process.execPath, args, {
         cwd: path.join(directory, 'cli-work'),

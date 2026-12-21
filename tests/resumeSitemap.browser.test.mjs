@@ -235,6 +235,7 @@ for (const localSitemap of [false, true]) test(
       } else {
         args.push('-c', localSitemap ? 'localfile' : 'sitemap');
       }
+      if (phase === 3) args.push('--regenerate-reports');
 
       let log = '';
       let interrupted = false;

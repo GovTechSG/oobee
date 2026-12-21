@@ -177,7 +177,7 @@ test('restore uses the published state, retains findings and recovers pending na
 });
 
 for (const [scanner, selector] of [['Website', '2'], ['Sitemap', '1'], ['LocalFile', '5'], ['Intelligent', '4']])
-test(`${scanner}: completed CLI resumes rebuild reports without crawling or changing progress`, async t => {
+test(`${scanner}: completed resumes skip reports unless regeneration is requested`, async t => {
   const { directory, working, progress, discovery } = await fixture(t, { reporting: true, scanner });
   const pointerBefore = await fs.readFile(path.join(directory, 'latest.json'), 'utf8');
   const pointer = JSON.parse(pointerBefore);
@@ -239,7 +239,19 @@ test(`${scanner}: completed CLI resumes rebuild reports without crawling or chan
     [scanDirectory, []],
     [config.reportDirectory, ['-u', config.entryUrl, '-p', '2', '--checkpoint-every-outcomes', '2']],
   ]) {
-    const result = run(scannerArgs, {}, checkpointPath);
+    const reportPath = path.join(config.reportDirectory, 'report.html');
+    await fs.writeFile(reportPath, 'Existing report must remain unchanged');
+    const completed = run(scannerArgs, { FAIL_REPORT_PDF: '1' }, checkpointPath);
+    assert.equal(completed.status, 0, completed.stdout + completed.stderr);
+    assert.match(completed.stdout, /already reached its successful-page limit.*\(2\/2\)/);
+    assert.match(completed.stdout, /Use --regenerate-reports/);
+    assert.doesNotMatch(completed.stdout + completed.stderr,
+      /Regenerating reports|Starting scan|Resume queue rebuilt|crawling::|Intentional report PDF failure/);
+    assert.equal(await fs.readFile(reportPath, 'utf8'), 'Existing report must remain unchanged');
+    assert.equal(await fs.readFile(path.join(scanDirectory, 'latest.json'), 'utf8'), pointerBefore);
+    assert.deepEqual(await fs.readFile(snapshotDatabase), snapshotDatabaseBefore);
+
+    const result = run([...scannerArgs, '--regenerate-reports'], {}, checkpointPath);
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /already reached its successful-page limit.*\(2\/2\)/);
     assert.match(result.stdout, /Regenerating reports from saved findings/);
@@ -278,11 +290,14 @@ test(`${scanner}: completed CLI resumes rebuild reports without crawling or chan
   await discovery.close();
   progress.close();
   await fs.rm(working, { recursive: true });
-  const failed = run(['-e', outputRoot], { FAIL_REPORT_PDF: '1' });
+  const completed = run(['-e', outputRoot], { FAIL_REPORT_PDF: '1' });
+  assert.equal(completed.status, 0, completed.stdout + completed.stderr);
+  assert.deepEqual(await fs.readdir(outputRoot), [], 'Completed resume must not create a report folder');
+  const failed = run(['-e', outputRoot, '--regenerate-reports'], { FAIL_REPORT_PDF: '1' });
   assert.equal(failed.status, 1, failed.stdout + failed.stderr);
   assert.match(failed.stderr, /summary.pdf was not generated/);
   assert.equal(await fs.readFile(path.join(directory, 'latest.json'), 'utf8'), pointerBefore);
-  const recovered = run(['-e', outputRoot]);
+  const recovered = run(['-e', outputRoot, '--regenerate-reports']);
   assert.equal(recovered.status, 0, recovered.stdout + recovered.stderr);
   assert.deepEqual(await fs.readFile(path.join(outputRoot, 'original-run', 'checkpoints', issueScreenshotPath)), issueScreenshot);
   const recoveredCaptures = JSON.parse(await fs.readFile(path.join(outputRoot, 'original-run/checkpoints/pageDOMs/domManifest.json'), 'utf8'));
@@ -292,6 +307,16 @@ test(`${scanner}: completed CLI resumes rebuild reports without crawling or chan
   assert.ok((await fs.stat(path.join(outputRoot, 'original-run', 'summary.pdf'))).size > 0);
   assert.deepEqual(await fs.readFile(snapshotDatabase), snapshotDatabaseBefore);
   assert.equal(await fs.stat(working).catch(() => null), null, 'Report recovery needs no working files');
+
+  config.scanOptions.maxpages = 3;
+  const restoredConfigFile = path.join(scanDirectory, pointer.checkpointDirectory, 'scan-config.json');
+  await fs.writeFile(restoredConfigFile, JSON.stringify(config));
+  const incomplete = run(['--regenerate-reports'], { FAIL_REPORT_PDF: '1' });
+  assert.equal(incomplete.status, 1, incomplete.stdout + incomplete.stderr);
+  assert.match(incomplete.stderr, /requires a checkpoint that has reached its successful-page limit/);
+  assert.doesNotMatch(incomplete.stdout + incomplete.stderr, /Starting scan|crawling::|Intentional report PDF failure/);
+  assert.deepEqual(await fs.readFile(snapshotDatabase), snapshotDatabaseBefore);
+  assert.equal(await fs.stat(working).catch(() => null), null);
 });
 
 test('resume diagnostics describe retained results, retries and discovery without logging credentials', async t => {

@@ -62,7 +62,7 @@ nvm use 24
 
 #### SQLite runtime verification
 
-Resume uses Node.js's built-in [`node:sqlite` module](https://nodejs.org/download/release/latest-v24.x/docs/api/sqlite.html). No separate SQLite installation, npm SQLite dependency or database server is required for local CLI, desktop wrappers or ECS containers using this Node.js runtime. Docker verifies SQLite during its build.
+Resume uses Node.js's built-in [`node:sqlite` module](https://nodejs.org/download/release/latest-v24.x/docs/api/sqlite.html); no separate SQLite installation or database server is required. Docker verifies support during its build.
 
 To verify your local runtime:
 
@@ -70,7 +70,7 @@ To verify your local runtime:
 npm run verify:sqlite
 ```
 
-This creates a temporary database, writes a value, closes the database and reopens it to verify the saved value. It removes the temporary files afterward. The command verifies runtime support; actual scans enable tracking with `--checkpoint-dir`. Container replacement requires a complete retained checkpoint outside the container.
+The check writes and reopens a temporary database, verifies persistence and removes it. Enable scan checkpoints with `--checkpoint-dir`; see the [resume guide](./RESUME.md).
 
 #### Java JRE/JDK
 
@@ -476,6 +476,9 @@ Options:
                                      resuming                           [string]
       --checkpoint-every-outcomes    New scan checkpoint interval in page
                                      outcomes (default: 20)             [number]
+      --regenerate-reports           Regenerate reports from a checkpoint at its
+                                     successful-page limit without scanning.
+                                     Resume only.                      [boolean]
 
 Examples:
   To scan sitemap of website:
@@ -533,9 +536,11 @@ OOBEE_VERBOSE=true npm run cli -- -c 1 \
   --checkpoint-dir "./results/<generated-scan-folder>"
 ```
 
-Oobee restores the latest complete checkpoint, reuses saved successful evaluations,
+Oobee restores the latest complete checkpoint, reuses saved successful evaluations
 and continues eligible unfinished work. Reports are regenerated in the original
-results folder.
+results folder. If the successful-page limit is already reached, Oobee logs the
+limit and exits. Add `--regenerate-reports` to the resume command to explicitly
+rebuild reports from that completed checkpoint.
 
 See the [resume guide](./RESUME.md) for scanner-specific commands, checkpoint files,
 retry behaviour, cloud integration and report generation.
@@ -819,8 +824,6 @@ Oobee uses third-party open-source tools that may be downloaded over the Interne
 Oobee may send information to the website or URL where the user chooses to initiate a Oobee scan. Limited user information such as e-mail address, name, and basic analytics is collected for the purpose of knowing our usage patterns better.
 
 ## Development and Testing Helpers
-
-Useful helpers for Oobee developers
 
 See [report generation tools](./RESUME.md#report-generation-tools) for regenerating
 saved reports, previewing HTML/EJS/CSS changes and merging independent scan results.

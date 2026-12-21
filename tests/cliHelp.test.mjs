@@ -130,6 +130,26 @@ describe('dist/cli.js --help', () => {
     assert.equal(fs.existsSync(checkpointDirectory), false);
   });
 
+  test('report regeneration is rejected for ordinary and new checkpointed scans', t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'oobee-regenerate-validation-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const freshDirectory = path.join(directory, 'fresh-scan');
+
+    for (const lang of SUPPORTED_LANGUAGES) {
+      for (const checkpointArgs of [[], ['--checkpoint-dir', 'auto'], ['--checkpoint-dir', freshDirectory]]) {
+        const result = run({}, [
+          '--lang', lang, '-c', 'website', '-u', 'https://example.com',
+          '--regenerate-reports', ...checkpointArgs,
+        ]);
+        assert.equal(result.status, 1, result.stdout + result.stderr);
+        assert.ok(result.stderr.includes(tc('messages.regenerateReportsResumeOnly', undefined, lang)), result.stderr);
+        assert.doesNotMatch(result.stdout + result.stderr, /Starting scan|Preferred browser|crawling::/);
+      }
+    }
+
+    assert.equal(fs.existsSync(freshDirectory), false);
+  });
+
   test('resume errors are visible in quiet mode and verbose mode adds diagnostics', t => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'oobee-cli-error-logging-'));
     t.after(() => fs.rmSync(directory, { recursive: true, force: true }));

@@ -33,7 +33,8 @@
     "n": "ISO 639-1 language code for the report and axe-core issue text (e.g. en, ja). Defaults to OOBEE_LANG env var, or en. Also sets the language of this help and CLI messages, which otherwise follow the terminal/OS language.",
     "z": "Tag to identify the website in telemetry. Overrides OOBEE_TAGGED_WEBSITE env var.",
     "checkpoint-dir": "Local checkpoint location or scan results folder; use the original -c scanner with an existing checkpoint to resume. auto saves inside a new scan's results folder. Download cloud checkpoints locally before resuming",
-    "checkpoint-every-outcomes": "New scan checkpoint interval in page outcomes (default: 20)"
+    "checkpoint-every-outcomes": "New scan checkpoint interval in page outcomes (default: 20)",
+    "regenerate-reports": "Regenerate reports from a checkpoint at its successful-page limit without scanning. Resume only."
   },
   "messages": {
     "invalidOption": "Invalid option: {{option}}",
@@ -64,7 +65,12 @@
     "labelTooLong": "Invalid label. Cannot exceed 80 characters.",
     "labelReservedKeywords": "Invalid label. Cannot have '.' appended to {{keywords}} as they are reserved keywords.",
     "missingRequiredArgument": "Missing required argument: {{arguments}}",
-    "missingRequiredArguments": "Missing required arguments: {{arguments}}"
+    "missingRequiredArguments": "Missing required arguments: {{arguments}}",
+    "regenerateReportsResumeOnly": "--regenerate-reports is only available when resuming an existing checkpoint.",
+    "regenerateReportsCompletedOnly": "--regenerate-reports requires a checkpoint that has reached its successful-page limit.",
+    "resumePageLimitReached": "Scan {{scanId}} has already reached its successful-page limit ({{scanned}}/{{limit}}). No pages will be scanned.",
+    "resumeReportsRegenerating": "Regenerating reports from saved findings.",
+    "resumeReportsRegenerationHint": "Use --regenerate-reports to regenerate reports from this checkpoint."
   },
   "urlCheck": {
     "invalidUrl": "Invalid URL. Please check and try again.",

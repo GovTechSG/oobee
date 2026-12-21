@@ -381,5 +381,9 @@ To obtain the JSON files, you need to base64-decode the file followed by gunzip.
     requiresArg: true,
     describe: 'New scan checkpoint interval in page outcomes (default: 20)',
   },
+  'regenerate-reports': {
+    type: 'boolean',
+    describe: 'Regenerate reports from a checkpoint at its successful-page limit without scanning. Resume only.',
+  },
 };
 
