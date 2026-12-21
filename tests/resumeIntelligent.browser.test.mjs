@@ -1,5 +1,5 @@
 import { copyPublishedCheckpoint } from './fixtures/copyPublishedCheckpoint.mjs';
-// Manual integration: real CLI, browser and axe. Excluded from npm test.
+// Real CLI/browser/axe integration; runs in CI separately from npm test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';

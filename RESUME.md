@@ -376,6 +376,9 @@ Enable `OOBEE_RESUME_TEST_SCREENSHOTS=1` and
 `OOBEE_RESUME_TEST_PAGE_CAPTURES=1` for capture coverage in the queue-order fixture.
 These browser suites run separately from the default unit suite. Their artifacts
 include logs and reports for inspection.
+The PR Tests workflow runs all four suites with Chromium, including capture
+coverage in the queue-order fixture. Failed jobs retain logs and reports as
+GitHub Actions artifacts for seven days.
 
 Large JSON inputs and discovery snapshots still have in-memory limits. Streamed
 report output and page-count fixtures do not establish arbitrary-size input safety.
