@@ -217,7 +217,7 @@ report tools. Update these references when behaviour or source paths change.
   consumes local checkpoint files; do not add cloud transfer or credentials here.
 - After local pointer publication, emit top-level JSON `checkpoint.assets` with
   `scanId`, `checkpointId`, `previousCheckpointId`, `latestCheckpoint`, four
-  `snapshotFiles` and newly referenced `assets`. File entries contain `relativePath`
+  `checkpointSnapshotFiles` and newly referenced `assets`. File entries contain `relativePath`
   and absolute `filePath`. Emit even for empty assets; seed retained-file and prior-ID
   tracking from validated restore data. Keep existing verbose/GUI log controls.
 - Preserve the following matching message and other logs' timestamp/level/message format:

@@ -256,7 +256,7 @@ local path, not an S3 URI.
 1. Start Oobee with a fresh local checkpoint path, an explicit `-e` report root
    and `OOBEE_VERBOSE=true`.
 2. Read complete stdout lines. Buffer each `checkpoint.assets` event by checkpoint
-   ID, then upload its named `assets` and `snapshotFiles` after the matching
+   ID, then upload its named `assets` and `checkpointSnapshotFiles` after the matching
    `Checkpoint published:` message. Serialize uploads and verify the
    `previousCheckpointId` chain so missing instructions cannot be skipped.
 3. Retain the cumulative uploaded shared-file paths in wrapper-owned
@@ -290,7 +290,7 @@ followed by its matching `Checkpoint published: <id>; ...` message.
 | `scanId`, `checkpointId` | Identify the scan and checkpoint |
 | `previousCheckpointId` | Previous checkpoint ID, or `null` for a new scan |
 | `latestCheckpoint` | Exact pointer object to publish remotely last |
-| `snapshotFiles` | `checkpoint.json`, `scan-config.json`, `progress.sqlite` and `crawlee-queues.json` |
+| `checkpointSnapshotFiles` | `checkpoint.json`, `scan-config.json`, `progress.sqlite` and `crawlee-queues.json` |
 | `assets` | Newly referenced findings, issue screenshots and optional page captures |
 
 File entries contain checkpoint-relative `relativePath` and absolute local

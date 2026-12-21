@@ -249,8 +249,8 @@ test('grouped asset logs follow publication, contain only accepted new files and
         assert.ok(readFileSync(asset.filePath).length > 0);
       }
       assert.deepEqual(event.latestCheckpoint, pointer);
-      assert.equal(event.snapshotFiles.length, 4);
-      for (const file of event.snapshotFiles) {
+      assert.equal(event.checkpointSnapshotFiles.length, 4);
+      for (const file of event.checkpointSnapshotFiles) {
         assert.equal(file.filePath, path.join(directory, file.relativePath));
         assert.ok(readFileSync(file.filePath).length > 0);
       }

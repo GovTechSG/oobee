@@ -263,7 +263,7 @@ test(
       }
       for (const event of assetEvents) {
         assert.equal(event.latestCheckpoint.checkpointId, event.checkpointId);
-        assert.equal(event.snapshotFiles.length, 4);
+        assert.equal(event.checkpointSnapshotFiles.length, 4);
       }
       assert.equal(new Set(assetEvents.map(event => event.checkpointId)).size, assetEvents.length);
       const announcedAssets = assetEvents.flatMap(event => event.assets);

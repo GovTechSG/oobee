@@ -278,7 +278,7 @@ export class ScanCheckpointCoordinator {
         checkpointId,
         previousCheckpointId: this.publishedCheckpointId ?? null,
         latestCheckpoint: latest,
-        snapshotFiles: ['checkpoint.json', 'scan-config.json', 'progress.sqlite', 'crawlee-queues.json']
+        checkpointSnapshotFiles: ['checkpoint.json', 'scan-config.json', 'progress.sqlite', 'crawlee-queues.json']
           .map(file => ({
             relativePath: `${relativeDirectory}/${file}`,
             filePath: path.join(destination, file),
