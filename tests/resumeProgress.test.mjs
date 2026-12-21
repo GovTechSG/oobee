@@ -151,7 +151,7 @@ test('findings are readable on disk before a page can be marked scanned', async 
   }
 });
 
-test('a failed findings write leaves the page unscanned', async t => {
+test('a failed findings write is retryable and does not stop later pages or checkpoints', async t => {
   const { directory, tracker } = await fixture(t);
   tracker.beginAttempt(url);
   const findingsDirectory = path.join(directory, 'findings');
@@ -159,9 +159,50 @@ test('a failed findings write leaves the page unscanned', async t => {
   await fs.writeFile(findingsDirectory, 'file blocking the findings directory');
   await assert.rejects(tracker.saveFindings(url, url, 200, findings));
   const [page] = tracker.getPages();
-  assert.equal(page.status, 'in_progress');
+  assert.equal(page.status, 'failed');
+  assert.equal(page.http_status, 200);
   assert.equal(page.findings_file, null);
-  assert.ok(tracker.failure instanceof Error);
+  assert.match(page.reason, /Failed to save page findings/);
+  assert.equal(tracker.failure, undefined);
+
+  await fs.rm(findingsDirectory);
+  const nextUrl = 'https://example.com/page-2';
+  tracker.beginAttempt(nextUrl);
+  tracker.markScanned(await tracker.saveFindings(nextUrl, nextUrl, 200, findings));
+  const snapshot = path.join(directory, 'after-page-failure.sqlite');
+  await tracker.saveSnapshot(snapshot);
+  const database = new DatabaseSync(snapshot, { readOnly: true });
+  try {
+    assert.equal(database.prepare('SELECT status FROM pages WHERE url = ?').get(url).status, 'failed');
+    assert.equal(database.prepare('SELECT status FROM pages WHERE url = ?').get(nextUrl).status, 'scanned');
+  } finally {
+    database.close();
+  }
+
+  tracker.beginAttempt(url);
+  tracker.markScanned(await tracker.saveFindings(url, url, 200, findings));
+  assert.equal(tracker.getPage(url).status, 'scanned');
+  assert.equal(tracker.getPage(url).attempts, 2);
+  assert.equal(tracker.failure, undefined);
+});
+
+test('failure to record a page outcome in SQLite still stops later writes and snapshots', async t => {
+  const { directory, tracker } = await fixture(t);
+  tracker.beginAttempt(url);
+  const database = new DatabaseSync(path.join(directory, 'progress.sqlite'));
+  database.exec(`CREATE TRIGGER reject_page_updates BEFORE UPDATE ON pages
+    BEGIN SELECT RAISE(FAIL, 'Intentional SQLite write failure'); END;`);
+  database.close();
+  const findingsDirectory = path.join(directory, 'findings');
+  await fs.rm(findingsDirectory, { recursive: true });
+  await fs.writeFile(findingsDirectory, 'file blocking the findings directory');
+
+  await assert.rejects(tracker.saveFindings(url, url, 200, findings), /Intentional SQLite write failure/);
+  const fatalError = tracker.failure;
+  assert.ok(fatalError instanceof Error);
+  assert.equal(tracker.getPage(url).status, 'in_progress');
+  assert.throws(() => tracker.beginAttempt('https://example.com/page-2'), error => error === fatalError);
+  await assert.rejects(tracker.saveSnapshot(path.join(directory, 'unsafe.sqlite')), error => error === fatalError);
 });
 
 test('later failures and rediscovery preserve a successful evaluation', async t => {

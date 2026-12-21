@@ -8,7 +8,7 @@ import { collectIssueScreenshotPaths, copyIssueScreenshots } from './pageCapture
 import type { PageCaptureEntry } from '../crawlers/pageCapture.js';
 import { retainPageCapture } from './pageCaptureFiles/checkpointHtmlPageAndFullScreenshotCaptures.js';
 import { RESUME_SCHEMA_VERSION, RESUME_SQLITE_SCHEMA_VERSION } from './resumeSchemaVersion.js';
-import { writeCheckpointFile } from './checkpointFileStorage.js';
+import { CheckpointFileIntegrityError, writeCheckpointFile } from './checkpointFileStorage.js';
 
 export type PageProgressStatus = 'pending' | 'in_progress' | 'scanned' | 'failed' | 'excluded';
 
@@ -237,9 +237,20 @@ export class CheckpointScanPageProgressTracker {
 
       return { url, actualUrl, httpStatus, scannedAt, findingsFile };
     } catch (error) {
-      this.failure = error instanceof Error ? error : new Error(String(error));
+      const findingsError = error instanceof Error ? error : new Error(String(error));
+      const isSharedCheckpointStoreCorrupted =
+        error instanceof CheckpointFileIntegrityError &&
+        path.resolve(error.directory) === path.resolve(this.sharedAssetsDirectory);
 
-      throw this.failure;
+      if (isSharedCheckpointStoreCorrupted) {
+        this.failure = findingsError;
+        throw this.failure;
+      }
+
+      // A page's files can fail without invalidating other accepted results.
+      // If recording this failure in SQLite fails, write() still stops the scan.
+      this.recordFailure(url, httpStatus, `Failed to save page findings: ${findingsError.message}`, actualUrl);
+      throw findingsError;
     }
   }
 

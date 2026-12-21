@@ -106,8 +106,10 @@ report tools. Update these references when behaviour or source paths change.
   After asynchronous writes, recheck URL deduplication, claim a successful-page
   slot, commit SQLite and update scanned sets without an asynchronous gap.
 - Only scanned SQLite references are accepted report/checkpoint inputs. Ignore
-  orphan files, preserve saved success against later failures/rediscovery and stop
-  tracked crawling on persistence errors. Do not duplicate findings into Crawlee
+  orphan files and preserve saved success against later failures/rediscovery.
+  A page findings/capture save error records a retryable failed outcome without
+  disabling other pages; retain fatal failure for SQLite writes or detected
+  shared-store corruption. Do not duplicate findings into Crawlee
   datasets; ordinary and Custom scans keep their dataset input.
 - Keep shared `findings/`, `elemScreenshots/html/` and `pageDOMs/` directly inside
   the checkpoint store. Use content-based names, flushed temporary writes and

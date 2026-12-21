@@ -2,6 +2,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, open, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 
+export class CheckpointFileIntegrityError extends Error {
+  constructor(readonly directory: string, message: string) {
+    super(message);
+    this.name = 'CheckpointFileIntegrityError';
+  }
+}
+
 /** Callers validate relative paths; verify content when an expected hash is supplied. */
 export async function readCheckpointFile(
   directory: string,
@@ -11,12 +18,12 @@ export async function readCheckpointFile(
   const file = path.join(directory, relativePath);
 
   if (!(await lstat(file)).isFile()) {
-    throw new Error(`Saved checkpoint asset must be a regular file: ${relativePath}`);
+    throw new CheckpointFileIntegrityError(directory, `Saved checkpoint asset must be a regular file: ${relativePath}`);
   }
 
   const content = await readFile(file);
   if (expectedDigest && createHash('sha256').update(content).digest('hex') !== expectedDigest) {
-    throw new Error(`Invalid saved checkpoint asset content: ${relativePath}`);
+    throw new CheckpointFileIntegrityError(directory, `Invalid saved checkpoint asset content: ${relativePath}`);
   }
 
   return content;

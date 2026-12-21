@@ -124,6 +124,10 @@ On resume:
 - Retain successful evaluations and retry pending/interrupted work and eligible
   failures, including HTTP 403, 404, 429, 5xx and unknown navigation failures.
   HTTP 410 and policy exclusions remain excluded.
+- A page whose findings or captures cannot be saved is recorded as failed, not
+  successful. Other pages can continue, and the URL remains eligible for retry.
+  Database write failures and detected shared checkpoint corruption still stop
+  the scan.
 - Apply the original successful-page limit across all attempts. A limit of 1,000
   with 200 saved successes leaves room for 800 more successes.
 - Revisit saved successes only when needed to finish link discovery, without

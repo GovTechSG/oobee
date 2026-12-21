@@ -103,7 +103,20 @@ const worker = `
     checkpointProgressTracker = await CheckpointScanPageProgressTracker.open('discovery-test', path.join(config.dir, 'temporary-scan-state'), config.dir);
     const { ScanDiscoveryQueue } = await load('resume/pageDiscovery/scanDiscoveryQueue.js');
     scanDiscovery = await ScanDiscoveryQueue.open('discovery-test', path.join(config.dir, 'temporary-scan-state'), config.domain ? 'crawlDomain' : 'crawlSitemap');
-    if (config.checkpointDrain) {
+    if (config.failFindingsAssetUrl) {
+      const saveFindings = checkpointProgressTracker.saveFindings.bind(checkpointProgressTracker);
+      checkpointProgressTracker.saveFindings = (...args) => {
+        if (args[0] === config.failFindingsAssetUrl) {
+          const findings = structuredClone(args[3]);
+          findings.mustFix.rules['missing-checkpoint-image'] = {
+            items: [{ screenshotPath: 'elemScreenshots/html/' + 'f'.repeat(64) + '.jpeg' }],
+          };
+          args[3] = findings;
+        }
+        return saveFindings(...args);
+      };
+    }
+    if (config.checkpointDrain || config.failFindingsAssetUrl) {
       const { ScanCheckpointCoordinator } = await load('resume/scanCheckpointCoordinator.js');
       scanCheckpoint = new ScanCheckpointCoordinator({
         schemaVersion: 1, scanId: 'discovery-test',
@@ -181,8 +194,8 @@ async function crawl(config) {
   try {
     const sitemap = config.sitemap || config.remote ? config.sitemap || `https://proxy.example.test/sitemap.${config.extension || 'xml'}`
       : path.join(dir, `sitemap.${config.extension || 'xml'}`);
-    const sitemapBody = config.extension === 'txt' ? config.url
-      : `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${config.url.replaceAll('&', '&amp;')}</loc></url></urlset>`;
+    const sitemapBody = config.sitemapBody ?? (config.extension === 'txt' ? config.url
+      : `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${config.url.replaceAll('&', '&amp;')}</loc></url></urlset>`);
     if (!config.remote) fs.writeFileSync(sitemap, sitemapBody);
     const result = await new Promise((resolve, reject) => {
       const child = spawn(process.execPath, ['--use-system-ca', '--input-type=module', '-e', worker], {
@@ -279,6 +292,45 @@ for (const strategy of [undefined, 'same-hostname', 'all']) {
 
 // Remote sitemap index whose children and pages span a sibling host and an unrelated domain.
 const page = title => ({ contentType: 'text/html', body: `<!doctype html><html lang="en"><title>${title}</title><main><h1>${title}</h1></main></html>` });
+
+for (const scanner of ['website', 'sitemap', 'local sitemap']) {
+  test(`${scanner}: a page findings save failure does not stop other pages or checkpoints`, async () => {
+    const failedUrl = 'https://proxy.example.test/missing-image';
+    const nextUrl = 'https://proxy.example.test/next-page';
+    const urls = [proxy, failedUrl, nextUrl];
+    const seed = page('Seed page');
+    seed.body += urls.slice(1).map(url => `<a href="${url}">Next page</a>`).join('');
+    const result = await crawl({
+      url: proxy,
+      domain: scanner === 'website',
+      remote: scanner === 'sitemap',
+      trackProgress: true,
+      maxPages: 3,
+      failFindingsAssetUrl: failedUrl,
+      sitemapBody: `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${
+        urls.map(url => `<url><loc>${url}</loc></url>`).join('')
+      }</urlset>`,
+      routes: {
+        [proxy]: seed,
+        [failedUrl]: page('Page with a missing screenshot'),
+        [nextUrl]: page('Later page still scans'),
+      },
+    });
+
+    assert.deepEqual(result.scanned.map(page => page.url).sort(), [proxy, nextUrl].sort());
+    const failed = result.progress.find(page => page.url === failedUrl);
+    assert.equal(failed.status, 'failed');
+    assert.equal(failed.http_status, 200, 'Navigation succeeded; saving the result failed');
+    assert.equal(failed.findings_file, null);
+    assert.match(failed.reason, /ENOENT/);
+    assert.ok(result.error.some(page => page.url === failedUrl));
+    assert.ok(result.checkpoints.some(checkpoint => checkpoint.reason === 'periodic'));
+    const final = result.checkpoints.find(checkpoint => checkpoint.reason === 'final');
+    assert.equal(final.pages.scanned, 2);
+    assert.equal(final.pages.failed, 1);
+    assert.equal(final.findingsCount, 2);
+  });
+}
 
 test('website checkpoints pause at the outcome threshold before slow discovery and drain concurrent work', async () => {
   const url = 'https://drain.example.test/page-1';

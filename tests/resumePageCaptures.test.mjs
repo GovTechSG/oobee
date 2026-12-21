@@ -140,8 +140,13 @@ test('unsafe paths, wrong page identities and missing source files are rejected'
   );
   await fs.unlink(path.join(working, capture.desktopDom));
   await assert.rejects(progress.saveFindings(url, url, 200, {}, undefined, capture), /ENOENT/);
-  assert.notEqual(progress.getPage(url)?.status, 'scanned');
+  assert.equal(progress.getPage(url)?.status, 'failed');
+  assert.equal(progress.getPage(url)?.findings_file, null);
+  assert.equal(progress.failure, undefined);
   assert.deepEqual(await fs.readdir(path.join(progress.sharedAssetsDirectory, 'findings')), []);
+  const nextUrl = 'https://example.com/next';
+  progress.markScanned(await progress.saveFindings(nextUrl, nextUrl, 200, { pageTitle: 'Next page' }));
+  assert.equal(progress.getPage(nextUrl).status, 'scanned');
 });
 
 test('restore rejects invalid saved capture settings', async t => {

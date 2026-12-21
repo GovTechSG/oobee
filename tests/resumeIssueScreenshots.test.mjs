@@ -169,20 +169,51 @@ test('published images survive loss of the original attempt and repeated checkpo
   }
 });
 
-test('missing or unsafe images cannot be accepted as successful page findings', async t => {
-  for (const screenshotPath of [issueScreenshotPath, '../outside.jpeg']) {
-    await t.test(screenshotPath, async t => {
+test('missing, unsafe or corrupt source images fail only their page', async t => {
+  for (const [kind, screenshotPath] of [
+    ['missing', issueScreenshotPath],
+    ['unsafe', '../outside.jpeg'],
+    ['corrupt', issueScreenshotPath],
+  ]) {
+    await t.test(kind, async t => {
       const { progress, source, temporary } = await fixture(t);
       const url = 'https://example.com/page-1';
       progress.beginAttempt(url);
+      if (kind === 'corrupt') {
+        await writeIssueScreenshot(source);
+        await fs.writeFile(path.join(source, screenshotPath), 'corrupt source image');
+      }
       await assert.rejects(
         progress.saveFindings(url, url, 200, pageFindings(url, screenshotPath), source),
-        /ENOENT|Invalid saved issue screenshot reference/,
+        /ENOENT|Invalid saved issue screenshot reference|Invalid saved checkpoint asset content/,
       );
-      assert.equal(progress.getPage(url).status, 'in_progress');
+      assert.equal(progress.getPage(url).status, 'failed');
+      assert.equal(progress.getPage(url).findings_file, null);
+      assert.equal(progress.failure, undefined);
       assert.deepEqual(await fs.readdir(path.join(progress.sharedAssetsDirectory, 'findings')), []);
+      const nextUrl = 'https://example.com/page-2';
+      progress.markScanned(await progress.saveFindings(nextUrl, nextUrl, 200, { pageTitle: 'Next page' }));
+      assert.equal(progress.getPage(nextUrl).status, 'scanned');
     });
   }
+});
+
+test('corruption in an existing shared checkpoint image remains fatal', async t => {
+  const { progress, source, directory } = await fixture(t);
+  await writeIssueScreenshot(source);
+  await writeIssueScreenshot(directory);
+  await fs.writeFile(path.join(directory, issueScreenshotPath), 'corrupt shared image');
+  const url = 'https://example.com/page-1';
+  progress.beginAttempt(url);
+
+  await assert.rejects(progress.saveFindings(url, url, 200, pageFindings(url), source),
+    /Invalid saved checkpoint asset content/);
+  const fatalError = progress.failure;
+  assert.ok(fatalError instanceof Error);
+  assert.equal(progress.getPage(url).status, 'in_progress');
+  assert.equal(progress.getPage(url).findings_file, null);
+  assert.throws(() => progress.discover('https://example.com/page-2'), error => error === fatalError);
+  await assert.rejects(progress.saveSnapshot(path.join(directory, 'unsafe.sqlite')), error => error === fatalError);
 });
 
 test('missing or corrupted checkpoint images fail validation before replacing temporary state', async t => {
