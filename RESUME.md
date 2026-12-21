@@ -153,6 +153,10 @@ On resume:
   XML/TXT file. Normal startup connectivity checks still apply where relevant.
 - For Intelligent scans, process pending or reopened sitemap work before the
   separate discovered-link queue, within the remaining page and time allowance.
+  If the sitemap phase stops at a failure threshold or idle timeout, continue
+  domain discovery while allowance remains. Keep unfinished sitemap requests
+  for the next resume. Page/time limits, shutdown and checkpoint failures stop
+  this fallback.
 
 Resume always uses the latest complete published checkpoint. Newer temporary
 files are discarded. If Pages 1–20 were checkpointed and the scan stopped during

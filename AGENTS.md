@@ -160,6 +160,11 @@ report tools. Update these references when behaviour or source paths change.
   links, subject to the shared page/time budget. Reject known sitemap URLs from
   the discovery queue explicitly; seed the entry URL there only if absent from
   the sitemap plan. Initialize once and finish after both phases drain.
+- Sitemap phases return their stop reason. Intelligent scans may continue with
+  domain discovery after a failure-threshold or idle-timeout stop, retaining
+  unfinished sitemap requests for the next resume. Page/time limits, shutdown
+  and checkpoint failures prevent fallback. Normal completion still requires
+  the sitemap queue to be exhausted before domain discovery starts.
 - Preserve ordinary scanner routing. Saved scheduling order does not guarantee
   completion order under concurrency; do not introduce homepage priority or sorting.
   Discovery reads current links and cannot reconstruct disappeared, undiscovered URLs.
@@ -267,7 +272,7 @@ Run `npm run build` and relevant focused tests; `npm run test:unit` runs the ful
 unit suite. Important coverage:
 
 - Progress, configuration, restore, retries: `resumeProgress`, `resumeScanState`,
-  `resumeRestore`, `resumeRetries`.
+  `resumeRestore`, `resumeRetries`, `resumeExclusions`, `resumeIntelligentFallback`.
 - Discovery/publication: `resumeDiscovery`, `resumeQueueOrder`, `resumeCheckpoint`.
 - Captures and lifecycle: `resumeIssueScreenshots`, `resumePageCaptures`,
   `browserProfileCleanup`.

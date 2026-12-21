@@ -23,6 +23,13 @@ const worker = `
   let suppressedNavigationResponses = 0;
   let checkpointPauseRequested = false;
   let injectedPeriodicFailures = 0;
+  const navigationVisits = [];
+  if (config.intelligentStop) {
+    delete process.env.GOOGLE_SAFE_BROWSING;
+    process.env.OOBEE_CONSECUTIVE_MAX_RETRIES = config.intelligentStop === 'failure-threshold' ? '1' : '0';
+    process.env.OOBEE_MAX_RATCHET_CYCLES = '0';
+    process.env.OOBEE_MAX_IDLE_MINUTES = config.intelligentStop === 'idle-timeout' ? '0.25' : '0';
+  }
   const checkpointPauses = [];
   const load = p => import(pathToFileURL(path.resolve('dist', p)).href);
   if (!config.live) {
@@ -71,6 +78,15 @@ const worker = `
       }
       await context.route('**/*', route => {
         const url = route.request().url();
+        if (config.intelligentStop && route.request().isNavigationRequest()) navigationVisits.push(url);
+        if (config.intelligentStop && config.intelligentStop !== 'failure-threshold' &&
+          config.sitemapSources.includes(url)) {
+          // Let one source exceed the idle window without delaying healthy domain pages.
+          if (config.intelligentStop === 'idle-timeout') {
+            return new Promise(resolve => setTimeout(resolve, 16_000)).then(() => route.abort('blockedbyclient'));
+          }
+          return route.abort('blockedbyclient');
+        }
         if (config.safeBrowsingBlock && url === config.url) {
           // Simulate the navigation error used by the Safe Browsing handler.
           process.env.GOOGLE_SAFE_BROWSING = '1';
@@ -103,6 +119,7 @@ const worker = `
   const { crawlLocalFile } = await load('crawlers/crawlLocalFile.js');
   const { default: crawlSitemap } = await load('crawlers/crawlSitemap.js');
   const { default: crawlDomain } = await load('crawlers/crawlDomain.js');
+  const { default: crawlIntelligent } = await load('crawlers/crawlIntelligentSitemap.js');
   const crawl = config.domain ? crawlDomain : config.sitemapDefaults || config.remote ? crawlSitemap : crawlLocalFile;
   constants.exportDirectory = path.join(config.dir, 'results');
   process.env.CRAWLEE_STORAGE_DIR = constants.exportDirectory;
@@ -113,7 +130,17 @@ const worker = `
     const { CheckpointScanPageProgressTracker } = await load('resume/checkpointScanPageProgressTracker.js');
     checkpointProgressTracker = await CheckpointScanPageProgressTracker.open('discovery-test', path.join(config.dir, 'temporary-scan-state'), config.dir);
     const { ScanDiscoveryQueue } = await load('resume/pageDiscovery/scanDiscoveryQueue.js');
-    scanDiscovery = await ScanDiscoveryQueue.open('discovery-test', path.join(config.dir, 'temporary-scan-state'), config.domain ? 'crawlDomain' : 'crawlSitemap');
+    scanDiscovery = await ScanDiscoveryQueue.open('discovery-test', path.join(config.dir, 'temporary-scan-state'),
+      config.intelligentStop ? 'crawlIntelligent-sitemap' : config.domain ? 'crawlDomain' : 'crawlSitemap',
+      config.intelligentStop ? 'crawlIntelligent-discovery' : undefined);
+    if (config.intelligentStop) {
+      scanDiscovery.intelligentCrawl = { phase: 'sitemap', sitemapUrls: [config.sitemap] };
+      scanDiscovery.sitemapFetchSummary = { totalLinksFetchedFromSitemaps: config.sitemapSources.length, fetchedSitemaps: [] };
+      for (const url of config.sitemapSources) {
+        await scanDiscovery.queue.addRequest({ url, label: url });
+        checkpointProgressTracker.discover(url);
+      }
+    }
     if (config.failFindingsAssetUrl) {
       const saveFindings = checkpointProgressTracker.saveFindings.bind(checkpointProgressTracker);
       checkpointProgressTracker.saveFindings = (...args) => {
@@ -127,14 +154,14 @@ const worker = `
         return saveFindings(...args);
       };
     }
-    if (config.checkpointDrain || config.failFindingsAssetUrl || config.failFirstPeriodicCheckpoint) {
+    if (config.checkpointDrain || config.failFindingsAssetUrl || config.failFirstPeriodicCheckpoint || config.intelligentStop) {
       const { ScanCheckpointCoordinator } = await load('resume/scanCheckpointCoordinator.js');
       scanCheckpoint = new ScanCheckpointCoordinator({
         schemaVersion: 1, scanId: 'discovery-test',
         checkpoint: { kind: 'local', directory: config.dir },
         checkpointEveryOutcomes: 2,
         entryUrl: config.url,
-        scanOptions: { scanner: 'Website', maxpages: config.maxPages, fileTypes: FileTypes.HtmlOnly },
+        scanOptions: { scanner: config.intelligentStop ? 'Intelligent' : 'Website', maxpages: config.maxPages, fileTypes: FileTypes.HtmlOnly },
       }, checkpointProgressTracker, scanDiscovery);
       if (config.failFirstPeriodicCheckpoint) {
         const publish = scanCheckpoint.publishCheckpoint.bind(scanCheckpoint);
@@ -177,7 +204,13 @@ const worker = `
       });
     }
   }
-  const { urlsCrawled } = await crawl({
+  const { urlsCrawled } = config.intelligentStop ? await crawlIntelligent(
+    config.url, 'redirect-test', '',
+    { playwrightDeviceDetailsObject: { viewport: { width: 1280, height: 720 } } },
+    config.maxPages, process.env.OOBEE_REDIRECT_TEST_BROWSER || 'chromium', path.join(config.dir, 'profile'),
+    'same-domain', 1, FileTypes.HtmlOnly, [], false, false, {}, true, 0, [],
+    checkpointProgressTracker, scanDiscovery, scanCheckpoint,
+  ) : await crawl({
     ...(config.domain ? { url: config.url, safeMode: !config.checkpointDrain } : config.sitemapDefaults || config.remote
       ? { sitemapUrl: config.sitemap, crawledFromLocalFile: !config.remote }
       : { url: config.sitemap }),
@@ -194,12 +227,14 @@ const worker = `
   });
   fs.writeFileSync(path.join(config.dir, 'outcome.json'), JSON.stringify({
     ...urlsCrawled,
+    ...(config.intelligentStop && { navigationVisits }),
     ...(config.missingNavigationResponse && { suppressedNavigationResponses }),
     ...(config.failFirstPeriodicCheckpoint && { injectedPeriodicFailures }),
     ...(checkpointProgressTracker && { progress: checkpointProgressTracker.getPages() }),
     ...(scanDiscovery && { discovery: JSON.parse(fs.readFileSync(scanDiscovery.statePath, 'utf8')) }),
     ...(scanCheckpoint && {
       checkpointPauses,
+      latestCheckpoint: JSON.parse(fs.readFileSync(path.join(config.dir, 'latest.json'), 'utf8')),
       checkpoints: fs.readdirSync(path.join(config.dir, 'checkpoint.snapshots'))
         .filter(name => !name.startsWith('.'))
         .map(name => JSON.parse(fs.readFileSync(path.join(config.dir, 'checkpoint.snapshots', name, 'checkpoint.json'), 'utf8'))),
@@ -657,6 +692,36 @@ test('checkpoint exclusions: sitemap retains simulated Safe Browsing blocks as e
   assert.equal(excluded.reason, 'Blocked by Safe Browsing');
   assert.equal(excluded.findings_file, null);
 });
+
+for (const stop of ['failure-threshold', 'initial-failures', 'idle-timeout']) {
+  test(`intelligent fallback: real ${stop} stop preserves sitemap work and scans discovered pages`, async () => {
+    const sources = Array.from({ length: 8 }, (_, index) => `https://proxy.example.test/source-${index}`);
+    const recovered = 'https://proxy.example.test/recovered';
+    const another = 'https://proxy.example.test/another';
+    const result = await crawl({
+      // Exhaust the three healthy domain URLs below the page cap; budget-stop
+      // behaviour is covered separately from this phase-transition fixture.
+      url: proxy, remote: true, trackProgress: true, maxPages: 4, intelligentStop: stop, sitemapSources: sources,
+      routes: {
+        ...Object.fromEntries(sources.map(url => [url, { ...page('Unavailable sitemap page'), status: 403 }])),
+        [proxy]: page('Working root', `<div hidden><a href="${recovered}">Recovered</a><a href="${another}">Another</a></div>`),
+        [recovered]: page('Recovered'), [another]: page('Another'),
+      },
+    });
+    assert.deepEqual(result.scanned.map(page => page.url).sort(), [proxy, recovered, another].sort(),
+      JSON.stringify(result.progress));
+    assert.equal(result.discovery.intelligentCrawl.phase, 'domain');
+    const [sitemapQueue, discoveredQueue] = result.discovery.queues;
+    assert.ok(sitemapQueue.pendingRequests > 0, 'Unfinished sitemap work must stay available for resume');
+    assert.ok(result.progress.some(page => sources.includes(page.url) && page.status === 'failed'));
+    assert.equal(discoveredQueue.requests.some(item => sources.includes(item.request.url)), false);
+    assert.equal(result.navigationVisits.filter(url => url === proxy).length, 1);
+    const finalCheckpoint = result.checkpoints.find(item => item.checkpointId === result.latestCheckpoint.checkpointId);
+    assert.ok(finalCheckpoint);
+    assert.equal(finalCheckpoint.reason, 'final');
+    assert.equal(finalCheckpoint.pages.scanned, 3);
+  });
+}
 
 for (const [description, url] of [
   ['unsupported document', 'https://proxy.example.test/image.png'],

@@ -55,6 +55,24 @@ import type { CheckpointScanPageProgressTracker } from '../resume/checkpointScan
 import type { ScanDiscoveryQueue } from '../resume/pageDiscovery/scanDiscoveryQueue.js';
 import type { ScanCheckpointCoordinator } from '../resume/scanCheckpointCoordinator.js';
 
+export const SitemapCrawlStopReasons = {
+  Completed: 'completed',
+  FailureThreshold: 'failure-threshold',
+  IdleTimeout: 'idle-timeout',
+  PageLimit: 'page-limit',
+  DurationLimit: 'duration-limit',
+  Shutdown: 'shutdown',
+  CheckpointFailure: 'checkpoint-failure',
+} as const;
+
+export type SitemapCrawlStopReason = typeof SitemapCrawlStopReasons[keyof typeof SitemapCrawlStopReasons];
+
+export type SitemapCrawlResult = {
+  urlsCrawled: UrlsCrawled;
+  durationExceeded: boolean;
+  stopReason: SitemapCrawlStopReason;
+};
+
 const crawlSitemap = async ({
   sitemapUrl,
   randomToken,
@@ -114,12 +132,13 @@ const crawlSitemap = async ({
   checkpointProgressTracker?: CheckpointScanPageProgressTracker;
   scanDiscovery?: ScanDiscoveryQueue;
   scanCheckpoint?: ScanCheckpointCoordinator;
-}) => {
+}): Promise<SitemapCrawlResult | undefined> => {
   const crawlStartTime = Date.now();
   let dataset: crawlee.Dataset;
   let urlsCrawled: UrlsCrawled;
   let durationExceeded = false;
   let isAbortingScan = false;
+  let stopReason: SitemapCrawlStopReason = SitemapCrawlStopReasons.Completed;
   let lastSuccessTime = Date.now();
   // Default 0 = disabled (no idle-timeout abort). Any positive value enables
   // aborting after that many minutes without a successful scan.
@@ -848,6 +867,7 @@ const crawlSitemap = async ({
                 `Aborting crawl: consecutive HTTP failures threshold reached (site may be rate-limiting). Successfully scanned ${urlsCrawled.scanned.length} pages.`,
               );
               isAbortingScan = true;
+              stopReason = SitemapCrawlStopReasons.FailureThreshold;
               crawler.autoscaledPool?.abort();
             }
             // Retry once (at the back of the queue, after concurrency has
@@ -1237,6 +1257,7 @@ const crawlSitemap = async ({
             `Aborting crawl: consecutive HTTP failures threshold reached (site may be rate-limiting). Successfully scanned ${urlsCrawled.scanned.length} pages.`,
           );
           isAbortingScan = true;
+          stopReason = SitemapCrawlStopReasons.FailureThreshold;
           crawler.autoscaledPool?.abort();
           return;
         }
@@ -1247,6 +1268,7 @@ const crawlSitemap = async ({
             `Aborting crawl: no successful scan in ${Math.round(timeSinceLastSuccess / 1000)}s. Generating partial report with ${urlsCrawled.scanned.length} pages.`,
           );
           isAbortingScan = true;
+          stopReason = SitemapCrawlStopReasons.IdleTimeout;
           crawler.autoscaledPool?.abort();
           return;
         }
@@ -1304,6 +1326,7 @@ const crawlSitemap = async ({
             `Aborting sitemap crawl: ${urlsCrawled.error.length} failed pages with 0 successful scans.`,
           );
           isAbortingScan = true;
+          stopReason = SitemapCrawlStopReasons.FailureThreshold;
           crawler.autoscaledPool?.abort();
         }
       },
@@ -1334,6 +1357,7 @@ const crawlSitemap = async ({
         `Aborting crawl: no successful scan in ${Math.round(timeSinceLastSuccess / 1000)}s. Generating partial report with ${urlsCrawled.scanned.length} pages.`,
       );
       isAbortingScan = true;
+      stopReason = SitemapCrawlStopReasons.IdleTimeout;
       crawler.autoscaledPool?.abort();
     }
   }, 30_000);
@@ -1405,7 +1429,18 @@ const crawlSitemap = async ({
     console.log(`Crawl ended after ${elapsed}s (limit: ${scanDuration}s).`);
   }
 
-  return { urlsCrawled, durationExceeded };
+  // These limits take priority if another handler also stopped the crawl.
+  if (checkpointProgressTracker?.failure || scanCheckpoint?.failure) {
+    stopReason = SitemapCrawlStopReasons.CheckpointFailure;
+  } else if (isShutdownRequested()) {
+    stopReason = SitemapCrawlStopReasons.Shutdown;
+  } else if (durationExceeded) {
+    stopReason = SitemapCrawlStopReasons.DurationLimit;
+  } else if (rateController.isLimitReached()) {
+    stopReason = SitemapCrawlStopReasons.PageLimit;
+  }
+
+  return { urlsCrawled, durationExceeded, stopReason };
 };
 
 export default crawlSitemap;

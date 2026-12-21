@@ -5,7 +5,7 @@ import { createCrawleeSubFolders, splitAuthHeaders, addAuthRouteHandler, addScop
 import constants, { FileTypes, guiInfoStatusTypes, RuleFlags, sitemapPaths } from '../constants/constants.js';
 import { consoleLogger, guiInfoLog } from '../logs.js';
 import crawlDomain from './crawlDomain.js';
-import crawlSitemap from './crawlSitemap.js';
+import crawlSitemap, { SitemapCrawlStopReasons, type SitemapCrawlStopReason } from './crawlSitemap.js';
 import { ViewportSettingsClass } from '../combine.js';
 import {
   getPlaywrightLaunchOptions,
@@ -282,6 +282,7 @@ const crawlIntelligentSitemap = async (
     };
 
     try {
+      let sitemapStopReason: SitemapCrawlStopReason = SitemapCrawlStopReasons.Completed;
       if (state.phase === 'sitemap' && hasTime() && !isShutdownRequested()) {
         consoleLogger.info('Continuing intelligent scan from its retained sitemap queue.');
 
@@ -297,20 +298,31 @@ const crawlIntelligentSitemap = async (
           }
         );
         durationExceeded ||= Boolean(result?.durationExceeded);
+        sitemapStopReason = result?.stopReason ?? SitemapCrawlStopReasons.Completed;
       }
 
       const sitemapState = await scanDiscovery.queue.getInfo();
       const sitemapExhausted = (sitemapState?.pendingRequestCount ?? 0) === 0;
+      const didSitemapStopForFailuresOrIdleTimeout =
+        sitemapStopReason === SitemapCrawlStopReasons.FailureThreshold ||
+        sitemapStopReason === SitemapCrawlStopReasons.IdleTimeout;
+      const canContinueWithDomainDiscovery = didSitemapStopForFailuresOrIdleTimeout ||
+        (sitemapExhausted && sitemapStopReason === SitemapCrawlStopReasons.Completed);
+      const remainingDomainDuration = remainingDuration();
+      const hasDomainTimeRemaining = scanDuration === 0 || remainingDomainDuration > 0;
 
       if (
-        sitemapExhausted &&
+        canContinueWithDomainDiscovery &&
         urlsCrawled.scanned.length < maxRequestsPerCrawl &&
-        hasTime() &&
+        hasDomainTimeRemaining &&
         !durationExceeded &&
         !isShutdownRequested()
       ) {
         state.phase = 'domain';
-        consoleLogger.info('Continuing intelligent scan with domain discovery.');
+        consoleLogger.info(
+          `Continuing intelligent scan with domain discovery: sitemapStopReason=${sitemapStopReason}, ` +
+          `pendingSitemapRequests=${sitemapState?.pendingRequestCount ?? 0}.`,
+        );
         const result = await crawlDomain(
           {
             ...common,
@@ -319,7 +331,7 @@ const crawlIntelligentSitemap = async (
             requestQueueOverride: discoveryQueue,
             shouldAddStartingUrlToQueue: !sitemapPageUrls.has(normUrl(url)),
             sitemapPageUrls,
-            scanDuration: remainingDuration()
+            scanDuration: remainingDomainDuration
           }
         );
         durationExceeded ||= Boolean(result.durationExceeded);
