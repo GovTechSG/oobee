@@ -248,6 +248,13 @@ for (const localSitemap of [false, true]) test(
 
       child.stdout.on('data', chunk => {
         log += chunk;
+        // The scanned log follows the SQLite commit. Do not poll the live DB:
+        // a separate reader can briefly block the scanner's next write.
+        const successfulPageCount = (log.match(/^crawling::\d+::scanned::/gm) ?? []).length;
+        if (phase === 0 && !interrupted && successfulPageCount >= 3) {
+          interrupted = true;
+          stopScanner(child);
+        }
       });
 
       child.stderr.on('data', chunk => {
@@ -255,24 +262,6 @@ for (const localSitemap of [false, true]) test(
       });
 
       const timer = setTimeout(() => stopScanner(child), 180_000);
-      const watcher =
-        phase === 0
-          ? setInterval(() => {
-              if (interrupted) return;
-              try {
-                if (
-                  rows(path.join(scanDirectory, 'temporary-scan-state/progress.sqlite')).filter(
-                    page => page.status === 'scanned',
-                  ).length >= 3
-                ) {
-                  interrupted = true;
-                  stopScanner(child);
-                }
-              } catch {
-                /* database not ready or currently committing */
-              }
-            }, 50)
-          : undefined;
 
       let code;
 
@@ -283,7 +272,6 @@ for (const localSitemap of [false, true]) test(
         });
       } finally {
         clearTimeout(timer);
-        clearInterval(watcher);
         await fs.writeFile(path.join(directory, `attempt-${phase + 1}.log`), log);
         await fs.writeFile(
           path.join(directory, 'requests.json'),
@@ -394,6 +382,16 @@ for (const localSitemap of [false, true]) test(
         );
         assert.equal(report.totalPagesScanned, scanned.length);
         assert.equal(new Set(report.pagesScanned.map(page => page.url)).size, scanned.length);
+        const savedNotScanned = checkpoint.pages.filter(page => ['failed', 'excluded'].includes(page.status));
+        assert.equal(report.totalPagesNotScanned, savedNotScanned.length);
+        assert.equal(new Set(report.pagesNotScanned.map(page => page.url)).size, savedNotScanned.length);
+        for (const saved of savedNotScanned) {
+          const reported = report.pagesNotScanned.find(page => page.url === saved.url);
+          assert.ok(reported, `Report must retain saved ${saved.status}: ${saved.url}`);
+          assert.equal(reported.httpStatusCode, saved.http_status);
+          assert.equal(reported.metadata, saved.reason);
+          assert.equal(reported.actualUrl, saved.actual_url);
+        }
         assert.equal(report.totalLinksFetchedFromSitemaps, 5);
         for (const file of [
           'report.html',

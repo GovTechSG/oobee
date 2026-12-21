@@ -155,6 +155,7 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
         page.pageTitle,
       );
       if (progress) {
+        if (index === 1) progress.recordFailure(page.url, 503, 'Failure before recovery');
         const capture = await writePageCapture(working, page.actualUrl);
         const saved = await progress.saveFindings(page.url, page.actualUrl, 200, result, undefined, capture);
         progress.markScanned(saved);
@@ -176,7 +177,12 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
       );
       await writeIssueScreenshot(path.dirname(working), Buffer.concat([issueScreenshot, Buffer.from('unaccepted')]));
       progress.recordFailure(notScanned[0].url, 403, 'Forbidden');
+      progress.recordFailure('https://example.test/earlier-failure', 529, 'Still unavailable',
+        'https://example.test/failure-destination');
+      progress.recordFailure('https://example.test/gone', 410, 'Gone');
+      progress.recordExclusion('https://example.test/policy-excluded', 0, 'Excluded by supplied pattern');
       progress.discover('https://example.test/pending');
+      progress.beginAttempt('https://example.test/interrupted');
       let clock = 0;
       t.mock.method(performance, 'now', () => clock);
       progress.startScanTimer();
@@ -185,6 +191,15 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
       progress.close();
       progress = await CheckpointScanPageProgressTracker.open('report-fixture', working, path.dirname(working));
       assert.equal(await fs.stat(dataset).catch(() => null), null, 'No report dataset is required');
+
+      // A resumed crawler does not reload earlier failures/exclusions into memory.
+      // Current-only exclusions must also remain visible.
+      notScanned.push(
+        { ...notScanned[0], httpStatusCode: 500, metadata: 'Outdated failure' },
+        { ...pages[1], httpStatusCode: 503, metadata: 'Failure before recovery' },
+        { url: 'https://example.test/current-exclusion', actualUrl: 'https://example.test/current-exclusion',
+          pageTitle: '', httpStatusCode: 0, metadata: 'Blocked by robots.txt' },
+      );
     }
 
     const generate = () =>
@@ -230,7 +245,24 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
       assert.ok(!messages.some(message => message.startsWith('Total active scan time:')));
     }
     assert.equal(embeddedData.totalPagesScanned, 2);
-    assert.equal(embeddedData.totalPagesNotScanned, 1);
+    assert.equal(embeddedData.totalPagesNotScanned, trackProgress ? 5 : 1);
+    if (trackProgress) {
+      const notScannedByUrl = new Map(embeddedData.pagesNotScanned.map(page => [page.url, page]));
+      assert.equal(notScannedByUrl.size, 5, 'One final outcome per requested URL');
+      for (const page of progress.getPages().filter(page => ['failed', 'excluded'].includes(page.status))) {
+        const reported = notScannedByUrl.get(page.url);
+        assert.ok(reported, `Missing retained outcome for ${page.url}`);
+        assert.equal(reported.httpStatusCode, page.http_status);
+        assert.equal(reported.metadata, page.reason);
+        assert.equal(reported.actualUrl, page.actual_url);
+      }
+      for (const url of [pages[1].url, 'https://example.test/pending', 'https://example.test/interrupted']) {
+        assert.equal(notScannedByUrl.has(url), false, 'Recovered successes and unfinished work are not failures');
+      }
+      assert.ok(notScannedByUrl.has('https://example.test/current-exclusion'));
+      assert.deepEqual(embeddedData.scanPagesDetail.pagesNotScanned, embeddedData.pagesNotScanned);
+      assert.equal(embeddedData.scanPagesDetail.pagesNotScannedCount, 5);
+    }
     assert.equal(embeddedData.totalItems, 4);
     assert.equal(embeddedItems.mustFix.totalItems, 2);
     assert.equal(embeddedItems.passed.totalItems, 2);
@@ -247,6 +279,12 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
     const csv = await fs.readFile(path.join(directory, 'report.csv'), 'utf8');
     assert.match(csv, /^"customFlowLabel","deviceChosen"/);
     assert.equal([...csv.matchAll(/"<img src=""test.png"">"/g)].length, 2);
+    if (trackProgress) {
+      for (const reason of ['Forbidden', 'Still unavailable', 'Gone', 'Excluded by supplied pattern', 'Blocked by robots.txt']) {
+        assert.ok(csv.includes(reason), `CSV must retain ${reason}`);
+      }
+      assert.doesNotMatch(csv, /Outdated failure|Failure before recovery/);
+    }
     assert.equal(
       await fs.readFile(path.join(directory, 'sitemap.txt'), 'utf8'),
       pages.map(page => page.url).join('\n'),

@@ -585,10 +585,32 @@ const generateArtifacts = async (
     // Accepted checkpoint findings are also the report input; avoid a second
     // per-page copy in Crawlee's dataset. Never include unreferenced findings.
     try {
+      const checkpointPages = checkpointProgressTracker.getPages();
+      const pagesNotScannedByUrl = new Map(pagesNotScanned.map(page => [page.url, page]));
+
+      // Keep saved failures/exclusions from earlier attempts, while removing
+      // failures that have since succeeded. Preserve current-only exclusions too.
+      for (const page of checkpointPages) {
+        if (page.status === 'scanned') {
+          pagesNotScannedByUrl.delete(page.url);
+        } else if (page.status === 'failed' || page.status === 'excluded') {
+          pagesNotScannedByUrl.set(page.url, {
+            url: page.url,
+            actualUrl: page.actual_url || page.url,
+            pageTitle: pagesNotScannedByUrl.get(page.url)?.pageTitle ?? '',
+            httpStatusCode: page.http_status ?? 0,
+            metadata: page.reason ?? '',
+          });
+        }
+      }
+
+      allIssues.pagesNotScanned = [...pagesNotScannedByUrl.values()];
+      allIssues.totalPagesNotScanned = allIssues.pagesNotScanned.length;
+
       const issueScreenshotPaths = new Set<string>();
       const pageCaptures: PageCaptureEntry[] = [];
 
-      for (const page of checkpointProgressTracker.getPages().filter(page => page.status === 'scanned')) {
+      for (const page of checkpointPages.filter(page => page.status === 'scanned')) {
         const { findings, pageCapture } = await checkpointProgressTracker.readSavedPageResult(page);
         if (pageCapture) pageCaptures.push(pageCapture);
         if (pageCapture) getPageCapturePaths(pageCapture).forEach(file => retainedReportAssetFiles.add(file));

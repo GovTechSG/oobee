@@ -51,7 +51,6 @@ export async function generateReportsFromCheckpoint(
     setLanguage(options.lang);
 
     const pagesScanned: PageInfo[] = [];
-    const pagesNotScanned: PageInfo[] = [];
 
     for (const page of progress.getPages()) {
       if (page.status === 'scanned') {
@@ -61,14 +60,6 @@ export async function generateReportsFromCheckpoint(
           url: page.url,
           actualUrl: page.actual_url || page.url,
           pageTitle: findings.pageTitle,
-        });
-      } else if (page.status === 'failed' || page.status === 'excluded') {
-        pagesNotScanned.push({
-          url: page.url,
-          actualUrl: page.actual_url || page.url,
-          pageTitle: '',
-          httpStatusCode: page.http_status ?? 0,
-          metadata: page.reason ?? '',
         });
       }
     }
@@ -92,7 +83,7 @@ export async function generateReportsFromCheckpoint(
       options.scanner,
       getScreenToScan(options.deviceChosen, options.customDevice, options.viewportWidth),
       pagesScanned,
-      pagesNotScanned,
+      [], // The shared generator reads saved failures/exclusions from progress.
       options.customFlowLabel || 'None',
       undefined,
       {

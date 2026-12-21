@@ -111,6 +111,10 @@ report tools. Update these references when behaviour or source paths change.
   disabling other pages; retain fatal failure for SQLite writes or detected
   shared-store corruption. Do not duplicate findings into Crawlee
   datasets; ordinary and Custom scans keep their dataset input.
+- The shared report generator merges saved failed/excluded rows with current
+  unscanned-page entries by requested URL. Saved outcomes supply the status,
+  reason and actual URL; accepted successes remove stale failures. Preserve
+  current-only exclusions. Resume and report-only recovery use this same path.
 - Keep shared `findings/`, `elemScreenshots/html/` and `pageDOMs/` directly inside
   the checkpoint store. Use content-based names, flushed temporary writes and
   exclusive publication; validate matching existing bytes instead of overwriting.
@@ -270,6 +274,8 @@ as the shared report fixture. Real browser suites and capture flags are document
 in [RESUME.md](./RESUME.md#testing); `tests/localSitemapRedirect.test.mjs` covers
 navigation/scope regressions and `tests/generateReports.browser.test.mjs` covers
 real report rendering. Browser tests need local server/child-process permissions.
+For interruption fixtures, prefer committed `crawling::...::scanned::` logs over
+polling live SQLite; a separate reader can briefly lock the scanner's next write.
 The PR Tests workflow runs all four resume browser suites in separate Chromium
 matrix jobs on pull requests, manual runs and reusable release checks. The
 queue-order job also enables issue screenshots and page captures. Preserve each

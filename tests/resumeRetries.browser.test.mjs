@@ -284,6 +284,16 @@ test(
         scanned.length,
         'Report and SQLite must agree on successful pages',
       );
+      const savedNotScanned = checkpoint.pages.filter(page => ['failed', 'excluded'].includes(page.status));
+      assert.equal(report.totalPagesNotScanned, savedNotScanned.length);
+      assert.equal(new Set(report.pagesNotScanned.map(page => page.url)).size, savedNotScanned.length);
+      for (const saved of savedNotScanned) {
+        const reported = report.pagesNotScanned.find(page => page.url === saved.url);
+        assert.ok(reported, `Report must retain saved ${saved.status}: ${saved.url}`);
+        assert.equal(reported.httpStatusCode, saved.http_status);
+        assert.equal(reported.metadata, saved.reason);
+        assert.equal(reported.actualUrl, saved.actual_url);
+      }
       assert.equal(
         new Set(report.pagesScanned.map(page => page.url)).size,
         scanned.length,
