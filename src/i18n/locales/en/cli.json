@@ -70,7 +70,8 @@
     "regenerateReportsCompletedOnly": "--regenerate-reports requires a checkpoint that has reached its successful-page limit.",
     "resumePageLimitReached": "Scan {{scanId}} has already reached its successful-page limit ({{scanned}}/{{limit}}). No pages will be scanned.",
     "resumeReportsRegenerating": "Regenerating reports from saved findings.",
-    "resumeReportsRegenerationHint": "Use --regenerate-reports to regenerate reports from this checkpoint."
+    "resumeReportsRegenerationHint": "Use --regenerate-reports to regenerate reports from this checkpoint.",
+    "resumeHeadersRequired": "This scan used request headers. Supply them again with -m / --header to resume; header values are not saved in checkpoints."
   },
   "urlCheck": {
     "invalidUrl": "Invalid URL. Please check and try again.",

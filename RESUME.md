@@ -107,6 +107,13 @@ matching values. Saved concurrency, device, browser, rules, capture settings and
 report language are reused. Conflicting scanner, URL, page-limit or interval
 values are rejected. Supply contact details again unless telemetry is disabled.
 
+Request header values supplied with `-m` / `--header` are not checkpointed. If the
+original scan used headers, supply them again when resuming crawling, for example
+`-m "Authorization Bearer <current-token>"`. Only header names and a presence flag
+are saved. Headers are not required for completed-scan report regeneration.
+Native queue files under `temporary-scan-state/` may contain live credentials;
+upload only the published files named in checkpoint events.
+
 Oobee validates the selected checkpoint before rebuilding temporary state. It
 checks identity, supported schemas, database integrity, queue order, page counts
 and referenced findings/screenshots/captures. An invalid direct `latest.json`

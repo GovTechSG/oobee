@@ -563,10 +563,18 @@ if (resumeRequest?.mode === ResumeScanRequestMode.ResumeScan) {
 
       await cleanUpAndExit(0);
     } else {
+      const requiresFreshRequestHeaders =
+        restoredCheckpoint.configuration.hasHeader && !options.header?.trim();
+
+      if (requiresFreshRequestHeaders) {
+        throw new Error(tc('messages.resumeHeadersRequired'));
+      }
+
       const scanAnswers = {
         ...restoredCheckpoint.configuration.scanOptions,
         url: restoredCheckpoint.configuration.entryUrl,
         nameEmail: options.nameEmail,
+        header: options.header,
         exportDirectory:
           options.exportDirectory ?? restoredCheckpoint.configuration.scanOptions.exportDirectory,
       } as Answers;

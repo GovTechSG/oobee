@@ -117,7 +117,7 @@ export class ScanDiscoveryQueue {
       if (!request) throw new Error(`Missing retained discovery request: ${file}`);
       requests.push({
         state: request.handledAt ? 'handled' : 'pending',
-        request: JSON.parse(JSON.stringify(request)),
+        request: removeRequestCredentials(request),
       });
     }
     const info = await queue.getInfo();
@@ -224,7 +224,7 @@ export class ScanDiscoveryQueue {
       let discoveryOnlyRequests = 0;
       let handledRequests = 0;
       for (const saved of requestsToRestore) {
-        const options = structuredClone(saved.request) as RequestOptions & Partial<Pick<Request, 'retryCount' | 'loadedUrl'>>;
+        const options = removeRequestCredentials(saved.request) as RequestOptions & Partial<Pick<Request, 'retryCount' | 'loadedUrl'>>;
         const progress = progressByUrl.get(options.url);
         retainedUrls.add(options.url);
 
@@ -285,4 +285,13 @@ export class ScanDiscoveryQueue {
   async close(): Promise<void> {
     await this.storage.teardown();
   }
+}
+
+/** Preserve queue work without carrying credentials into exports or restored requests. */
+function removeRequestCredentials(request: RequestOptions | Request): RequestOptions {
+  return JSON.parse(JSON.stringify(request, (key, value) =>
+    /headers?|auth|cookies?|credentials?|password|passwd|token|secret|api[-_]?key/i.test(key)
+      ? undefined
+      : value,
+  ));
 }

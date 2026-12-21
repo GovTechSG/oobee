@@ -68,6 +68,11 @@ report tools. Update these references when behaviour or source paths change.
   URL, page limit or interval. Saved browser, device, concurrency, rules, capture
   options and report language remain authoritative. Require fresh contact details
   unless telemetry is disabled; exclude them and cloned profile paths from saved settings.
+- Never persist `-m` / `--header` values in saved options or exported queues.
+  Save only `hasHeader` and `headerNames`, require fresh headers before resumed
+  crawling, and strip headers/credential fields from queue requests on export and
+  restore. Completed report-only recovery needs no request headers. Native
+  temporary queue files can contain live headers and must not be uploaded.
 - Generate identity internally for a new scan and infer it from `latest.json` on
   resume. Validate every retained store against it. Assume one active worker per scan.
 - Require Node.js >=24.22.1 and built-in `node:sqlite`; add no SQLite dependency or

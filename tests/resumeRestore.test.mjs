@@ -176,6 +176,67 @@ test('restore uses the published state, retains findings and recovers pending na
   assert.equal(final.checkpointMetadata.pages.scanned, 2);
 });
 
+test('CLI resume requires fresh headers and passes only the current -m value to startup', async t => {
+  const { directory } = await fixture(t, { initial: true });
+  const pointer = JSON.parse(await fs.readFile(path.join(directory, 'latest.json'), 'utf8'));
+  const configurationPath = path.join(directory, pointer.checkpointDirectory, 'scan-config.json');
+  const configuration = JSON.parse(await fs.readFile(configurationPath, 'utf8'));
+  configuration.hasHeader = true;
+  configuration.headerNames = ['Authorization'];
+  await fs.writeFile(configurationPath, JSON.stringify(configuration));
+
+  const startupArgumentsFile = path.join(directory, 'startup-arguments.json');
+  const preload = path.join(directory, 'capture-startup.mjs');
+  const commonModuleUrl = new URL('../dist/constants/common.js', import.meta.url).href;
+  await fs.writeFile(preload, `
+    import { registerHooks } from 'node:module';
+    registerHooks({
+      load(url, context, nextLoad) {
+        if (url !== ${JSON.stringify(commonModuleUrl)}) return nextLoad(url, context);
+        return { format: 'module', shortCircuit: true, source: \`
+          export * from ${JSON.stringify(`${commonModuleUrl}?original`)};
+          import { writeFile } from 'node:fs/promises';
+          export const prepareData = async answers => {
+            await writeFile(${JSON.stringify(startupArgumentsFile)}, JSON.stringify({ header: answers.header }));
+            throw new Error('Stop before browser setup');
+          };
+        \` };
+      },
+    });
+  `);
+  const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+  const run = args => spawnSync(process.execPath, ['--use-system-ca', '--import', preload, cli,
+    '-c', '2', '--checkpoint-dir', directory, ...args], {
+    cwd: directory,
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, OOBEE_DISABLE_TELEMETRY: '1',
+      OOBEE_VERBOSE: 'false', OOBEE_LOGS_PATH: path.join(directory, 'logs') },
+    encoding: 'utf8', timeout: 30_000,
+  });
+
+  for (const lang of ['en', 'ja']) {
+    const missing = run(['--lang', lang]);
+    assert.equal(missing.status, 1, missing.stdout + missing.stderr);
+    assert.match(missing.stdout + missing.stderr, /-m \/ --header/);
+    assert.equal(await fs.stat(startupArgumentsFile).catch(() => null), null,
+      'Missing credentials must fail before browser or connectivity setup');
+  }
+
+  const freshHeader = 'Authorization Bearer current-resume-token';
+  const resumed = run(['--lang', 'en', '-m', freshHeader]);
+  assert.equal(resumed.status, 1, resumed.stdout + resumed.stderr);
+  assert.match(resumed.stdout + resumed.stderr, /Stop before browser setup/);
+  assert.deepEqual(JSON.parse(await fs.readFile(startupArgumentsFile, 'utf8')), { header: freshHeader });
+  assert.doesNotMatch(resumed.stdout + resumed.stderr, /current-resume-token/);
+
+  configuration.hasHeader = false;
+  configuration.headerNames = [];
+  await fs.writeFile(configurationPath, JSON.stringify(configuration));
+  const publicResume = run(['--lang', 'en']);
+  assert.equal(publicResume.status, 1, publicResume.stdout + publicResume.stderr);
+  assert.match(publicResume.stdout + publicResume.stderr, /Stop before browser setup/);
+  assert.deepEqual(JSON.parse(await fs.readFile(startupArgumentsFile, 'utf8')), {});
+});
+
 for (const [scanner, selector] of [['Website', '2'], ['Sitemap', '1'], ['LocalFile', '5'], ['Intelligent', '4']])
 test(`${scanner}: completed resumes skip reports unless regeneration is requested`, async t => {
   const { directory, working, progress, discovery } = await fixture(t, { reporting: true, scanner });
@@ -187,6 +248,8 @@ test(`${scanner}: completed resumes skip reports unless regeneration is requeste
   config.scanOptions.generateJsonFiles = true;
   config.scanOptions.deviceChosen = 'Desktop';
   config.scanOptions.additional = 'screenshots';
+  config.hasHeader = true;
+  config.headerNames = ['Authorization'];
   config.reportDirectory = path.join(directory, 'results', 'original-run');
   await fs.writeFile(configFile, JSON.stringify(config));
   let snapshotDatabase = path.join(directory, pointer.checkpointDirectory, 'progress.sqlite');

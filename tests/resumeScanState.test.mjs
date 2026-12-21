@@ -317,20 +317,83 @@ test('configuration retains effective scan settings without a parent configurati
   assert.equal(saved.scanOptions.maxpages, 100);
   assert.equal(saved.scanOptions.browserToRun, 'chromium');
   assert.equal(saved.scanOptions.deviceChosen, 'Desktop');
-  assert.equal(saved.scanOptions.header, answers.header);
+  assert.equal(saved.hasHeader, true);
+  assert.deepEqual(saved.headerNames, ['X-Test']);
   assert.deepEqual(saved.scanOptions.ruleset, answers.ruleset);
   assert.equal(saved.checkpointEveryOutcomes, 20);
   assert.equal(saved.entryUrl, data.entryUrl);
   assert.equal(saved.initialRunToken, data.randomToken);
   assert.equal(saved.reportDirectory, request.checkpoint.directory);
   assert.deepEqual(saved.checkpoint, { kind: 'local', directory: path.join(request.checkpoint.directory, 'checkpoints') });
-  for (const key of ['nameEmail', 'clonedBrowserDataDir', 'playwrightDeviceDetailsObject', 'finalUrl']) {
+  for (const key of ['nameEmail', 'header', 'clonedBrowserDataDir', 'playwrightDeviceDetailsObject', 'finalUrl']) {
     assert.equal(key in saved.scanOptions, false);
   }
   assert.deepEqual(answers, originalAnswers);
   assert.deepEqual((await fs.readdir(request.checkpoint.directory)).sort(), ['checkpoints']);
   assert.deepEqual((await fs.readdir(state.configuration.checkpoint.directory)).sort(), ['temporary-scan-state']);
   assert.deepEqual(await fs.readdir(state.temporaryScanStateDirectory), []);
+});
+
+test('published checkpoints never contain supplied auth header values', async t => {
+  const { request, answers, data } = await fixture(t);
+  const { default: yargs } = await import('yargs/yargs');
+  const { cliOptions } = await import('../dist/constants/cliFunctions.js');
+  const { parseHeaders } = await import('../dist/constants/common.js');
+  const secrets = ['private-bearer-value', 'private-session-value', 'private-api-key'];
+  const header = `Authorization Bearer ${secrets[0]}, Cookie session=${secrets[1]}, X-Api-Key ${secrets[2]}`;
+  const parsed = yargs(['-m', header]).options({ m: cliOptions.m }).parse();
+  answers.header = parsed.header;
+  const state = await initializeScanState(request, answers, data, 'test-version');
+  const { CheckpointScanPageProgressTracker } = await import('../dist/resume/checkpointScanPageProgressTracker.js');
+  const { ScanDiscoveryQueue } = await import('../dist/resume/pageDiscovery/scanDiscoveryQueue.js');
+  const { ScanCheckpointCoordinator } = await import('../dist/resume/scanCheckpointCoordinator.js');
+  const checkpointDirectory = state.configuration.checkpoint.directory;
+  const progress = await CheckpointScanPageProgressTracker.open(
+    state.configuration.scanId, state.temporaryScanStateDirectory, checkpointDirectory,
+  );
+  const discovery = await ScanDiscoveryQueue.open(
+    state.configuration.scanId, state.temporaryScanStateDirectory, 'crawlDomain',
+  );
+
+  try {
+    const url = state.configuration.entryUrl;
+    const added = await discovery.queue.addRequest({ url });
+    progress.discover(url);
+    const coordinator = new ScanCheckpointCoordinator(state.configuration, progress, discovery);
+    await coordinator.initialize();
+
+    // Match Crawlee's pre-navigation header mutation followed by queue persistence.
+    const activeRequest = await discovery.queue.getRequest(added.requestId);
+    activeRequest.headers = parseHeaders(parsed.header);
+    activeRequest.userData.authorization = `Bearer ${secrets[0]}`;
+    activeRequest.userData.nested = { headers: { Cookie: `session=${secrets[1]}` }, apiKey: secrets[2] };
+    await discovery.queue.markRequestHandled(activeRequest);
+    progress.beginAttempt(url);
+    progress.markScanned(await progress.saveFindings(url, url, 200, { pageTitle: 'Authenticated page' }));
+    const pool = { currentConcurrency: 0, async pause() {}, resume() {}, async abort() {} };
+    for (let i = 0; i < state.configuration.checkpointEveryOutcomes; i++) {
+      coordinator.recordOutcome(pool, () => true);
+    }
+    await coordinator.waitForPublication();
+    await coordinator.finish(pool);
+
+    assert.equal((await discovery.queue.getRequest(added.requestId)).headers.Authorization,
+      `Bearer ${secrets[0]}`, 'Export must not change live request headers');
+    assert.equal((await fs.readdir(path.join(checkpointDirectory, 'checkpoint.snapshots'))).length, 3);
+    for (const relativePath of await fs.readdir(checkpointDirectory, { recursive: true })) {
+      if (relativePath.startsWith('temporary-scan-state')) continue;
+      const fullPath = path.join(checkpointDirectory, relativePath);
+      if (!(await fs.stat(fullPath)).isFile()) continue;
+      const content = await fs.readFile(fullPath);
+      for (const secret of secrets) {
+        assert.equal(content.includes(Buffer.from(secret)), false,
+          `${relativePath} must not contain a request header value`);
+      }
+    }
+  } finally {
+    await discovery.close();
+    progress.close();
+  }
 });
 
 test('the first checkpoint saves restorable configuration without a parent copy', async t => {

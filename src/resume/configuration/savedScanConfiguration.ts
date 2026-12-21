@@ -5,6 +5,7 @@ import type { NewScanWithResumeRequest } from './resumeScanRequest.js';
 import { getStoragePath } from '../../utils.js';
 import constants, { ResumeCheckpointLocationType } from '../../constants/constants.js';
 import { RESUME_SCHEMA_VERSION } from '../resumeSchemaVersion.js';
+import { parseHeaders } from '../../constants/common.js';
 import {
   isSaveDomEnabled,
   isSavePageScreenshotEnabled,
@@ -13,7 +14,7 @@ import {
 
 type SavedScanOptions = Omit<
   Answers,
-  'nameEmail' | 'clonedBrowserDataDir' | 'playwrightDeviceDetailsObject' | 'finalUrl'
+  'nameEmail' | 'header' | 'clonedBrowserDataDir' | 'playwrightDeviceDetailsObject' | 'finalUrl'
 >;
 
 export type SavedScanConfiguration = {
@@ -29,6 +30,8 @@ export type SavedScanConfiguration = {
   entryUrl: string;
   initialRunToken: string;
   reportDirectory: string;
+  hasHeader: boolean;
+  headerNames: string[];
   pageCaptureOptions: {
     saveDom: boolean;
     savePageScreenshot: boolean;
@@ -82,15 +85,17 @@ export async function initializeScanState(
 
   if (explicitResultsDirectory) await mkdir(scanDirectory, { mode: 0o700 });
 
-  // Contact details are supplied again on resume; browser profiles are recreated
-  // by the existing startup code rather than restored from stale runtime paths.
+  // Supply contact details and request headers again on resume. Browser profiles
+  // are recreated by startup rather than restored from stale runtime paths.
   const {
     nameEmail,
+    header,
     clonedBrowserDataDir,
     playwrightDeviceDetailsObject,
     finalUrl,
     ...reusableScanOptions
   } = answers;
+  const headerNames = Object.keys(parseHeaders(header));
 
   const configuration: SavedScanConfiguration = {
     schemaVersion: RESUME_SCHEMA_VERSION,
@@ -102,6 +107,8 @@ export async function initializeScanState(
     entryUrl: preparedScanData.entryUrl,
     initialRunToken: preparedScanData.randomToken,
     reportDirectory,
+    hasHeader: headerNames.length > 0,
+    headerNames,
     pageCaptureOptions: {
       saveDom: isSaveDomEnabled(),
       savePageScreenshot: isSavePageScreenshotEnabled(),

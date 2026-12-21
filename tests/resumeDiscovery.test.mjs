@@ -94,6 +94,52 @@ test('a fresh process reopens native pending work without returning handled page
   assert.equal(saved.queues[0].pendingRequests, 0);
 });
 
+test('intelligent queue exports and restored requests omit credentials without losing queue work', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-queue-credentials-'));
+  const original = await ScanDiscoveryQueue.open('scan-001', directory, 'sitemap', 'discovery');
+  const restored = await ScanDiscoveryQueue.open('scan-001', path.join(directory, 'restored'), 'sitemap', 'discovery');
+  t.after(async () => {
+    await original.close();
+    await restored.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+
+  for (const [index, queue] of [original.queue, original.discoveryQueue].entries()) {
+    const { requestId } = await queue.addRequest({
+      url: `https://example.com/page-${index}`,
+      headers: { Authorization: 'Bearer private-token', Cookie: 'session=private-cookie' },
+      userData: {
+        label: `page-${index}`,
+        oobeeDiscoveryComplete: false,
+        nested: { accessToken: 'private-token', httpCredentials: { password: 'private-password' }, keep: 'safe' },
+      },
+    });
+    if (index === 0) await queue.markRequestHandled(await queue.getRequest(requestId));
+  }
+
+  const snapshot = await original.saveState();
+  assert.doesNotMatch(JSON.stringify(snapshot), /private-token|private-cookie|private-password/);
+  assert.deepEqual(snapshot.queues.map(queue => queue.requests[0].request.userData.nested),
+    [{ keep: 'safe' }, { keep: 'safe' }]);
+
+  // Even headers injected into a supplied snapshot must not reach restored native queues.
+  for (const queue of snapshot.queues) {
+    queue.requests[0].request.headers = { Authorization: 'Bearer injected-token' };
+    queue.requests[0].request.userData.auth = { token: 'injected-token' };
+  }
+  await restored.restore(snapshot, []);
+  for (const queue of [restored.queue, restored.discoveryQueue]) {
+    const request = await queue.fetchNextRequest();
+    assert.ok(request);
+    assert.deepEqual(request.headers, {});
+    assert.equal(request.userData.auth, undefined);
+    assert.equal(request.userData.oobeeDiscoveryComplete, false);
+    assert.deepEqual(request.userData.nested, { keep: 'safe' });
+    await queue.markRequestHandled(request);
+  }
+  assert.match(JSON.stringify(snapshot), /injected-token/, 'Restore must not mutate its input');
+});
+
 test('saved axe findings can coexist with unfinished native discovery work', async t => {
   const { directory, state } = await fixture(t);
   const progress = await CheckpointScanPageProgressTracker.open('scan-001', directory, directory);
