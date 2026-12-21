@@ -59,8 +59,8 @@ For other scan types, replace the scanner and starting input:
 -c 5 -u /absolute/path/to/sitemap.xml
 ```
 
-Oobee generates an internal scan ID and saves the original settings in
-`scan-config.json`. Use a fresh destination for each new scan.
+Oobee generates an internal scan ID and saves the original settings in each
+published snapshot's `scan-config.json`. Use a fresh destination for each new scan.
 
 | Checkpoint option for a new scan | Checkpoints | Reports |
 | --- | --- | --- |
@@ -171,7 +171,6 @@ results/<scan-folder>/
   report.html, summary.pdf, report.csv, ...
   oobee-scan-results.zip
   checkpoints/
-    scan-config.json
     latest.json
     findings/<hash>.json
     elemScreenshots/html/<hash>.jpeg
@@ -191,7 +190,7 @@ results/<scan-folder>/
 
 | File or folder | Purpose |
 | --- | --- |
-| `scan-config.json` | Original scanner, settings, internal scan ID and storage locations |
+| Snapshot `scan-config.json` | Original scanner, settings, internal scan ID and storage locations; no separate parent copy |
 | `latest.json` | Pointer to the latest complete checkpoint |
 | `checkpoint.snapshots/` | Immutable, cumulative database/configuration/queue snapshots |
 | `checkpoint.json` | Checkpoint identity, reason, outcome count and page-status totals |
@@ -261,7 +260,7 @@ local path, not an S3 URI.
    `Checkpoint published:` message. Serialize uploads and verify the
    `previousCheckpointId` chain so missing instructions cannot be skipped.
 3. Retain the cumulative uploaded shared-file paths in wrapper-owned
-   `transfer.json`. Upload the files and inventory before publishing remote
+   `checkpoint-file-inventory.json`. Upload the files and inventory before publishing remote
    `latest.json` from the event's `latestCheckpoint`. A failed transfer must leave
    the previous remote pointer available.
 4. For a replacement task, download the selected snapshot and listed shared files,

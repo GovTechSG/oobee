@@ -120,7 +120,7 @@ for (const customOutput of [false, true]) {
     const state = await initializeScanState(request, answers, data, 'test');
     const checkpointDirectory = path.join(reportDirectory, 'checkpoints');
     assert.deepEqual(state.configuration.checkpoint, { kind: 'local', directory: checkpointDirectory });
-    assert.equal(state.configurationPath, path.join(checkpointDirectory, 'scan-config.json'));
+    assert.equal(await fs.stat(path.join(checkpointDirectory, 'scan-config.json')).catch(() => null), null);
     assert.equal(state.temporaryScanStateDirectory, path.join(checkpointDirectory, 'temporary-scan-state'));
     assert.equal(state.configuration.reportDirectory, reportDirectory);
     assert.equal(await fs.readFile(path.join(reportDirectory, 'existing-report.txt'), 'utf8'), 'keep');
@@ -194,7 +194,7 @@ test('local sitemap scans opt into the same checkpoint flow and retain their sca
     'test'
   );
 
-  const saved = JSON.parse(await fs.readFile(state.configurationPath, 'utf8'));
+  const saved = state.configuration;
   assert.equal(saved.scanOptions.scanner, ScannerTypes.SITEMAP);
   assert.equal(saved.entryUrl, args.url);
   assert.throws(
@@ -223,7 +223,7 @@ test('local XML and TXT sitemap starts retain their source and LocalFile scanner
   const request = buildResumeRequest({ ...startArgs, scanner: ScannerTypes.LOCALFILE, url }, directory);
   const state = await initializeScanState(request, { ...answers, scanner: ScannerTypes.LOCALFILE, url },
     { ...data, type: ScannerTypes.LOCALFILE, isLocalFileScan: true, entryUrl: url, url }, 'test');
-  const saved = JSON.parse(await fs.readFile(state.configurationPath, 'utf8'));
+  const saved = state.configuration;
   assert.equal(saved.scanOptions.scanner, ScannerTypes.LOCALFILE);
   assert.equal(saved.scanOptions.url, url);
   assert.equal(saved.entryUrl, url);
@@ -280,7 +280,7 @@ test('S3 URIs cannot be used as local checkpoint directories', () => {
   }
 });
 
-test('new scans generate distinct internal IDs and persist them', async t => {
+test('new scans generate distinct internal IDs and include them in configuration', async t => {
   const { answers, data, directory } = await fixture(t);
   const args = { ...startArgs };
   const request = buildResumeRequest(args, directory);
@@ -290,7 +290,7 @@ test('new scans generate distinct internal IDs and persist them', async t => {
   assert.notEqual(request.scanId, another.scanId);
 
   const state = await initializeScanState(request, answers, data, 'test');
-  const saved = JSON.parse(await fs.readFile(state.configurationPath, 'utf8'));
+  const saved = state.configuration;
 
   assert.equal(saved.scanId, request.scanId);
 });
@@ -304,11 +304,11 @@ test('resume requests use only the directory without reading checkpoints', () =>
   assert.equal(request.checkpoint.kind, 'local');
 });
 
-test('saved configuration survives reopening and uses effective scan settings', async t => {
+test('configuration retains effective scan settings without a parent configuration file', async t => {
   const { request, answers, data, directory } = await fixture(t);
   const originalAnswers = structuredClone(answers);
   const state = await initializeScanState(request, answers, data, 'test-version');
-  const saved = JSON.parse(await fs.readFile(state.configurationPath, 'utf8'));
+  const saved = state.configuration;
   assert.equal(saved.schemaVersion, 1);
   assert.equal(saved.scanId, request.scanId);
   assert.equal(saved.oobeeVersion, 'test-version');
@@ -329,21 +329,54 @@ test('saved configuration survives reopening and uses effective scan settings', 
   }
   assert.deepEqual(answers, originalAnswers);
   assert.deepEqual((await fs.readdir(request.checkpoint.directory)).sort(), ['checkpoints']);
-  assert.deepEqual((await fs.readdir(state.configuration.checkpoint.directory)).sort(), ['scan-config.json', 'temporary-scan-state']);
+  assert.deepEqual((await fs.readdir(state.configuration.checkpoint.directory)).sort(), ['temporary-scan-state']);
   assert.deepEqual(await fs.readdir(state.temporaryScanStateDirectory), []);
 });
 
-test('another start cannot overwrite existing configuration or working files', async t => {
+test('the first checkpoint saves restorable configuration without a parent copy', async t => {
+  const { request, answers, data } = await fixture(t);
+  const state = await initializeScanState(request, answers, data, 'test-version');
+  const { CheckpointScanPageProgressTracker } = await import('../dist/resume/checkpointScanPageProgressTracker.js');
+  const { ScanDiscoveryQueue } = await import('../dist/resume/pageDiscovery/scanDiscoveryQueue.js');
+  const { ScanCheckpointCoordinator } = await import('../dist/resume/scanCheckpointCoordinator.js');
+  const { loadLocalCheckpoint } = await import('../dist/resume/restoreLocalCheckpoint.js');
+  const checkpointDirectory = state.configuration.checkpoint.directory;
+  const progress = await CheckpointScanPageProgressTracker.open(
+    state.configuration.scanId, state.temporaryScanStateDirectory, checkpointDirectory,
+  );
+  const discovery = await ScanDiscoveryQueue.open(
+    state.configuration.scanId, state.temporaryScanStateDirectory, 'crawlDomain',
+  );
+
+  try {
+    await discovery.queue.addRequest({ url: state.configuration.entryUrl });
+    progress.discover(state.configuration.entryUrl);
+    const coordinator = new ScanCheckpointCoordinator(state.configuration, progress, discovery);
+    await coordinator.initialize();
+
+    const restored = await loadLocalCheckpoint(checkpointDirectory);
+    assert.deepEqual(restored.configuration, state.configuration);
+    assert.deepEqual(
+      JSON.parse(await fs.readFile(path.join(restored.checkpointSnapshotDirectory, 'scan-config.json'), 'utf8')),
+      JSON.parse(JSON.stringify(state.configuration)),
+    );
+    assert.equal(await fs.stat(path.join(checkpointDirectory, 'scan-config.json')).catch(() => null), null);
+  } finally {
+    await discovery.close();
+    progress.close();
+  }
+});
+
+test('another start cannot overwrite the existing scan directory or working files', async t => {
   const { request, answers, data } = await fixture(t);
   const first = await initializeScanState(request, answers, data, 'test-version');
-  const before = await fs.readFile(first.configurationPath, 'utf8');
   const findingsPath = path.join(first.temporaryScanStateDirectory, 'retained.json');
   await fs.writeFile(findingsPath, 'retained findings');
   await assert.rejects(
     initializeScanState({ ...request, scanId: 'different-scan' }, answers, data, 'test-version'),
     /Scan directory already exists/,
   );
-  assert.equal(await fs.readFile(first.configurationPath, 'utf8'), before);
+  assert.deepEqual(await fs.readdir(first.configuration.checkpoint.directory), ['temporary-scan-state']);
   assert.equal(await fs.readFile(findingsPath, 'utf8'), 'retained findings');
 });
 
@@ -355,7 +388,7 @@ test('concurrent starts reserve the directory for exactly one caller', async t =
   ]);
   assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
   assert.match(results.find(result => result.status === 'rejected').reason.message, /already exists/);
-  const saved = JSON.parse(await fs.readFile(path.join(request.checkpoint.directory, 'checkpoints', 'scan-config.json'), 'utf8'));
+  const saved = results.find(result => result.status === 'fulfilled').value.configuration;
   assert.equal(saved.scanId, request.scanId);
 });
 

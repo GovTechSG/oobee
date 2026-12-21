@@ -43,7 +43,7 @@ report tools. Update these references when behaviour or source paths change.
 | Location under `src/resume/` | Responsibility |
 | --- | --- |
 | `configuration/resumeScanRequest.ts` | Validate parsed CLI inputs and select start/resume |
-| `configuration/savedScanConfiguration.ts` | Reserve new storage and save reusable settings |
+| `configuration/savedScanConfiguration.ts` | Reserve new storage and prepare reusable settings |
 | `pageDiscovery/scanDiscoveryQueue.ts` | Persist, export and restore Crawlee queues |
 | `pageDiscovery/pendingCrawleeRequestOrder.ts` | Read pending scheduling order, including prefetched requests |
 | `pageCaptureFiles/` | Retain issue screenshots, DOM HTML, full-page screenshots and computed styles |
@@ -165,7 +165,8 @@ report tools. Update these references when behaviour or source paths change.
 - Back up SQLite with `node:sqlite.backup()` and derive accepted references from
   that backup. Validate all referenced shared files. Write complete configuration,
   queue, database and `checkpoint.json` in staging, rename the snapshot, then
-  atomically replace `latest.json`. Keep counts/identity in metadata, not asset lists.
+  atomically replace `latest.json`. Save configuration only in snapshots, without
+  a separate parent `scan-config.json`. Keep counts/identity in metadata, not asset lists.
 - Snapshots are cumulative and immutable. Restore requires the selected snapshot
   and referenced shared files, not earlier snapshot folders. Publication failures
   stop tracked scanning and preserve the prior pointer if replacement has not
@@ -225,7 +226,7 @@ report tools. Update these references when behaviour or source paths change.
   paths/identity/previous-ID continuity and serialize uploads. Copy logged paths;
   do not read live SQLite/findings/latest.json to select uploads. Stop on gaps.
 - The wrapper stores cumulative shared paths and selected metadata paths in its
-  remote `transfer.json`, then publishes the event's pointer last. Restore downloads
+  remote `checkpoint-file-inventory.json`, then publishes the event's pointer last. Restore downloads
   that inventory; Oobee validates scan data. Local publication does not prove remote durability.
 - Keep wrapper changes separate; do not modify, commit, push or deploy external
   repositories without authorization.

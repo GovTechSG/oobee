@@ -367,10 +367,6 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
 
         state = {
           configuration: restoredCheckpoint.configuration,
-          configurationPath: path.join(
-            restoredCheckpoint.checkpointSnapshotDirectory,
-            'scan-config.json',
-          ),
           temporaryScanStateDirectory: restoredCheckpoint.temporaryScanStateDirectory,
         };
       } else if (resumeRequest.mode === ResumeScanRequestMode.StartNewScan) {
@@ -381,7 +377,6 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
 
       const {
         configuration,
-        configurationPath,
         temporaryScanStateDirectory,
       } = state;
 
@@ -439,7 +434,7 @@ const scanInit = async (argvs: Answers, restoredCheckpoint?: LocalCheckpoint): P
       );
 
       consoleLogger.info(
-        `Checkpoint storage ready: scanId=${configuration.scanId}, configurationPath=${configurationPath}, ` +
+        `Checkpoint storage ready: scanId=${configuration.scanId}, ` +
         `sharedAssetsDirectory=${data.checkpointProgressTracker.sharedAssetsDirectory}, ` +
         `temporaryScanStateDirectory=${temporaryScanStateDirectory}, progressDatabasePath=${path.join(temporaryScanStateDirectory, 'progress.sqlite')}, ` +
         `discoveryStorageDirectory=${data.scanDiscovery.storageDirectory}, discoveryStatePath=${data.scanDiscovery.statePath}.`,

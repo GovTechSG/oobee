@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { Answers, Data } from '../../index.js';
 import type { NewScanWithResumeRequest } from './resumeScanRequest.js';
@@ -37,7 +37,7 @@ export type SavedScanConfiguration = {
   scanOptions: SavedScanOptions;
 };
 
-/** Create initial metadata only; no progress, findings or checkpoint is published. */
+/** Prepare configuration and reserve storage; checkpoint publication saves the configuration. */
 export async function initializeScanState(
   request: NewScanWithResumeRequest,
   answers: Answers,
@@ -63,7 +63,6 @@ export async function initializeScanState(
 
   const scanDirectory = checkpoint.directory;
   const reservationDirectory = explicitResultsDirectory ?? scanDirectory;
-  const configurationPath = path.join(scanDirectory, 'scan-config.json');
   const temporaryScanStateDirectory = path.join(scanDirectory, 'temporary-scan-state');
 
   await mkdir(path.dirname(reservationDirectory), { recursive: true });
@@ -121,14 +120,9 @@ export async function initializeScanState(
 
   await mkdir(temporaryScanStateDirectory, { mode: 0o700 });
 
-  await writeFile(configurationPath, `${JSON.stringify(configuration, null, 2)}\n`, {
-    flag: 'wx',
-    mode: 0o600,
-  });
-
   if (explicitResultsDirectory) {
     constants.exportDirectory = reportDirectory;
   }
 
-  return { configuration, configurationPath, temporaryScanStateDirectory };
+  return { configuration, temporaryScanStateDirectory };
 }
