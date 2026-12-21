@@ -174,6 +174,11 @@ report tools. Update these references when behaviour or source paths change.
   queue, database and `checkpoint.json` in staging, rename the snapshot, then
   atomically replace `latest.json`. Save configuration only in snapshots, without
   a separate parent `scan-config.json`. Keep counts/identity in metadata, not asset lists.
+- Cache validated findings' capture references and media validation per worker,
+  without retaining full findings or file contents. Check regular-file metadata
+  (device, inode, size, modification/change times) at each publication; read/hash
+  and parse new or changed files. Missing/replaced/corrupt files must still fail
+  validation. Never use this cache to skip full restore validation.
 - Snapshots are cumulative and immutable. Restore requires the selected snapshot
   and referenced shared files, not earlier snapshot folders. Recoverable periodic
   I/O or drain failures retain the prior pointer and resume only when allowed;

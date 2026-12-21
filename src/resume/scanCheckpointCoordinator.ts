@@ -9,11 +9,10 @@ import type { ScanDiscoveryQueue } from './pageDiscovery/scanDiscoveryQueue.js';
 import type { PageProgress, PageProgressStatus, CheckpointScanPageProgressTracker } from './checkpointScanPageProgressTracker.js';
 import type { SavedScanConfiguration } from './configuration/savedScanConfiguration.js';
 import { RESUME_SCHEMA_VERSION } from './resumeSchemaVersion.js';
-import { collectIssueScreenshotPaths, validateIssueScreenshots } from './pageCaptureFiles/checkpointIssueScreenshots.js';
-import { getPageCapturePaths, validatePageCaptures } from './pageCaptureFiles/checkpointHtmlPageAndFullScreenshotCaptures.js';
-import { readCheckpointFile } from './checkpointFileStorage.js';
+import { collectIssueScreenshotPaths } from './pageCaptureFiles/checkpointIssueScreenshots.js';
+import { getPageCapturePaths } from './pageCaptureFiles/checkpointHtmlPageAndFullScreenshotCaptures.js';
+import { getCheckpointFileState, readCheckpointFile } from './checkpointFileStorage.js';
 import { PageCaptureRootDirectory } from '../constants/scanCapturePaths.js';
-import type { PageCaptureEntry } from '../crawlers/pageCapture.js';
 
 type CheckpointPool = Pick<AutoscaledPool, 'pause' | 'resume' | 'abort' | 'currentConcurrency'>;
 
@@ -50,6 +49,12 @@ export class ScanCheckpointCoordinator {
   private finishing = false;
   private publishedAssetFiles: Set<string>;
   private publishedCheckpointId: string | undefined;
+  // Keep only validated file metadata and capture paths, never the full findings payload.
+  private readonly checkpointFindingsReferenceCache = new Map<string, {
+    fileState: string;
+    capturePaths: readonly string[];
+  }>();
+  private readonly checkpointCaptureFileStateCache = new Map<string, string>();
   failure: Error | undefined;
 
   constructor(
@@ -219,6 +224,38 @@ export class ScanCheckpointCoordinator {
     }
   }
 
+  private async getFindingCapturePaths(file: string): Promise<readonly string[]> {
+    const directory = this.progress.sharedAssetsDirectory;
+    const fileState = await getCheckpointFileState(directory, file);
+    const cached = this.checkpointFindingsReferenceCache.get(file);
+
+    if (cached?.fileState === fileState) {
+      return cached.capturePaths;
+    }
+
+    const content = await readCheckpointFile(directory, file, path.parse(file).name);
+    const payload = JSON.parse(content.toString('utf8'));
+    const capturePaths = [
+      ...collectIssueScreenshotPaths(payload.findings),
+      ...(payload.pageCapture ? getPageCapturePaths(payload.pageCapture) : []),
+    ];
+    this.checkpointFindingsReferenceCache.set(file, { fileState, capturePaths });
+
+    return capturePaths;
+  }
+
+  private async validateCaptureFile(file: string): Promise<void> {
+    const directory = this.progress.sharedAssetsDirectory;
+    const fileState = await getCheckpointFileState(directory, file);
+
+    if (this.checkpointCaptureFileStateCache.get(file) === fileState) {
+      return;
+    }
+
+    await readCheckpointFile(directory, file, path.parse(file).name);
+    this.checkpointCaptureFileStateCache.set(file, fileState);
+  }
+
   private async publishCheckpoint(reason: CheckpointManifest['reason']): Promise<void> {
     if (this.progress.failure) {
       throw this.progress.failure;
@@ -279,23 +316,19 @@ export class ScanCheckpointCoordinator {
         }
         findings.add(page.findings_file);
       }
-      const issueScreenshotPaths = new Set<string>();
-      const pageCaptures: PageCaptureEntry[] = [];
-
+      const capturePaths = new Set<string>();
       for (const file of findings) {
-        const content = await readCheckpointFile(this.progress.sharedAssetsDirectory, file, path.parse(file).name);
-        const payload = JSON.parse(content.toString('utf8'));
-        if (payload.pageCapture) pageCaptures.push(payload.pageCapture);
-        for (const screenshotPath of collectIssueScreenshotPaths(payload.findings)) {
-          issueScreenshotPaths.add(screenshotPath);
+        for (const capturePath of await this.getFindingCapturePaths(file)) {
+          capturePaths.add(capturePath);
         }
       }
-
-      await validateIssueScreenshots(this.progress.sharedAssetsDirectory, issueScreenshotPaths);
-      await validatePageCaptures(this.progress.sharedAssetsDirectory, pageCaptures);
+      for (const capturePath of capturePaths) {
+        await this.validateCaptureFile(capturePath);
+      }
 
       const referencedAssetFiles = [
-        ...new Set([...findings, ...issueScreenshotPaths, ...pageCaptures.flatMap(getPageCapturePaths)]),
+        ...findings,
+        ...capturePaths,
       ].sort();
       const manifest: CheckpointManifest = {
         schemaVersion: RESUME_SCHEMA_VERSION,

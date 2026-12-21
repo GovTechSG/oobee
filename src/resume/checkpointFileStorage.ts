@@ -9,6 +9,15 @@ export class CheckpointFileIntegrityError extends Error {
   }
 }
 
+/** Detect replacement or changes without reading an immutable checkpoint file's contents. */
+export async function getCheckpointFileState(directory: string, relativePath: string): Promise<string> {
+  const file = await lstat(path.join(directory, relativePath), { bigint: true });
+  if (!file.isFile()) {
+    throw new CheckpointFileIntegrityError(directory, `Saved checkpoint asset must be a regular file: ${relativePath}`);
+  }
+  return `${file.dev}:${file.ino}:${file.size}:${file.mtimeNs}:${file.ctimeNs}`;
+}
+
 /** Callers validate relative paths; verify content when an expected hash is supplied. */
 export async function readCheckpointFile(
   directory: string,
@@ -17,9 +26,7 @@ export async function readCheckpointFile(
 ): Promise<Buffer> {
   const file = path.join(directory, relativePath);
 
-  if (!(await lstat(file)).isFile()) {
-    throw new CheckpointFileIntegrityError(directory, `Saved checkpoint asset must be a regular file: ${relativePath}`);
-  }
+  await getCheckpointFileState(directory, relativePath);
 
   const content = await readFile(file);
   if (expectedDigest && createHash('sha256').update(content).digest('hex') !== expectedDigest) {

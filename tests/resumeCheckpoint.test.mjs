@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { syncBuiltinESMExports } from 'node:module';
 import { ScanCheckpointCoordinator } from '../dist/resume/scanCheckpointCoordinator.js';
 import { ScanDiscoveryQueue } from '../dist/resume/pageDiscovery/scanDiscoveryQueue.js';
 import { CheckpointScanPageProgressTracker } from '../dist/resume/checkpointScanPageProgressTracker.js';
@@ -12,6 +13,8 @@ import { consoleLogger, logFormat } from '../dist/logs.js';
 import { copyPublishedCheckpoint } from './fixtures/copyPublishedCheckpoint.mjs';
 import { loadLocalCheckpoint } from '../dist/resume/restoreLocalCheckpoint.js';
 import { issueScreenshotPath, writeIssueScreenshot } from './fixtures/issueScreenshot.mjs';
+import { writePageCapture } from './fixtures/pageCapture.mjs';
+import { getPageCapturePaths } from '../dist/resume/pageCaptureFiles/checkpointHtmlPageAndFullScreenshotCaptures.js';
 
 async function fixture(t, interval = 2, intelligent = false) {
   const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'oobee-checkpoint-'));
@@ -59,13 +62,13 @@ async function fixture(t, interval = 2, intelligent = false) {
     await fs.chmod(directory, 0o700);
     await fs.rm(fixtureRoot, { recursive: true, force: true });
   });
-  async function add(number, status = 200, extraFindings = {}) {
+  async function add(number, status = 200, extraFindings = {}, pageCapture) {
     const url = `https://example.com/page-${number}`;
     const operation = await discovery.queue.addRequest({ url });
     progress.beginAttempt(url);
     if (status === 200) {
       progress.markScanned(
-        await progress.saveFindings(url, url, status, { url, pageTitle: `Page ${number}`, ...extraFindings }),
+        await progress.saveFindings(url, url, status, { url, pageTitle: `Page ${number}`, ...extraFindings }, undefined, pageCapture),
       );
     } else {
       progress.recordFailure(url, status, `HTTP ${status}`);
@@ -106,6 +109,133 @@ async function latest(directory) {
     assert.equal(result.scanId, pointer.scanId);
   }
   return { pointer, folder, manifest, queue, pages, assetFiles: (await loadLocalCheckpoint(directory)).referencedAssetFiles };
+}
+
+function observeSharedFileReads(t, directory) {
+  const readCounts = new Map();
+  let observing = false;
+  const readFile = fs.readFile.bind(fs);
+  const spy = t.mock.method(fs, 'readFile', async (file, ...options) => {
+    if (observing && typeof file === 'string') {
+      const relativePath = path.relative(directory, file).replace(/\\/g, '/');
+      if (/^(findings|elemScreenshots|pageDOMs)\//.test(relativePath)) {
+        readCounts.set(relativePath, (readCounts.get(relativePath) ?? 0) + 1);
+      }
+    }
+    return readFile(file, ...options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    spy.mock.restore();
+    syncBuiltinESMExports();
+  });
+  return {
+    readCounts,
+    async during(callback) {
+      observing = true;
+      try { return await callback(); }
+      finally { observing = false; }
+    },
+  };
+}
+
+test('publication reads each unchanged finding and capture once; restore and a fresh worker validate everything', async t => {
+  const { directory, working, configuration, checkpoint, progress, discovery, pool, add } = await fixture(t, 1);
+  configuration.pageCaptureOptions = { saveDom: true, savePageScreenshot: true, saveComputedStyles: true };
+  configuration.scanOptions.additional = 'screenshots';
+  await checkpoint.initialize();
+  await writeIssueScreenshot(directory);
+  const finding = { mustFix: { rules: { 'image-alt': { items: [{ screenshotPath: issueScreenshotPath }] } } } };
+  const first = await add(1, 200, finding, await writePageCapture(working, 'https://example.com/page-1'));
+  const firstCapture = (await progress.readSavedPageResult(first)).pageCapture;
+  const firstPaths = new Set([first.findings_file, issueScreenshotPath, ...getPageCapturePaths(firstCapture)]);
+  const { readCounts, during } = observeSharedFileReads(t, directory);
+  const publish = async () => {
+    checkpoint.recordOutcome(pool, () => true);
+    await checkpoint.waitForPublication();
+  };
+
+  await during(publish);
+  assert.deepEqual([...readCounts.keys()].sort(), [...firstPaths].sort());
+  assert.ok([...readCounts.values()].every(count => count === 1));
+
+  const second = await add(2, 200, finding, await writePageCapture(working, 'https://example.com/page-2'));
+  const secondCapture = (await progress.readSavedPageResult(second)).pageCapture;
+  const secondPaths = [second.findings_file, issueScreenshotPath, ...getPageCapturePaths(secondCapture)];
+  readCounts.clear();
+  await during(publish);
+  assert.deepEqual([...readCounts.keys()].sort(), secondPaths.filter(file => !firstPaths.has(file)).sort());
+  assert.ok([...readCounts.values()].every(count => count === 1));
+
+  readCounts.clear();
+  await during(() => checkpoint.finish(pool));
+  assert.equal(readCounts.size, 0, 'Final publication must not reread unchanged files');
+  const allPaths = [...new Set([...firstPaths, ...secondPaths])].sort();
+  const restored = await during(() => loadLocalCheckpoint(directory));
+  assert.deepEqual([...readCounts.keys()].sort(), allPaths, 'Restore must still read every referenced file');
+  assert.deepEqual(restored.referencedAssetFiles, allPaths);
+
+  const freshWorker = new ScanCheckpointCoordinator(configuration, progress, discovery,
+    restored.checkpointMetadata.outcomeCount, restored.referencedAssetFiles, restored.checkpointMetadata.checkpointId);
+  await freshWorker.initialize();
+  readCounts.clear();
+  await during(() => freshWorker.finish(pool));
+  assert.deepEqual([...readCounts.keys()].sort(), allPaths, 'Published paths alone must not seed the validation cache');
+});
+
+test('metadata changes invalidate cached findings even when their contents are unchanged', async t => {
+  const { directory, checkpoint, pool, add } = await fixture(t, 1);
+  await checkpoint.initialize();
+  const first = await add(1);
+  checkpoint.recordOutcome(pool, () => true);
+  await checkpoint.waitForPublication();
+  const file = path.join(directory, first.findings_file);
+  const original = await fs.stat(file);
+  await fs.utimes(file, original.atime, new Date(original.mtimeMs + 2000));
+  const { readCounts, during } = observeSharedFileReads(t, directory);
+  await add(2, 403);
+  await during(async () => {
+    checkpoint.recordOutcome(pool, () => true);
+    await checkpoint.waitForPublication();
+  });
+  assert.equal(readCounts.get(first.findings_file), 1);
+  readCounts.clear();
+  await during(() => checkpoint.finish(pool));
+  assert.equal(readCounts.size, 0, 'Cache the refreshed metadata after revalidation');
+});
+
+for (const mutation of ['missing findings', 'corrupt findings', 'corrupt screenshot', 'corrupt DOM', 'non-file findings']) {
+  test(`cached validation still rejects ${mutation} without advancing latest`, async t => {
+    const { directory, working, configuration, checkpoint, progress, pool, add } = await fixture(t, 1);
+    configuration.pageCaptureOptions = { saveDom: true, savePageScreenshot: true, saveComputedStyles: true };
+    await checkpoint.initialize();
+    await writeIssueScreenshot(directory);
+    const finding = { mustFix: { rules: { 'image-alt': { items: [{ screenshotPath: issueScreenshotPath }] } } } };
+    const first = await add(1, 200, finding, await writePageCapture(working, 'https://example.com/page-1'));
+    checkpoint.recordOutcome(pool, () => true);
+    await checkpoint.waitForPublication();
+    const before = await fs.readFile(path.join(directory, 'latest.json'), 'utf8');
+    const capture = (await progress.readSavedPageResult(first)).pageCapture;
+    const relativePath = mutation === 'corrupt screenshot' ? issueScreenshotPath
+      : mutation === 'corrupt DOM' ? capture.desktopDom : first.findings_file;
+    const file = path.join(directory, relativePath);
+    if (mutation === 'missing findings') await fs.unlink(file);
+    else if (mutation === 'non-file findings') {
+      await fs.unlink(file);
+      await fs.mkdir(file);
+    } else {
+      const original = await fs.stat(file);
+      const bytes = await fs.readFile(file);
+      bytes[0] ^= 1;
+      await fs.writeFile(file, bytes);
+      await fs.utimes(file, original.atime, original.mtime);
+    }
+    await add(2, 403);
+    checkpoint.recordOutcome(pool, () => true);
+    await assert.rejects(checkpoint.waitForPublication(), /ENOENT|Invalid saved checkpoint asset content|must be a regular file/);
+    assert.equal(await fs.readFile(path.join(directory, 'latest.json'), 'utf8'), before);
+    assert.equal(pool.aborts, 1);
+  });
 }
 
 test('the initial checkpoint retains configuration, a pending seed and all three stores', async t => {
