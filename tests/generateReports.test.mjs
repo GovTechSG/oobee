@@ -7,10 +7,12 @@ import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { Script } from 'node:vm';
 import { chromium, webkit } from 'playwright';
+import ejs from 'ejs';
 import { createReportResults } from './fixtures/reportResults.mjs';
 
 process.env.OOBEE_DISABLE_TELEMETRY = '1';
-const { generateReports } = await import('../dist/mergeAxeResults/generateReports.js');
+const { generateReports, generateHtmlPreview } = await import('../dist/mergeAxeResults/generateReports.js');
+const { ItemsStore } = await import('../dist/mergeAxeResults/itemsStore.js');
 const { default: constants } = await import('../dist/constants/constants.js');
 
 async function fixture(t, pdfFailure = false) {
@@ -163,6 +165,10 @@ test('an existing output folder and unavailable passed counts are rejected befor
     generateReports({ results: createReportResults().results, outputDirectory }),
     { code: 'EEXIST' },
   );
+  await assert.rejects(
+    generateHtmlPreview({ result: createReportResults().results[0], outputDirectory }),
+    { code: 'EEXIST' },
+  );
   assert.equal(await fs.readFile(path.join(outputDirectory, 'keep.txt'), 'utf8'), 'unchanged');
   const { results } = createReportResults({ omitPassed: true });
   for (const pair of results) delete pair.scanData.scanPagesDetail;
@@ -174,7 +180,7 @@ test('an existing output folder and unavailable passed counts are rejected befor
   assert.equal(await fs.stat(unavailable).catch(() => undefined), undefined);
 });
 
-test('PDF failures reject generation and still remove temporary item storage', async t => {
+test('PDF failures remove the fresh report directory', async t => {
   const { outputDirectory } = await fixture(t, true);
   await assert.rejects(
     generateReports({
@@ -184,5 +190,60 @@ test('PDF failures reject generation and still remove temporary item storage', a
     }),
     /non-empty summary.pdf/,
   );
-  assert.equal((await fs.readdir(outputDirectory)).includes('tmp-items'), false);
+  assert.equal(await fs.stat(outputDirectory).catch(() => null), null);
+});
+
+test('a report cleanup failure removes partial output and allows the same output path on retry', async t => {
+  const { root, outputDirectory } = await fixture(t);
+  const input = createReportResults().results;
+  const originalInput = JSON.stringify(input);
+  const sourceFile = path.join(root, 'source.json');
+  await fs.writeFile(sourceFile, originalInput);
+  const cleanup = t.mock.method(ItemsStore.prototype, 'cleanup', async () => {
+    throw new Error('Intentional items cleanup failure');
+  });
+
+  await assert.rejects(generateReports({ results: input, outputDirectory }), /Intentional items cleanup failure/);
+  assert.equal(await fs.stat(outputDirectory).catch(() => null), null);
+  assert.equal(await fs.readFile(sourceFile, 'utf8'), originalInput);
+  assert.equal(JSON.stringify(input), originalInput);
+
+  cleanup.mock.restore();
+  const generated = await generateReports({ results: input, outputDirectory });
+  assert.ok((await fs.stat(generated.htmlPath)).size > 0);
+  assert.ok((await fs.stat(generated.pdfPath)).size > 0);
+});
+
+test('HTML preview setup failures remove the fresh output directory', async t => {
+  const { outputDirectory } = await fixture(t);
+  const mkdtemp = t.mock.method(fs, 'mkdtemp', async () => {
+    throw new Error('Intentional preview setup failure');
+  });
+  const result = createReportResults().results[0];
+  await assert.rejects(generateHtmlPreview({ result, outputDirectory }), /Intentional preview setup failure/);
+  assert.equal(await fs.stat(outputDirectory).catch(() => null), null);
+
+  mkdtemp.mock.restore();
+  await generateHtmlPreview({ result, outputDirectory });
+  assert.deepEqual(await fs.readdir(outputDirectory), ['report.html']);
+});
+
+test('HTML preview render failures remove partial output and allow retry', async t => {
+  const { root, outputDirectory } = await fixture(t);
+  const result = createReportResults().results[0];
+  const originalInput = JSON.stringify(result);
+  const sourceFile = path.join(root, 'source.json');
+  await fs.writeFile(sourceFile, originalInput);
+  const compile = t.mock.method(ejs, 'compile', () => {
+    throw new Error('Intentional preview render failure');
+  });
+
+  await assert.rejects(generateHtmlPreview({ result, outputDirectory }), /Intentional preview render failure/);
+  assert.equal(await fs.stat(outputDirectory).catch(() => null), null);
+  assert.equal(await fs.readFile(sourceFile, 'utf8'), originalInput);
+  assert.equal(JSON.stringify(result), originalInput);
+
+  compile.mock.restore();
+  await generateHtmlPreview({ result, outputDirectory });
+  assert.deepEqual(await fs.readdir(outputDirectory), ['report.html']);
 });

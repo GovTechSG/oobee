@@ -352,7 +352,9 @@ npm run reports:regenerate-html-only -- ./results/first-report \
   --output-dir ./results/css-preview-001
 ```
 
-The output folder must be new. Full generation requires a browser, full
+The output folder must be new. If generation fails, the command removes the
+folder it created so you can retry with the same output path. Existing folders
+and source reports are preserved. Full generation requires a browser, full
 non-passed findings and recoverable passed counts; compact count/HTML-group
 exports support only single-report HTML preview. JSON output is enabled by
 default; `--no-json` removes it after embedding. Inputs are preserved. Screenshot/

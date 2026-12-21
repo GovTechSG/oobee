@@ -251,6 +251,9 @@ report tools. Update these references when behaviour or source paths change.
   and a fresh output folder. `reports:regenerate-html-only` supports one compact
   snapshot for template previews without scanning or launching a browser. Refresh
   saved-language maps, preserve inputs and clean temporary item stores on failure.
+  If either command fails after creating its fresh output directory, remove that
+  directory so the same path can be retried. Never remove existing directories,
+  source reports or reused resume/checkpoint folders during this cleanup.
 - Input/merge and discovery JSON still have in-memory limits. Streamed output and
   page-count fixtures do not establish arbitrary-size safety; assess byte size/memory.
 

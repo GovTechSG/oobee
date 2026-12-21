@@ -24,6 +24,7 @@ async function fixture(t, browserMustNotLaunch = false) {
     import { chromium, webkit } from ${JSON.stringify(import.meta.resolve('playwright'))};
     const launch = async () => {
       if (${browserMustNotLaunch}) throw new Error('A browser must not launch for HTML-only previews');
+      if (process.env.FAIL_REPORT_PDF === '1') throw new Error('Intentional report PDF failure');
       return {
       newContext: async () => ({
         newPage: async () => ({
@@ -40,7 +41,7 @@ async function fixture(t, browserMustNotLaunch = false) {
     webkit.launch = launch;
   `,
   );
-  const run = args =>
+  const run = (args, extraEnv = {}) =>
     spawnSync(process.execPath, ['--use-system-ca', '--import', preload, runner, ...args], {
       cwd: root,
       encoding: 'utf8',
@@ -50,6 +51,7 @@ async function fixture(t, browserMustNotLaunch = false) {
         OOBEE_DISABLE_TELEMETRY: '1',
         OOBEE_VERBOSE: '',
         PROXY_API_BASE_URL: '',
+        ...extraEnv,
       },
     });
   return { root, run };
@@ -253,4 +255,25 @@ test('missing or invalid inputs and existing output folders fail without overwri
   const missing = run(['missing-directory', '-o', 'not-created']);
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /ENOENT/);
+});
+
+test('a failed report command removes partial output so the same command can be retried', async t => {
+  const { root, run } = await fixture(t);
+  const input = path.join(root, 'source.json');
+  const originalInput = JSON.stringify(createReportResults().results);
+  await fs.writeFile(input, originalInput);
+  const outputDirectory = path.join(root, 'report');
+  const args = [input, '--output-dir', outputDirectory, '--browser', 'chromium'];
+
+  const failed = run(args, { FAIL_REPORT_PDF: '1' });
+  assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+  assert.match(failed.stderr, /non-empty summary.pdf/);
+  assert.doesNotMatch(failed.stdout, /reports.generated/);
+  assert.equal(await fs.stat(outputDirectory).catch(() => null), null);
+  assert.equal(await fs.readFile(input, 'utf8'), originalInput);
+
+  const retried = generated(run(args));
+  assert.ok((await fs.stat(retried.htmlPath)).size > 0);
+  assert.ok((await fs.stat(retried.pdfPath)).size > 0);
+  assert.equal(await fs.readFile(input, 'utf8'), originalInput);
 });

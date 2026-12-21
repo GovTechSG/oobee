@@ -139,53 +139,60 @@ export async function generateReports({
   await fs.mkdir(path.dirname(storagePath), { recursive: true });
   // Do not overwrite an existing report or accidentally clean another run's ItemsStore.
   await fs.mkdir(storagePath);
-  const itemsStore = new ItemsStore(storagePath);
 
   try {
-    for (const category of ['mustFix', 'goodToFix', 'needsReview'] as const) {
-      for (const rule of allIssues.items[category].rules) {
-        for (const page of rule.pagesAffected) {
-          await itemsStore.appendPageItems(category, rule.rule, {
-            url: page.url,
-            pageTitle: page.pageTitle,
-            items: page.items!,
-            ...('filePath' in page && { filePath: String(page.filePath) }),
-          });
-          // Counts/HTML groups stay in memory; writers retrieve full items from disk.
-          delete page.items;
+    const itemsStore = new ItemsStore(storagePath);
+
+    try {
+      for (const category of ['mustFix', 'goodToFix', 'needsReview'] as const) {
+        for (const rule of allIssues.items[category].rules) {
+          for (const page of rule.pagesAffected) {
+            await itemsStore.appendPageItems(category, rule.rule, {
+              url: page.url,
+              pageTitle: page.pageTitle,
+              items: page.items!,
+              ...('filePath' in page && { filePath: String(page.filePath) }),
+            });
+            // Counts/HTML groups stay in memory; writers retrieve full items from disk.
+            delete page.items;
+          }
         }
       }
-    }
 
-    await writeReportArtifacts({
-      allIssues,
-      storagePath,
-      itemsStore,
-      randomToken: randomUUID(),
-      preferredBrowser,
-      generateJsonFiles,
-    });
-    const pdfPath = path.join(storagePath, 'summary.pdf');
-    // The existing PDF helper logs launch/render failures; do not report success
-    // from this entry point unless the requested PDF was actually produced.
-    if (!(await fs.stat(pdfPath).catch(() => undefined))?.size) {
-      throw new Error(
-        'Report generation did not produce a non-empty summary.pdf. Check the PDF browser logs.',
-      );
+      await writeReportArtifacts({
+        allIssues,
+        storagePath,
+        itemsStore,
+        randomToken: randomUUID(),
+        preferredBrowser,
+        generateJsonFiles,
+      });
+      const pdfPath = path.join(storagePath, 'summary.pdf');
+      // The existing PDF helper logs launch/render failures; do not report success
+      // from this entry point unless the requested PDF was actually produced.
+      if (!(await fs.stat(pdfPath).catch(() => undefined))?.size) {
+        throw new Error(
+          'Report generation did not produce a non-empty summary.pdf. Check the PDF browser logs.',
+        );
+      }
+      return {
+        outputDirectory: storagePath,
+        htmlPath: path.join(storagePath, 'report.html'),
+        pdfPath,
+        csvPath: path.join(storagePath, 'report.csv'),
+        ...(generateJsonFiles && {
+          scanDataPath: path.join(storagePath, 'scanData.json'),
+          scanItemsPath: path.join(storagePath, 'scanItems.json'),
+        }),
+        mergeMetadata: merged.scanData.mergeMetadata,
+      };
+    } finally {
+      await itemsStore.cleanup();
     }
-    return {
-      outputDirectory: storagePath,
-      htmlPath: path.join(storagePath, 'report.html'),
-      pdfPath,
-      csvPath: path.join(storagePath, 'report.csv'),
-      ...(generateJsonFiles && {
-        scanDataPath: path.join(storagePath, 'scanData.json'),
-        scanItemsPath: path.join(storagePath, 'scanItems.json'),
-      }),
-      mergeMetadata: merged.scanData.mergeMetadata,
-    };
-  } finally {
-    await itemsStore.cleanup();
+  } catch (error) {
+    // mkdir above succeeded, so this run owns the entire output directory.
+    await fs.rm(storagePath, { recursive: true, force: true });
+    throw error;
   }
 }
 
@@ -355,22 +362,29 @@ export async function generateHtmlPreview({
   );
   await fs.mkdir(path.dirname(storagePath), { recursive: true });
   await fs.mkdir(storagePath);
-  const temporary = await fs.mkdtemp(path.join(storagePath, '.html-preview-'));
 
   try {
-    const { items: _items, ...scanData } = allIssues;
-    const { base64FilePath } = await writeJsonFileAndCompressedJsonFile(
-      scanData,
-      temporary,
-      'scanData',
-    );
-    await writeHTML(allIssues, storagePath, 'report', base64FilePath);
-  } finally {
-    await fs.rm(temporary, { recursive: true, force: true });
+    const temporary = await fs.mkdtemp(path.join(storagePath, '.html-preview-'));
+
+    try {
+      const { items: _items, ...scanData } = allIssues;
+      const { base64FilePath } = await writeJsonFileAndCompressedJsonFile(
+        scanData,
+        temporary,
+        'scanData',
+      );
+      await writeHTML(allIssues, storagePath, 'report', base64FilePath);
+    } finally {
+      await fs.rm(temporary, { recursive: true, force: true });
+    }
+    return {
+      outputDirectory: storagePath,
+      htmlPath: path.join(storagePath, 'report.html'),
+      htmlOnly: true,
+    };
+  } catch (error) {
+    // Existing directories are rejected before entering this block.
+    await fs.rm(storagePath, { recursive: true, force: true });
+    throw error;
   }
-  return {
-    outputDirectory: storagePath,
-    htmlPath: path.join(storagePath, 'report.html'),
-    htmlOnly: true,
-  };
 }
