@@ -231,6 +231,9 @@ report tools. Update these references when behaviour or source paths change.
   and incomplete checkpoints. Recovery reads the published database without crawling,
   connectivity checks, queue rebuilding, new checkpoints or extra active time.
   Verify a newly produced non-empty PDF and keep failed generation retryable.
+  Checkpoint-enabled scans must also fail if ZIP creation fails or produces an
+  empty archive. Await both ZIP input and output streams, remove partial archives
+  on failure, and leave the published checkpoint available for report recovery.
   Report-only recovery uses saved start/checkpoint dates. Wrappers must forward
   the flag when requesting completed-scan report recovery.
 - Use one monotonic timer per invocation, shared across Intelligent phases.

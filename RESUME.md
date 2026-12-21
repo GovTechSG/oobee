@@ -195,6 +195,8 @@ This flag is only available when resuming a checkpoint at its successful-page
 limit. It rebuilds reports from saved findings without crawling or changing page
 outcomes, timing, snapshots or `latest.json`. A browser is required for PDF
 generation. Failed report generation can be retried with the same flag and checkpoint.
+ZIP failures exit with an error and remove incomplete archives. The published
+checkpoint remains available for retry.
 
 ## Checkpoint files
 

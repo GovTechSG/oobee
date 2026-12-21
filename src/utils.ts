@@ -18,6 +18,7 @@ import { consoleLogger, errorsTxtPath, silentLogger } from './logs.js';
 import { getAxeConfiguration } from './crawlers/custom/getAxeConfiguration.js';
 import JSZip from 'jszip';
 import { createReadStream, createWriteStream } from 'fs';
+import { pipeline } from 'node:stream/promises';
 import { ScreenshotAndPageCaptureDirectories, ReportCheckpointAssetsDirectory, PageCaptureRootDirectory } from './constants/scanCapturePaths.js';
 
 // Shared telemetry opt-out check: OOBEE_DISABLE_TELEMETRY=1 (or true/yes)
@@ -1176,6 +1177,16 @@ export const zipResults = async (
   if (!stats.isDirectory()) {
     throw new Error(`resultsPath is not a directory: ${resultsPath}`);
   }
+  const zipAbortController = new AbortController();
+  const inputStreams: ReturnType<typeof createReadStream>[] = [];
+  const addFileToZip = (zipFolder: JSZip, name: string, filePath: string): void => {
+    const input = createReadStream(filePath);
+    // A queued JSZip input can fail before JSZip starts reading it.
+    input.on('error', error => zipAbortController.abort(error));
+    inputStreams.push(input);
+    zipFolder.file(name, input);
+  };
+
   async function addFolderToZip(folderPath: string, zipFolder: JSZip, isRoot = false): Promise<void> {
     const items = await fs.readdir(folderPath);
     for (const item of items) {
@@ -1194,39 +1205,47 @@ export const zipResults = async (
         await addFolderToZip(fullPath, folder);
       } else {
         // Add file as a stream so that it doesn't load the entire file into memory
-        zipFolder.file(item, createReadStream(fullPath));
+        addFileToZip(zipFolder, item, fullPath);
       }
     }
   }
 
-  const zip = new JSZip();
-  await addFolderToZip(resultsPath, zip, true);
-  if (resumeScanAssets) {
-    for (const file of resumeScanAssets.reportAssetFiles) {
-      const isResumeScanScreenshotOrPageCaptureFile = ScreenshotAndPageCaptureDirectories.some(
-        directory => file.startsWith(`${directory}/`),
-      );
-      const isPageCaptureManifest = file === `${PageCaptureRootDirectory}/domManifest.json`;
-      if (!isResumeScanScreenshotOrPageCaptureFile && !isPageCaptureManifest) {
-        throw new Error(`Invalid report capture reference: ${file}`);
+  try {
+    const zip = new JSZip();
+    await addFolderToZip(resultsPath, zip, true);
+    if (resumeScanAssets) {
+      for (const file of resumeScanAssets.reportAssetFiles) {
+        const isResumeScanScreenshotOrPageCaptureFile = ScreenshotAndPageCaptureDirectories.some(
+          directory => file.startsWith(`${directory}/`),
+        );
+        const isPageCaptureManifest = file === `${PageCaptureRootDirectory}/domManifest.json`;
+        if (!isResumeScanScreenshotOrPageCaptureFile && !isPageCaptureManifest) {
+          throw new Error(`Invalid report capture reference: ${file}`);
+        }
+        const relativeReportPath = `${ReportCheckpointAssetsDirectory}/${file}`;
+        addFileToZip(zip, relativeReportPath, path.join(resultsPath, relativeReportPath));
       }
-      const relativeReportPath = `${ReportCheckpointAssetsDirectory}/${file}`;
-      zip.file(relativeReportPath, createReadStream(path.join(resultsPath, relativeReportPath)));
     }
+
+    zipAbortController.signal.throwIfAborted();
+    const zipStream = zip.generateNodeStream({
+      type: 'nodebuffer',
+      streamFiles: true,
+      compression: 'DEFLATE',
+    });
+
+    await pipeline(zipStream, createWriteStream(zipFilePath), { signal: zipAbortController.signal });
+
+    const archive = await fs.stat(zipFilePath);
+    if (archive.size === 0) {
+      throw new Error('ZIP archive is empty');
+    }
+  } catch (error) {
+    await fs.remove(zipFilePath).catch(() => {});
+    throw zipAbortController.signal.reason ?? error;
+  } finally {
+    inputStreams.forEach(input => input.destroy());
   }
-
-  const zipStream = zip.generateNodeStream({
-    type: 'nodebuffer',
-    streamFiles: true,
-    compression: 'DEFLATE',
-  });
-
-  await new Promise((resolve, reject) => {
-    const outStream = createWriteStream(zipFilePath);
-    zipStream.pipe(outStream)
-      .on('finish', () => resolve(undefined))
-      .on('error', reject);
-  });
 };
 
 // areLinksEqual compares 2 string URLs and ignores comparison of 'www.' and url protocol

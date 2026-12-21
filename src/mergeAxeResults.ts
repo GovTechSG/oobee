@@ -898,6 +898,9 @@ const generateArtifacts = async (
     printMessage(messageToDisplay);
   } catch (error) {
     printMessage([`Error in zipping results: ${error}`]);
+    if (checkpointProgressTracker) {
+      throw error;
+    }
   }
 
   if (process.env.RUNNING_FROM_PH_GUI || process.env.OOBEE_VERBOSE)

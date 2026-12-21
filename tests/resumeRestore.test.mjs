@@ -267,7 +267,24 @@ test(`${scanner}: completed resumes skip reports unless regeneration is requeste
   const preload = path.join(directory, 'pdf-browser.mjs');
   await fs.writeFile(preload, `
     import fs from 'node:fs/promises';
+    import nativeFs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { Readable } from 'node:stream';
+    import JSZip from ${JSON.stringify(import.meta.resolve('jszip'))};
     import { chromium, webkit } from ${JSON.stringify(import.meta.resolve('playwright'))};
+    const createReadStream = nativeFs.createReadStream;
+    nativeFs.createReadStream = function (file, ...args) {
+      const inputPath = process.env.FAIL_REPORT_ZIP_INPUT === '1' && typeof file === 'string' && file.endsWith('report.csv')
+        ? ${JSON.stringify(path.join(directory, 'missing-zip-input.txt'))} : file;
+      return createReadStream(inputPath, ...args);
+    };
+    syncBuiltinESMExports();
+    const generateZipStream = JSZip.prototype.generateNodeStream;
+    JSZip.prototype.generateNodeStream = function (...args) {
+      if (process.env.FAIL_REPORT_ZIP_THROW === '1') throw new Error('Intentional ZIP generation failure');
+      if (process.env.FAIL_REPORT_ZIP_EMPTY === '1') return Readable.from([]);
+      return generateZipStream.apply(this, args);
+    };
     globalThis.fetch = () => { throw new Error('Report recovery must not fetch the website'); };
     chromium.launchPersistentContext = () => { throw new Error('Report recovery must not start a crawler'); };
     const launch = async () => {
@@ -346,6 +363,30 @@ test(`${scanner}: completed resumes skip reports unless regeneration is requeste
     assert.ok(!Object.keys(archive.files).some(file => /progress\.sqlite|crawlee-queues\.json|scan-config\.json|checkpoint\.json|findings\//.test(file)));
     assert.equal(await fs.stat(path.join(scanDirectory, 'temporary-scan-state')).catch(() => null), null);
     await fs.writeFile(path.join(config.reportDirectory, 'report.html'), 'Interrupted report write');
+  }
+
+  if (scanner === 'Website') {
+    const zipPath = path.join(config.reportDirectory, 'oobee-scan-results.zip');
+    for (const [flag, message] of [
+      ['FAIL_REPORT_ZIP_THROW', /Intentional ZIP generation failure/],
+      ['FAIL_REPORT_ZIP_INPUT', /missing-zip-input\.txt/],
+      ['FAIL_REPORT_ZIP_EMPTY', /ZIP archive is empty/],
+    ]) {
+      const failedZip = run(['--regenerate-reports'], { [flag]: '1' });
+      const output = failedZip.stdout + failedZip.stderr;
+      assert.equal(failedZip.status, 1, output);
+      assert.match(output, message);
+      assert.doesNotMatch(output, /Report generated successfully|Checkpoint reports generated/);
+      assert.equal(await fs.stat(zipPath).catch(() => null), null, 'Do not leave an incomplete ZIP');
+      assert.equal(await fs.readFile(path.join(scanDirectory, 'latest.json'), 'utf8'), pointerBefore);
+      assert.deepEqual(await fs.readFile(snapshotDatabase), snapshotDatabaseBefore);
+
+      const recoveredZip = run(['--regenerate-reports']);
+      assert.equal(recoveredZip.status, 0, recoveredZip.stdout + recoveredZip.stderr);
+      const archive = await JSZip.loadAsync(await fs.readFile(zipPath));
+      assert.ok(archive.file('report.html'));
+      assert.ok(archive.file('summary.pdf'));
+    }
   }
 
   const outputRoot = path.join(directory, 'fresh-task-reports');
