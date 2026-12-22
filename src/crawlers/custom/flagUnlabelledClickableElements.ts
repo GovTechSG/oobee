@@ -510,10 +510,10 @@ function hasPointerCursor(node: Node): boolean {
         const frameStyle = frameDocument.createElement('style');
         frameStyle.innerHTML = `
                 .highlight-flagged {
-                        outline: 4px solid rgba(128, 0, 128, 1) !important; /* Thicker primary outline with purple in rgba format */
+                        outline: 4px solid rgba(97, 58, 151, 1) !important; /* Thicker primary outline with purple in rgba format */
                         box-shadow: 
                             0 0 25px 15px rgba(255, 255, 255, 1), /* White glow for contrast */
-                            0 0 15px 10px rgba(144, 33, 166, 1) !important; /* Consistent purple glow in rgba format */
+                            0 0 15px 10px rgba(97, 58, 151, 1) !important; /* Consistent purple glow in rgba format */
                 }
             `;
         frameDocument.head.appendChild(frameStyle);
@@ -626,10 +626,10 @@ function hasPointerCursor(node: Node): boolean {
   const style = document.createElement('style');
   style.innerHTML = `
    .highlight-flagged {
-        outline: 4px solid rgba(128, 0, 128, 1) !important; /* Thicker primary outline with purple in rgba format */
+        outline: 4px solid rgba(97, 58, 151, 1) !important; /* Thicker primary outline with purple in rgba format */
         box-shadow: 
             0 0 25px 15px rgba(255, 255, 255, 1), /* White glow for contrast */
-            0 0 15px 10px rgba(144, 33, 166, 1) !important; /* Consistent purple glow in rgba format */
+            0 0 15px 10px rgba(97, 58, 151, 1) !important; /* Consistent purple glow in rgba format */
     }
 `;
   document.head.appendChild(style);
