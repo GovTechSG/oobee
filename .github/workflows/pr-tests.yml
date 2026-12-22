@@ -103,7 +103,6 @@ jobs:
     env:
       OOBEE_DISABLE_TELEMETRY: '1'
       OOBEE_RESUME_TEST_BROWSER: chromium
-      OOBEE_RESUME_TEST_DIR: ${{ runner.temp }}/${{ matrix.suite }}
       OOBEE_RESUME_TEST_SCREENSHOTS: '1'
       OOBEE_RESUME_TEST_PAGE_CAPTURES: '1'
     steps:
@@ -128,6 +127,8 @@ jobs:
         run: npm run build
 
       - name: Run resume browser suite
+        env:
+          OOBEE_RESUME_TEST_DIR: ${{ runner.temp }}/${{ matrix.suite }}
         run: node --use-system-ca --test tests/${{ matrix.suite }}.browser.test.mjs
 
       - name: Upload failure logs and reports
