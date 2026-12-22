@@ -246,6 +246,7 @@ test(
         await fs.writeFile(path.join(directory, `attempt-${phase}.log`), log);
       }
       child = undefined;
+      if (!interrupted) assert.equal(code, 0, log);
       scanDirectory ??= await generatedCheckpointDirectory(reports);
       const saved = await checkpoint(scanDirectory);
       const metadata = JSON.parse(await fs.readFile(path.join(saved.folder, 'checkpoint.json'), 'utf8'));

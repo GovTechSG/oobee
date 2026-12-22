@@ -279,6 +279,7 @@ test(
         );
       }
       child = undefined;
+      if (!interrupted) assert.equal(code, 0, log);
       const saved = await snapshot(scanDirectory);
       const scanned = saved.pages.filter((page) => page.status === 'scanned');
       for (const pathname of robotsExcludedPaths) {

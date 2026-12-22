@@ -280,6 +280,7 @@ for (const localSitemap of [false, true]) test(
       }
 
       child = undefined;
+      if (!interrupted) assert.equal(code, 0, log);
       const checkpoint = await snapshot(scanDirectory);
       assert.equal(checkpoint.discovery.queues[0].name, localSitemap ? 'crawlLocalFile' : 'crawlSitemap');
 
