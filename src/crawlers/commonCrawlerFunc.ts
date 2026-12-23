@@ -33,6 +33,7 @@ import { ensureAndInjectSafeBrowsing } from '../safeBrowsingProfile.js';
 import path from 'path';
 import { getDomain } from 'tldts';
 import { getAxeLocale, getOobeeAxeTexts, formatRuntime } from '../i18n/index.js';
+import type { CheckpointScanPageProgressTracker } from '../resume/checkpointScanPageProgressTracker.js';
 
 // types
 interface AxeResultsWithScreenshot extends AxeResults {
@@ -1747,9 +1748,10 @@ export const runAxeScript = async ({
 export const createCrawleeSubFolders = async (
   _randomToken: string,
   requestQueueName: string = 'crawlee_rq',
+  existingRequestQueue?: RequestQueue,
 ): Promise<{ dataset: Dataset; requestQueue: RequestQueue }> => {
   const dataset = await Dataset.open('crawlee');
-  const requestQueue = await RequestQueue.open(requestQueueName);
+  const requestQueue = existingRequestQueue ?? await RequestQueue.open(requestQueueName);
   return { dataset, requestQueue };
 };
 
@@ -2099,16 +2101,23 @@ export const getPreLaunchHook = (userDataDirectory: string) => {
 };
 
 export const getPostPageCloseHook = (userDataDirectory: string) => {
+  const cleanupRegistered = new WeakSet<object>();
+
   return async (_pageId: string, browserController: any) => {
     if (browserController.activePages === 0) {
       const dir = browserController.launchContext?.userDataDir;
       if (dir && dir !== userDataDirectory && dir.includes('_pool')) {
-        const fsp = await import('fs/promises').then(m => m.default);
+        if (cleanupRegistered.has(browserController)) {
+          return;
+        }
+
+        cleanupRegistered.add(browserController);
         // Chrome on Windows writes optimization/segmentation data during shutdown;
         // wait longer (5s) for the process to fully release file handles.
         const isWin = process.platform === 'win32';
         const initialDelay = isWin ? 5000 : 2000;
-        setTimeout(async () => {
+        const scheduleCleanup = () => setTimeout(async () => {
+          const fsp = await import('fs/promises').then(m => m.default);
           for (let attempt = 0; attempt < 3; attempt++) {
             try {
               await fsp.rm(dir, { recursive: true, force: true });
@@ -2119,6 +2128,13 @@ export const getPostPageCloseHook = (userDataDirectory: string) => {
             }
           }
         }, initialDelay);
+        // Zero active pages can be a checkpoint pause; the browser still owns
+        // its profile until BrowserController has closed it.
+        if (browserController.isActive === false) {
+          scheduleCleanup();
+        } else {
+          browserController.once('browserClosed', scheduleCleanup);
+        }
       }
     }
   };
@@ -2219,13 +2235,22 @@ export const shouldSkipDueToUnsupportedContent = (
   return false;
 };
 
-// Records a URL the crawler deliberately did not scan so it appears in the unscanned-pages report.
+// Record deliberate exclusions in memory and, when enabled, in checkpoint progress.
 export const recordUserExcluded = (
   urlsCrawled: UrlsCrawled,
   url: string,
   statusCode: number,
   actualUrl: string = url,
+  checkpointProgressTracker?: CheckpointScanPageProgressTracker,
 ): void => {
+  // Oobee's reason codes (0–4) are not HTTP responses.
+  const checkpointHttpStatusCode = statusCode >= 100 ? statusCode : 0;
+  checkpointProgressTracker?.recordExclusion(
+    url,
+    checkpointHttpStatusCode,
+    STATUS_CODE_METADATA[statusCode] ?? 'Page excluded',
+    actualUrl,
+  );
   if (urlsCrawled.userExcluded.some(item => item.url === url)) return;
   urlsCrawled.userExcluded.push({
     url,
