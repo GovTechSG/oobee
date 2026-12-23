@@ -3,12 +3,14 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
+import type { StatementResultingChanges } from 'node:sqlite';
 import { performance } from 'node:perf_hooks';
 import { collectIssueScreenshotPaths, copyIssueScreenshots } from './pageCaptureFiles/checkpointIssueScreenshots.js';
 import type { PageCaptureEntry } from '../crawlers/pageCapture.js';
 import { retainPageCapture } from './pageCaptureFiles/checkpointHtmlPageAndFullScreenshotCaptures.js';
 import { RESUME_SCHEMA_VERSION, RESUME_SQLITE_SCHEMA_VERSION } from './resumeSchemaVersion.js';
 import { CheckpointFileIntegrityError, writeCheckpointFile } from './checkpointFileStorage.js';
+import { CheckpointScanAttemptHistory, type CheckpointScanHistory } from './checkpointScanAttemptHistory.js';
 
 export type PageProgressStatus = 'pending' | 'in_progress' | 'scanned' | 'failed' | 'excluded';
 
@@ -36,13 +38,17 @@ type SavedFindings = {
 export class CheckpointScanPageProgressTracker {
   private scanTimerStartedAt: number | undefined;
   private retainedDurationMs = 0;
+  private attemptStartingDurationMs = 0;
+  private readonly scanAttemptHistory: CheckpointScanAttemptHistory;
 
   private constructor(
     private readonly database: DatabaseSync,
     private readonly scanId: string,
     readonly temporaryScanStateDirectory: string,
     readonly sharedAssetsDirectory: string,
-  ) {}
+  ) {
+    this.scanAttemptHistory = new CheckpointScanAttemptHistory(database);
+  }
 
   failure: Error | undefined;
 
@@ -122,6 +128,7 @@ export class CheckpointScanPageProgressTracker {
           CHECK (status != 'scanned' OR findings_file IS NOT NULL)
         );
       `);
+        CheckpointScanAttemptHistory.createTables(database);
       }
 
       const savedIdentity = database.prepare('SELECT scan_id FROM scan_metadata').get();
@@ -135,16 +142,14 @@ export class CheckpointScanPageProgressTracker {
         database.exec(`PRAGMA user_version = ${RESUME_SQLITE_SCHEMA_VERSION}`);
       }
 
+      const savedTiming = database.prepare('SELECT active_duration_ms, started_at FROM scan_metadata').get()!;
       const tracker = new CheckpointScanPageProgressTracker(
         database,
         scanId,
         temporaryScanStateDirectory,
         sharedAssetsDirectory,
       );
-      tracker.retainedDurationMs = Number(
-        database.prepare('SELECT active_duration_ms, started_at FROM scan_metadata').get()!
-          .active_duration_ms,
-      );
+      tracker.retainedDurationMs = Number(savedTiming.active_duration_ms);
 
       return tracker;
     } catch (error) {
@@ -164,8 +169,29 @@ export class CheckpointScanPageProgressTracker {
     }
   }
 
+  private writeTransaction<T>(operation: () => T): T {
+    return this.write(() => {
+      this.database.exec('SAVEPOINT checkpoint_progress');
+      try {
+        const result = operation();
+        this.database.exec('RELEASE checkpoint_progress');
+        return result;
+      } catch (error) {
+        this.database.exec('ROLLBACK TO checkpoint_progress; RELEASE checkpoint_progress');
+        throw error;
+      }
+    });
+  }
+
+  private writePageProgress(url: string, operation: () => StatementResultingChanges): void {
+    this.writeTransaction(() => {
+      const result = operation();
+      if (Number(result.changes) > 0) this.scanAttemptHistory.recordPageOutcome(url);
+    });
+  }
+
   discover(url: string): void {
-    this.write(() =>
+    this.writePageProgress(url, () =>
       this.database
         .prepare(
           `
@@ -179,7 +205,7 @@ export class CheckpointScanPageProgressTracker {
   beginAttempt(url: string): void {
     this.discover(url);
 
-    this.write(() =>
+    this.writePageProgress(url, () =>
       this.database
         .prepare(
           `
@@ -257,7 +283,7 @@ export class CheckpointScanPageProgressTracker {
   markScanned(saved: SavedFindings): void {
     this.discover(saved.url);
 
-    this.write(() =>
+    this.writePageProgress(saved.url, () =>
       this.database
         .prepare(
           `
@@ -300,7 +326,7 @@ export class CheckpointScanPageProgressTracker {
   ): void {
     this.discover(url);
 
-    this.write(() =>
+    this.writePageProgress(url, () =>
       this.database
         .prepare(
           `
@@ -323,12 +349,15 @@ export class CheckpointScanPageProgressTracker {
       return;
     }
 
-    this.write(() =>
+    const now = new Date().toISOString();
+    this.writeTransaction(() => {
+      this.scanAttemptHistory.start(now);
       this.database
         .prepare('UPDATE scan_metadata SET started_at = COALESCE(started_at, ?) WHERE scan_id = ?')
-        .run(new Date().toISOString(), this.scanId),
-    );
+        .run(now, this.scanId);
+    });
 
+    this.attemptStartingDurationMs = this.retainedDurationMs;
     this.scanTimerStartedAt = performance.now();
   }
 
@@ -347,9 +376,18 @@ export class CheckpointScanPageProgressTracker {
   }
 
   stopScanTimer(): void {
+    if (this.scanTimerStartedAt === undefined) return;
+
     this.retainedDurationMs = this.getActiveScanDurationMs();
     this.scanTimerStartedAt = undefined;
     this.saveScanDuration();
+    this.write(() => this.scanAttemptHistory.capture(
+      this.retainedDurationMs - this.attemptStartingDurationMs, true,
+    ));
+  }
+
+  getScanAttemptHistory(): CheckpointScanHistory | undefined {
+    return this.scanAttemptHistory.getReportHistory();
   }
 
   private saveScanDuration(): void {
@@ -399,6 +437,9 @@ export class CheckpointScanPageProgressTracker {
     }
 
     this.saveScanDuration();
+    this.write(() => this.scanAttemptHistory.capture(
+      this.getActiveScanDurationMs() - this.attemptStartingDurationMs,
+    ));
     await backup(this.database, destination);
   }
 

@@ -48,6 +48,7 @@ report tools. Update these references when behaviour or source paths change.
 | `pageDiscovery/pendingCrawleeRequestOrder.ts` | Read pending scheduling order, including prefetched requests |
 | `pageCaptureFiles/` | Retain issue screenshots, DOM HTML, full-page screenshots and computed styles |
 | `checkpointScanPageProgressTracker.ts` | Own SQLite outcomes, findings references and active timing |
+| `checkpointScanAttemptHistory.ts` | Retain per-invocation page outcomes and timestamps for report metadata |
 | `scanCheckpointCoordinator.ts` | Coordinate snapshot publication and upload notifications |
 | `restoreLocalCheckpoint.ts` | Validate a published checkpoint and rebuild temporary state |
 | `generateReportsFromCheckpoint.ts` | Regenerate completed-scan reports without crawling |
@@ -99,6 +100,18 @@ report tools. Update these references when behaviour or source paths change.
   `in_progress`, `scanned`, `failed`, `excluded`. Record navigation attempts, HTTP
   status, reason, actual URL and findings reference. Retry eligible failures;
   HTTP 410 and policy exclusions remain excluded.
+- Checkpointed scans keep `checkpoint_scan_runs` and
+  `checkpoint_page_outcome_history` in the same SQLite database, linked by
+  `scan_run_number`. A crawl invocation creates one attempt, including both
+  Intelligent phases; native page retries do not create resume attempts. Preserve
+  each URL's latest outcome per attempt and its status at that attempt's start.
+  Write history atomically with page progress. Unchanged retained successes need
+  no duplicate history row. Backups carry the history; a hard-crashed attempt
+  retains only published work and is marked interrupted on the next resume,
+  without inventing a finish time. Export `resumeScanHistory` in `scanData.json`
+  and embedded report data, never `scanItems.json`; untracked scans omit it.
+  Keep format versions at 1 during development and use fresh scans after adding
+  these tables. Reject incomplete history schemas; do not migrate older checkpoints.
 - Record pending URLs only after queue acceptance. With tracking enabled, await
   all enqueue batches and resolve accepted IDs to actual queued URLs. Do not record
   candidates in the transform callback; Crawlee applies scope filtering afterward.

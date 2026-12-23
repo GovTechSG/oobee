@@ -469,6 +469,7 @@ const generateArtifacts = async (
   const oobeeAppVersion = getVersion();
   const isCustomFlow = scanType === ScannerTypes.CUSTOM;
   const isInspectPresetScan = resolveInspectPresetScanEnabled();
+  const resumeScanHistory = checkpointProgressTracker?.getScanAttemptHistory();
   const lang = getLanguage();
   const ruleTexts = getRuleTexts(lang);
   const localisedItemTypeDescription = getItemTypeDescription(lang);
@@ -501,7 +502,10 @@ const generateArtifacts = async (
     siteName: resolvedSiteName,
     startTime: scanDetails.startTime ? scanDetails.startTime : new Date(),
     endTime: scanDetails.endTime ? scanDetails.endTime : new Date(),
-    ...(checkpointProgressTracker && { activeScanDurationMs: checkpointProgressTracker.getActiveScanDurationMs() }),
+    ...(checkpointProgressTracker && {
+      activeScanDurationMs: checkpointProgressTracker.getActiveScanDurationMs(),
+    }),
+    ...(resumeScanHistory && { resumeScanHistory }),
     urlScanned: resolvedUrlScanned,
     scanType,
     totalLinksFetchedFromSitemaps: constants.sitemapFetchedLinks?.totalLinksFetchedFromSitemaps ?? 0,

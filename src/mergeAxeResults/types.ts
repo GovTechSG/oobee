@@ -1,3 +1,5 @@
+import type { CheckpointScanHistory } from '../resume/checkpointScanAttemptHistory.js';
+
 export type ItemsInfo = {
   html: string;
   message: string;
@@ -62,6 +64,7 @@ export type AllIssues = {
   startTime: Date;
   endTime: Date;
   activeScanDurationMs?: number;
+  resumeScanHistory?: CheckpointScanHistory;
   urlScanned: string;
   scanType: string;
   deviceChosen: string;

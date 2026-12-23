@@ -9,6 +9,7 @@ import type { CheckpointManifest, LatestCheckpoint } from './scanCheckpointCoord
 import type { PageProgress, PageProgressStatus } from './checkpointScanPageProgressTracker.js';
 import type { SavedScanConfiguration } from './configuration/savedScanConfiguration.js';
 import { RESUME_SCHEMA_VERSION, RESUME_SQLITE_SCHEMA_VERSION } from './resumeSchemaVersion.js';
+import { CheckpointScanAttemptHistory } from './checkpointScanAttemptHistory.js';
 import {
   collectIssueScreenshotPaths,
   validateIssueScreenshots,
@@ -446,6 +447,8 @@ function readAndValidateProgressDatabase(
     if (hasInvalidProgressDatabase) {
       throw new Error('Invalid progress database schema, integrity or scan ID.');
     }
+
+    CheckpointScanAttemptHistory.validateSchema(database);
 
     pageProgressRecords = database
       .prepare('SELECT * FROM pages ORDER BY url')

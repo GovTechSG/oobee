@@ -789,3 +789,41 @@ test('intelligent snapshots require two distinct queue names and correctly assig
     await assert.rejects(loadLocalCheckpoint(state.directory), /queue/);
   }
 });
+
+test('published attempt history survives queue rebuilding and records later recovery without changing earlier outcomes', async t => {
+  const { directory, progress, restore, checkpoint } = await fixture(t);
+  const url = 'https://example.com/page-3';
+  const pool = { currentConcurrency: 0, async pause() {}, resume() {}, async abort() {} };
+  progress.startScanTimer();
+  progress.recordFailure(url, 403, 'Forbidden');
+  checkpoint.recordOutcome(pool, () => true);
+  await checkpoint.finish(pool);
+  const originalHistory = progress.getScanAttemptHistory();
+  const loaded = await loadLocalCheckpoint(directory);
+  const restored = await restore(loaded);
+  assert.deepEqual(restored.progress.getScanAttemptHistory(), originalHistory);
+  restored.progress.startScanTimer();
+  restored.progress.beginAttempt(url);
+  restored.progress.markScanned(await restored.progress.saveFindings(url, url, 200, { pageTitle: 'Recovered' }));
+  const resumedCheckpoint = new ScanCheckpointCoordinator(
+    loaded.configuration, restored.progress, restored.discovery, loaded.checkpointMetadata.outcomeCount,
+  );
+  resumedCheckpoint.recordOutcome(pool, () => true);
+  await resumedCheckpoint.finish(pool);
+  const final = await loadLocalCheckpoint(directory);
+  const reader = CheckpointScanPageProgressTracker.openReadOnly(
+    'scan-001', final.checkpointSnapshotDirectory, directory,
+  );
+  try {
+    const { attempts } = reader.getScanAttemptHistory();
+    assert.equal(attempts.length, 2);
+    assert.deepEqual(attempts[0], originalHistory.attempts[0]);
+    assert.equal(attempts[1].pages.scanned, 3);
+    const recovered = attempts[1].pageOutcomes.find(page => page.url === url);
+    assert.equal(recovered.previousStatus, 'failed');
+    assert.equal(recovered.status, 'scanned');
+    assert.equal(recovered.httpStatus, 200);
+  } finally {
+    reader.close();
+  }
+});

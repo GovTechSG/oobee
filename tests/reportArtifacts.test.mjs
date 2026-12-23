@@ -237,6 +237,14 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
     const embeddedData = decodePayload(html, 'scanDataRaw');
     const embeddedItems = decodePayload(html, 'scanItemsRaw1');
     assert.equal(embeddedData.activeScanDurationMs, trackProgress ? 25 * 60_000 : undefined);
+    if (trackProgress) {
+      assert.deepEqual(embeddedData.resumeScanHistory, progress.getScanAttemptHistory());
+      assert.equal(embeddedData.resumeScanHistory.attempts[0].activeDurationMs, 25 * 60_000);
+      assert.equal(embeddedData.resumeScanHistory.attempts[0].pages.scanned, 2);
+      assert.equal(embeddedItems.resumeScanHistory, undefined, 'Attempt history belongs to scanData, not accessibility findings');
+    } else {
+      assert.equal('resumeScanHistory' in embeddedData, false, 'Untracked reports do not include resume history');
+    }
     assert.doesNotMatch(html, /Total active scan time/);
     if (trackProgress) {
       assert.ok(messages.includes('Total active scan time: 25 minutes'));

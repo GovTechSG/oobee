@@ -279,6 +279,12 @@ test(
       const report = JSON.parse(
         await fs.readFile(path.join(reportDirectory, 'scanData.json'), 'utf8'),
       );
+      const attemptHistory = report.resumeScanHistory.attempts;
+      assert.equal(attemptHistory.length, Math.min(attempt, 4), 'Report-only regeneration must not create a scan attempt');
+      assert.equal(attemptHistory[0].kind, 'initial');
+      assert.ok(attemptHistory.slice(1).every(item => item.kind === 'resume'));
+      assert.equal(attemptHistory.at(-1).pages.scanned, scanned.length);
+      assert.ok(attemptHistory.every(item => item.state === 'finished' && item.finishedAt));
       assert.equal(
         report.totalPagesScanned,
         scanned.length,

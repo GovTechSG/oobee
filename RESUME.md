@@ -13,6 +13,7 @@ For a quick example, see [README.md](./README.md#resume-scans).
 - [Checkpoint files](#checkpoint-files)
 - [Screenshots and page captures](#screenshots-and-page-captures)
 - [Active scan duration across resumes](#active-scan-duration-across-resumes)
+- [Scan attempt history](#scan-attempt-history)
 - [Resume in cloud workers](#resume-in-cloud-workers)
 - [Resume logging](#resume-logging)
 - [Report generation tools](#report-generation-tools)
@@ -280,6 +281,33 @@ The CLI displays human-readable total active scan time. `activeScanDurationMs`
 is also available in `scanData.json` and embedded HTML data; the HTML About panel
 and PDF summary do not display it. Subtracting `startTime` from `endTime` includes
 gaps and is not the active duration.
+
+## Scan attempt history
+
+Checkpoint-enabled scans record each crawl invocation in SQLite's
+`checkpoint_scan_runs` and `checkpoint_page_outcome_history` tables. Their shared
+`scan_run_number` links each page outcome to its scan run. `scanData.json` and
+the embedded HTML data expose this as `resumeScanHistory`. Scans without
+checkpoints omit this metadata.
+
+Each attempt includes its start, finish or last-checkpoint time, active duration,
+page counts and per-URL outcomes. A page's `previousStatus` is its status in the
+restored checkpoint; `null` means it was first discovered during this attempt.
+For example, `previousStatus: "failed"` and `status: "scanned"` identifies a page
+recovered during that resume. Retained successes contribute to the cumulative
+scanned count without another page outcome row. Retries within the same invocation
+remain part of that attempt.
+
+Counts distinguish `failed` and `excluded` from `pending` and `in_progress`.
+The latter are unfinished work, not failed pages in the existing report summary.
+All four statuses represent known URLs without successful evaluations at that
+point. A finished attempt may still contain unfinished or excluded URLs.
+
+After a hard crash, history after the restored checkpoint is lost. The earlier
+attempt is marked `interrupted` on resume; its `capturedAt` is the last published
+capture time and its `finishedAt` remains `null`. Regenerating reports does not
+create another attempt. This change adds metadata; the production report layout
+does not yet display attempt history.
 
 ## Resume in cloud workers
 
