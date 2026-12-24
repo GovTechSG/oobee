@@ -8,19 +8,26 @@ on:
         required: false
         default: ''
 
+# Default to read-only. `npm ci` runs third-party lifecycle scripts, so it
+# lives in a job without write credentials; the job holding the write token
+# never runs npm.
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
-  bump-version:
+  build-bump:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      current_version: ${{ steps.current.outputs.version }}
+      new_version: ${{ steps.bump.outputs.version }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0  # Required for creating new branches
+          persist-credentials: false
 
       - name: Set up Node.js 22
         uses: actions/setup-node@v4
@@ -59,6 +66,86 @@ jobs:
       - name: Generate oobee-client-scanner.js
         run: node dist/generateOobeeClientScanner.js
 
+      - name: Upload bumped files
+        uses: actions/upload-artifact@v4
+        with:
+          name: bumped-files
+          path: |
+            package.json
+            package-lock.json
+            oobee-client-scanner.js
+            oobee-client-scanner.js.sha384
+          if-no-files-found: error
+
+  bump-version:
+    needs: build-bump
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Required for creating new branches
+          # The token is supplied only to the push step (01a25ed7-asgard-0001),
+          # never persisted in .git/config where an artifact could reach it.
+          persist-credentials: false
+
+      # The artifact comes from a job that ran third-party npm code, so it is
+      # untrusted: extract it outside the checkout, verify it, and copy known
+      # files only.
+      - name: Download bumped files
+        uses: actions/download-artifact@v4
+        with:
+          name: bumped-files
+          path: ${{ runner.temp }}/bumped
+
+      - name: Copy only expected files
+        env:
+          NEW_VERSION: ${{ needs.build-bump.outputs.new_version }}
+        run: |
+          set -euo pipefail
+          # The version also comes from the untrusted job; it ends up in a
+          # branch name and a commit message.
+          if [[ ! "$NEW_VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Unexpected version output: $NEW_VERSION" >&2
+            exit 1
+          fi
+          cd "$RUNNER_TEMP/bumped"
+          expected="./oobee-client-scanner.js ./oobee-client-scanner.js.sha384 ./package-lock.json ./package.json "
+          actual="$(find . -mindepth 1 | LC_ALL=C sort | tr '\n' ' ')"
+          if [[ "$actual" != "$expected" ]] || [[ -n "$(find . -mindepth 1 ! -type f)" ]]; then
+            echo "Unexpected artifact contents: $actual" >&2
+            exit 1
+          fi
+          # File names are not enough: package.json and package-lock.json may
+          # differ from the checkout only in their version fields.
+          node - <<'EOF'
+          const fs = require('fs');
+          const assert = require('assert');
+          const ws = process.env.GITHUB_WORKSPACE;
+          const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+          const want = process.env.NEW_VERSION.replace(/^v/, '');
+          const pkgNew = read('./package.json');
+          const pkgOld = read(`${ws}/package.json`);
+          assert.strictEqual(pkgNew.version, want);
+          delete pkgNew.version;
+          delete pkgOld.version;
+          assert.deepStrictEqual(pkgNew, pkgOld);
+          const lockNew = read('./package-lock.json');
+          const lockOld = read(`${ws}/package-lock.json`);
+          assert.strictEqual(lockNew.version, want);
+          assert.strictEqual(lockNew.packages[''].version, want);
+          for (const lock of [lockNew, lockOld]) {
+            delete lock.version;
+            delete lock.packages[''].version;
+          }
+          assert.deepStrictEqual(lockNew, lockOld);
+          EOF
+          cp package.json package-lock.json oobee-client-scanner.js oobee-client-scanner.js.sha384 "$GITHUB_WORKSPACE/"
+
       - name: Create branch and commit changes
         # asgard-0002: pass GitHub Actions expressions through the env block
         # rather than splicing them into the shell script text. `${{ }}` is
@@ -68,8 +155,8 @@ jobs:
         # Environment variables are safe because the shell reads them after
         # parsing. Mirrors the pattern used in docker-test.yml.
         env:
-          CURRENT_VERSION: ${{ steps.current.outputs.version }}
-          NEW_VERSION: ${{ steps.bump.outputs.version }}
+          CURRENT_VERSION: ${{ needs.build-bump.outputs.current_version }}
+          NEW_VERSION: ${{ needs.build-bump.outputs.new_version }}
         run: |
           BRANCH="bump/version-$NEW_VERSION"
           git config user.name "github-actions[bot]"
@@ -77,18 +164,26 @@ jobs:
           git checkout -b "$BRANCH"
           git add package.json package-lock.json oobee-client-scanner.js oobee-client-scanner.js.sha384
           git commit -m "chore: bump version $CURRENT_VERSION → $NEW_VERSION"
-          # A failed earlier run can leave this bot-owned branch behind; replace it.
-          git push --force-with-lease origin "$BRANCH"
           echo "BRANCH=$BRANCH" >> $GITHUB_ENV
 
-      - name: Authenticate GitHub CLI
+      - name: Push branch
+        # The token is given to this one command, not stored in git config.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | gh auth login --with-token
+          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+          echo "::add-mask::$AUTH_HEADER"
+          # A failed earlier run can leave this bot-owned branch behind; replace it.
+          GIT_CONFIG_COUNT=1 \
+          GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+          GIT_CONFIG_VALUE_0="$AUTH_HEADER" \
+          git push --force-with-lease origin "$BRANCH"
 
       - name: Create pull request
         env:
-          CURRENT_VERSION: ${{ steps.current.outputs.version }}
-          NEW_VERSION: ${{ steps.bump.outputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CURRENT_VERSION: ${{ needs.build-bump.outputs.current_version }}
+          NEW_VERSION: ${{ needs.build-bump.outputs.new_version }}
           BASE_REF: ${{ github.ref_name }}
         run: |
           if [ -n "$(gh pr list --head "$BRANCH" --base "$BASE_REF" --state open --json number --jq '.[0].number')" ]; then

@@ -89,6 +89,11 @@ export class CrawlRateController {
     return true;
   }
 
+  // Gives back a slot claimed ahead of work that did not end up scanned.
+  releaseSlot(): void {
+    if (this.scannedCount > 0) this.scannedCount--;
+  }
+
   onSuccess(pool?: ConcurrencyPool): void {
     this.consecutiveFailures = 0;
 

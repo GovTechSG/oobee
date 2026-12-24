@@ -34,7 +34,7 @@
       const [wcagSection, subSection, ...sectionItem] = conformanceList[i].slice(4);
       const formattedConformanceNumber = `${wcagSection}.${subSection}.${sectionItem.join('')}`;
       links.push(
-        `<a href="${wcagConformanceUrls[conformanceList[i]]}" target="_blank">WCAG ${formattedConformanceNumber}</a>`,
+        `<a href="${htmlEscapeString(wcagConformanceUrls[conformanceList[i]] || '')}" target="_blank">WCAG ${htmlEscapeString(formattedConformanceNumber)}</a>`,
       );
     }
     return links.join('&nbsp&nbsp,&nbsp&nbsp&nbsp');
@@ -330,11 +330,15 @@
     // it can't be bypassed by a slash-counting trick. Falls back to the
     // previous regex-based check only if URL parsing itself throws (e.g. a
     // value that isn't a URL at all), to fail closed rather than open.
+    // 01a25e62-asgard-0002: the URL parser drops leading/trailing C0 controls
+    // and spaces and removes tab/CR/LF anywhere, so `\u0001//evil/x` resolves
+    // to a network-path reference that a `\s`-based regex misses. Strip every
+    // C0 control, space and DEL before classifying, as the parser would.
+    const clean = str => String(str).replace(/[\u0000-\u0020\u007f]+/g, '').replace(/\\/g, '/');
     const raw = String(value || '');
-    const rawNormalized = raw.replace(/\\/g, '/');
-    const decodedNormalized = decodeCssEscapes(raw).replace(/\\/g, '/');
     const base = (typeof document !== 'undefined' && document.baseURI) || 'http://localhost/';
-    for (const candidate of [rawNormalized, decodedNormalized]) {
+    for (const candidate of [clean(raw), clean(decodeCssEscapes(raw))]) {
+      if (!candidate) continue;
       // Try an ABSOLUTE parse first (no base). This is what correctly
       // classifies `http:/evil.example/x` / `https:evil.example/x` as
       // external: with a base URL, the WHATWG algorithm treats a
@@ -347,9 +351,14 @@
         if (absolute.protocol === 'http:' || absolute.protocol === 'https:') {
           return true;
         }
-        // Parsed to a non-http(s) absolute URL (e.g. data:, javascript:) —
-        // not an external http(s) fetch target, keep checking other forms.
-        continue;
+        // 01a25e43-asgard-0002: only inline data: and about: URLs are safe.
+        // Any other absolute scheme (file://host/share is a UNC/SMB fetch on
+        // Windows, also ftp:, blob:, javascript:, unknown schemes) is treated
+        // as a possible fetch target.
+        if (absolute.protocol === 'data:' || absolute.protocol === 'about:') {
+          continue;
+        }
+        return true;
       } catch {
         // Not parseable as an absolute URL — it's relative or malformed.
         // Fall through to resolve it against the document base below.
@@ -357,20 +366,23 @@
       try {
         const resolved = new URL(candidate, base);
         if (resolved.protocol === 'http:' || resolved.protocol === 'https:') {
-          const baseUrl = new URL(base);
-          if (resolved.host !== baseUrl.host) {
+          if (resolved.host !== new URL(base).host) {
             return true;
           }
+        } else if (resolved.protocol === 'file:') {
+          // A report opened from disk resolves `//host/share/x` to
+          // file://host/share/x, a UNC/SMB fetch on Windows. A file: URL with
+          // no host is a local path and cannot reach the network.
+          if (resolved.host !== '') return true;
+        } else if (resolved.protocol !== 'data:' && resolved.protocol !== 'about:') {
+          return true;
         }
       } catch {
         // Not parseable even against the base — fall through to the regex
         // check below for this candidate.
       }
     }
-    if (/^\s*(https?:)?\/\//i.test(rawNormalized)) {
-      return true;
-    }
-    return /^\s*(https?:)?\/\//i.test(decodedNormalized);
+    return /^(https?:)?\/\//i.test(clean(raw)) || /^(https?:)?\/\//i.test(clean(decodeCssEscapes(raw)));
   }
 
   // Matches ANY url(...) token (any scheme, including CSS-escaped ones) so
@@ -392,6 +404,25 @@
   // `"https://evil/x" 1x` or `url(https://evil/x) 2x`.
   const CSS_IMAGE_SET_CANDIDATE_RE = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)|"([^"]*)"|'([^']*)'/gi;
 
+
+  // True if the (CSS-escape-decoded) value holds an image-set()/cross-fade()
+  // or any url(...) token other than a same-document #fragment reference
+  // (01a25ace-asgard-0005).
+  function hasNonLocalCssRef(value) {
+    const decoded = decodeCssEscapes(value);
+    if (/(?:image-set|cross-fade)\s*\(/i.test(decoded)) return true;
+    let nonLocal = false;
+    let tokens = 0;
+    decoded.replace(CSS_URL_TOKEN_RE, (match, dq, sq, bare) => {
+      tokens += 1;
+      const raw = String(dq !== undefined ? dq : sq !== undefined ? sq : bare).trim();
+      if (!raw.startsWith('#')) nonLocal = true;
+      return match;
+    });
+    // A url( the token regex could not parse counts as non-local.
+    const opened = (decoded.match(/url\s*\(/gi) || []).length;
+    return nonLocal || opened !== tokens;
+  }
 
   function sanitizeElementForContext(rootElement) {
     const DANGEROUS_TAGS = ['script', 'iframe', 'object', 'embed', 'link', 'meta', 'base', 'form', 'style'];
@@ -436,6 +467,12 @@
           /^\s*javascript:/i.test(decodeCssEscapes(value))
         ) {
           el.removeAttribute(attr.name);
+        } else if (name === 'style' && /var\s*\(|(?:^|[;{\s])--[^:]*:/i.test(decodeCssEscapes(value))) {
+          // 01a25f23-asgard-0003: a custom property can hold a URL string that
+          // var() substitutes into image-set()/url() at style resolution, after
+          // the regex checks below have run. Fail closed on any custom property
+          // declaration or var() reference.
+          el.removeAttribute(attr.name);
         } else if (name === 'style') {
           // Decode CSS escapes inside each url(...) token before classifying
           // it, so a hex-escaped scheme (e.g. `url(\68ttps://x)`, which
@@ -444,30 +481,59 @@
           // wherever an image url() is) and keep the rest of the
           // declaration block intact, since extractElementContext below
           // reports element.style.cssText back to the caller.
-          let cleaned = value.replace(CSS_URL_TOKEN_RE, (match, dq, sq, bare) => {
-            const raw = dq !== undefined ? dq : sq !== undefined ? sq : bare;
-            return isExternalUrlValue(raw) ? 'none' : match;
-          });
-          // asgard-0007 (2026-10-10 re-scan): image-set()/-webkit-image-set()
-          // and cross-fade()/-webkit-cross-fade() carry their own list of
-          // quoted/bare URL candidates (optionally wrapped in url(...)),
-          // separate from the plain url(...) syntax handled above. Drop the
-          // whole function call to `none` if any candidate is external.
-          cleaned = cleaned.replace(CSS_IMAGE_SET_TOKEN_RE, (match, args) => {
-            let hasExternal = false;
-            let m;
-            CSS_IMAGE_SET_CANDIDATE_RE.lastIndex = 0;
-            // eslint-disable-next-line no-cond-assign
-            while ((m = CSS_IMAGE_SET_CANDIDATE_RE.exec(args)) !== null) {
-              const raw = m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5] ?? '';
-              if (isExternalUrlValue(raw)) {
-                hasExternal = true;
-                break;
+          const stripExternalCssRefs = css => css
+            .replace(CSS_URL_TOKEN_RE, (match, dq, sq, bare) => {
+              const raw = dq !== undefined ? dq : sq !== undefined ? sq : bare;
+              return isExternalUrlValue(raw) ? 'none' : match;
+            })
+            // asgard-0007 (2026-10-10 re-scan): image-set()/-webkit-image-set()
+            // and cross-fade()/-webkit-cross-fade() carry their own list of
+            // quoted/bare URL candidates (optionally wrapped in url(...)),
+            // separate from the plain url(...) syntax handled above. Drop the
+            // whole function call to `none` if any candidate is external.
+            .replace(CSS_IMAGE_SET_TOKEN_RE, (match, args) => {
+              let hasExternal = false;
+              let m;
+              CSS_IMAGE_SET_CANDIDATE_RE.lastIndex = 0;
+              // eslint-disable-next-line no-cond-assign
+              while ((m = CSS_IMAGE_SET_CANDIDATE_RE.exec(args)) !== null) {
+                const raw = m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5] ?? '';
+                if (isExternalUrlValue(raw)) {
+                  hasExternal = true;
+                  break;
+                }
               }
-            }
-            return hasExternal ? 'none' : match;
-          });
-          if (cleaned !== value) el.setAttribute('style', cleaned);
+              return hasExternal ? 'none' : match;
+            });
+          // 01a23b54-asgard-0013: an escaped function name (`u\72l(...)`)
+          // is still a url() token to the CSS parser but never matched the
+          // regexes above. Drop the whole attribute if decoding the escapes,
+          // or the CSS parser's own re-serialisation (which unescapes
+          // function names), still reveals an external reference.
+          const cleaned = stripExternalCssRefs(value);
+          const decoded = decodeCssEscapes(cleaned);
+          let reparsed = '';
+          try {
+            const probe = (el.ownerDocument || document).createElement('div');
+            probe.setAttribute('style', cleaned);
+            reparsed = (probe.style && probe.style.cssText) || '';
+          } catch {
+            reparsed = '';
+          }
+          if (
+            stripExternalCssRefs(decoded) !== decoded ||
+            stripExternalCssRefs(reparsed) !== reparsed
+          ) {
+            el.removeAttribute(attr.name);
+          } else if (cleaned !== value) {
+            el.setAttribute('style', cleaned);
+          }
+        } else if (hasNonLocalCssRef(value)) {
+          // 01a25ace-asgard-0005: SVG presentation attributes (mask, filter,
+          // clip-path, fill, stroke, marker-*, cursor) take CSS url() values
+          // that the browser maps into computed style, so they can fetch
+          // external resources like the style attribute. Fail closed.
+          el.removeAttribute(attr.name);
         }
       });
     });

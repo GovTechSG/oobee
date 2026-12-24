@@ -1,7 +1,6 @@
 import crawlee, { EnqueueStrategy, LaunchContext, Request, RequestList, Dataset } from 'crawlee';
 import { CrawlRateController, startConcurrencyEnforcer } from './crawlRateController.js';
 import fs from 'fs';
-import { getDomain } from 'tldts';
 import {
   createCrawleeSubFolders,
   getPreLaunchHook,
@@ -10,8 +9,11 @@ import {
   runAxeScript,
   isUrlPdf,
   splitAuthHeaders,
+  addAuthRouteHandler,
+  addScopedHeaderRoute,
   hasCredentialHeaders,
   recordUserExcluded,
+  getOperatorHeaderScope,
 } from './commonCrawlerFunc.js';
 
 import constants, {
@@ -26,29 +28,33 @@ import constants, {
 } from '../constants/constants.js';
 import {
   getLinksFromSitemap,
-  getPlaywrightLaunchOptions,
+  getEgressLaunchOptions,
   isDisallowedInRobotsTxt,
   isSkippedUrl,
   waitForPageLoaded,
   isFilePath,
-  isInternalOrLoopbackUrl,
+  isEntryInternal,
   isLinkLocalOrMetadataUrl,
   makeHostKindCache,
   isRefusedHostKind,
+  classifyUrlHost,
   classifyServerAddress,
   getDirectServerAddr,
   getResponseHopUrls,
+  clonedProfileHasCookies,
 } from '../constants/common.js';
 import { areLinksEqual, isFollowStrategy, isWhitelistedContentType, normUrl, register } from '../utils.js';
 import {
   handlePdfDownload,
   runPdfScan,
+  waitForPdfDownloads,
   mapPdfScanResults,
   doPdfScreenshots,
 } from './pdfScanFunc.js';
 import { consoleLogger, guiInfoLog } from '../logs.js';
 import { ViewportSettingsClass } from '../combine.js';
 import { capturePageData } from './pageCapture.js';
+import { addUrlGuardScript } from './guards/urlGuard.js';
 import { registerCrawler, unregisterCrawler, isShutdownRequested } from '../shutdownController.js';
 
 const crawlSitemap = async ({
@@ -76,6 +82,7 @@ const crawlSitemap = async ({
   crawledFromLocalFile = false,
   ruleset = [],
   requestQueueName,
+  scannedSitemapsFromIntelligent,
 }: {
   sitemapUrl: string;
   randomToken: string;
@@ -100,6 +107,7 @@ const crawlSitemap = async ({
   crawledFromLocalFile?: boolean;
   ruleset?: RuleFlags[];
   requestQueueName?: string;
+  scannedSitemapsFromIntelligent?: Set<string>;
 }) => {
   const crawlStartTime = Date.now();
   let dataset: crawlee.Dataset;
@@ -144,6 +152,7 @@ const crawlSitemap = async ({
     strategy,
     userUrl || sitemapUrl,
     robotsUrl => recordUserExcluded(urlsCrawled, robotsUrl, 4),
+    scannedSitemapsFromIntelligent,
   );
 
   sitemapUrl = encodeURI(sitemapUrl);
@@ -164,10 +173,26 @@ const crawlSitemap = async ({
   const { maxConcurrency } = constants;
   // Bind Basic-auth credentials to the entry URL's origin so Playwright
   // won't auto-attach them after a cross-origin redirect (credential leak).
-  const { nonAuthHeaders, httpCredentials } = splitAuthHeaders(
+  // A local sitemap file has no origin, so the operator's credentials are
+  // bound to the first http(s) page the local file itself lists. Entries that
+  // came from remotely fetched child sitemaps are never used, because that
+  // content is attacker-influenced (01a262fb-asgard-0001). None are sent if
+  // there is no such page.
+  const credentialEntryUrl = [
+    userUrl,
+    sitemapUrl,
+    ...linksFromSitemap.filter(r => !r.userData?.fromRemoteSitemap).map(r => r.url),
+  ].find(u => u && /^https?:\/\//i.test(u));
+  const { authHeader, nonAuthHeaders, httpCredentials } = splitAuthHeaders(
     extraHTTPHeaders,
-    userUrl || sitemapUrl,
+    credentialEntryUrl,
   );
+  const attachOperatorHeaders = Boolean(credentialEntryUrl);
+  if (!attachOperatorHeaders && Object.keys(extraHTTPHeaders || {}).length > 0) {
+    consoleLogger.warn('[crawlSitemap] Authorization and scoped operator headers not sent: the sitemap lists no http(s) page to bind them to');
+  } else if (credentialEntryUrl !== (userUrl || sitemapUrl) && Object.keys(extraHTTPHeaders || {}).length > 0) {
+    consoleLogger.info(`[crawlSitemap] Operator headers bound to ${new URL(credentialEntryUrl).origin}`);
+  }
 
   // asgard-0004: operator headers (Cookie, X-Api-Key, WAF bypass tokens, ...)
   // are scoped to the entry URL's registrable domain by default, so a sitemap
@@ -178,43 +203,13 @@ const crawlSitemap = async ({
   // OOBEE_SCOPE_HEADERS_TO_ORIGIN=1 tightens to exact origin;
   // OOBEE_UNSCOPED_OPERATOR_HEADERS=1 restores the legacy send-everywhere
   // behaviour for setups that genuinely need it.
-  const envOn = (v?: string) => /^(1|true|yes)$/i.test(v ?? '');
-  const headerScope: 'all' | 'origin' | 'site' = envOn(process.env.OOBEE_UNSCOPED_OPERATOR_HEADERS)
-    ? 'all'
-    : envOn(process.env.OOBEE_SCOPE_HEADERS_TO_ORIGIN)
-      ? 'origin'
-      : 'site';
+  const headerScope = getOperatorHeaderScope();
   const scopeHeaders = headerScope !== 'all';
   const headerScopedContexts = new WeakSet<object>();
-  const scopeEntry = (() => {
-    try {
-      const u = new URL(userUrl || sitemapUrl);
-      return { origin: u.origin, site: getDomain(u.hostname, { allowPrivateDomains: true }) || u.hostname };
-    } catch {
-      return null;
-    }
-  })();
-  const isInHeaderScope = (target: string): boolean => {
-    if (!scopeEntry) return false;
-    try {
-      const u = new URL(target);
-      if (headerScope === 'origin') return u.origin === scopeEntry.origin;
-      if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
-      return (getDomain(u.hostname, { allowPrivateDomains: true }) || u.hostname) === scopeEntry.site;
-    } catch {
-      return false;
-    }
-  };
-  // preNavigationHooks copies whatever it is given onto request.headers,
-  // which Crawlee applies page-wide via setExtraHTTPHeaders — that would
-  // re-leak the non-auth headers to every subresource. When scoping, hand it
-  // only Authorization (which it already origin-gates) and let the route
-  // handler below attach the rest per request.
-  const navHeaders = scopeHeaders
-    ? Object.fromEntries(
-        Object.entries(extraHTTPHeaders || {}).filter(([k]) => k.toLowerCase() === 'authorization'),
-      )
-    : extraHTTPHeaders;
+  // preNavigationHooks applies its headers page-wide via setExtraHTTPHeaders,
+  // which would re-leak them to every subresource, so when scoping it gets
+  // none and the route handlers below attach them per request.
+  const navHeaders = scopeHeaders ? {} : extraHTTPHeaders;
 
   // Never send caller-supplied credentials to a server whose certificate
   // couldn't be validated (asgard-0006). Matches the runCustom /
@@ -223,7 +218,11 @@ const crawlSitemap = async ({
   // credential-less scans that legitimately need to reach hosts with broken
   // certs.
   // asgard-0008: Cookie / API-key style headers count as credentials too.
-  const hasCredentials = !!httpCredentials || hasCredentialHeaders(extraHTTPHeaders);
+  // A cloned profile with copied cookies counts too (01a263a3-asgard-0002).
+  const hasCredentials =
+    !!httpCredentials ||
+    hasCredentialHeaders(extraHTTPHeaders) ||
+    clonedProfileHasCookies(userDataDirectory);
   const allowInsecureTls =
     !hasCredentials &&
     ['1', 'true', 'yes'].includes(
@@ -235,15 +234,38 @@ const crawlSitemap = async ({
     );
   }
 
+  // Operator exclusion patterns apply to every sitemap-listed and enqueued URL,
+  // not only redirected pages, matching crawlDomain's isBlacklisted
+  // (01a25de4-asgard-0004).
+  const isExcludedByOperator = (target: string): boolean => {
+    if (!blacklistedPatterns || blacklistedPatterns.length === 0) return false;
+    try {
+      const { hostname } = new URL(target);
+      return blacklistedPatterns.some(
+        pattern => new RegExp(pattern).test(hostname) || new RegExp(pattern).test(target),
+      );
+    } catch {
+      return false;
+    }
+  };
+
   // Filter out URLs already scanned in previous phases to avoid navigating to
   // them at all (the handler-level check is a safety net, not the primary gate).
-  const filteredSources = scannedUrlSet
+  const notScannedSources = scannedUrlSet
     ? linksFromSitemap.filter(req => !scannedUrlSet.has(normUrl(req.url)))
     : linksFromSitemap;
 
-  if (scannedUrlSet && filteredSources.length < linksFromSitemap.length) {
+  const filteredSources = notScannedSources.filter(req => {
+    if (isExcludedByOperator(req.url)) {
+      recordUserExcluded(urlsCrawled, req.url, 0);
+      return false;
+    }
+    return true;
+  });
+
+  if (scannedUrlSet && notScannedSources.length < linksFromSitemap.length) {
     consoleLogger.info(
-      `Skipped ${linksFromSitemap.length - filteredSources.length} URLs already scanned in previous phases`,
+      `Skipped ${linksFromSitemap.length - notScannedSources.length} URLs already scanned in previous phases`,
     );
   }
 
@@ -259,7 +281,7 @@ const crawlSitemap = async ({
 
   // asgard-0004: PDF downloads may reach internal addresses only when the
   // operator's own entry URL is internal (localhost / intranet scans).
-  const entryIsInternal = await isInternalOrLoopbackUrl(userUrl || sitemapUrl);
+  const entryIsInternal = await isEntryInternal(userUrl || sitemapUrl);
 
   // asgard-0004 (2026-10-09 scan): sitemap <loc> entries are scanned content,
   // so they can point anywhere. Same policy as crawlDomain's navigation guard:
@@ -280,6 +302,11 @@ const crawlSitemap = async ({
   };
   const isRefusedEgressUrl = async (target: string, req: object): Promise<boolean> =>
     isRefusedHostKind(await hostKindsFor(req)(target), entryIsInternal);
+  // Fresh lookup, for checks after load: reusing the pre-navigation verdict
+  // would let a host that rebound to an internal address pass.
+  const isRefusedEgressUrlNow = async (target: string): Promise<boolean> =>
+    isRefusedHostKind(await classifyUrlHost(target), entryIsInternal);
+  const egressGuardedContexts = new WeakSet<object>();
   const recordRefusedEgress = (requestUrl: string, statusCode?: number) => {
     guiInfoLog(guiInfoStatusTypes.SKIPPED, {
       numScanned: urlsCrawled.scanned.length,
@@ -304,7 +331,7 @@ const crawlSitemap = async ({
       httpClient,
       launchContext: {
         launcher: constants.launcher,
-        launchOptions: getPlaywrightLaunchOptions(browser),
+        launchOptions: await getEgressLaunchOptions(browser, entryIsInternal),
       },
       retryOnBlocked: false,
       // Crawlee's session pool treats 401/403/429 as "blocked" by default: it
@@ -405,34 +432,45 @@ const crawlSitemap = async ({
         },
       ],
       preNavigationHooks: [
-        ...preNavigationHooks(navHeaders, userUrl || sitemapUrl),
+        ...preNavigationHooks(navHeaders),
         // Renderer crashes are almost always OOM; let the controller shed load.
         async ({ page, request }) => {
           page.once('crash', () => rateController.onRendererCrash(crawler.autoscaledPool, request.url));
         },
         // asgard-0004: attach non-Authorization operator headers per request,
-        // only when the request is within headerScope. fallback() (not
-        // continue()) so any later-registered route handler still runs.
+        // only when the request is within headerScope.
+        // Authorization: exact entry origin only (01a23ead-asgard-0001).
         async ({ page }) => {
-          if (!scopeHeaders || !nonAuthHeaders) return;
+          if (!attachOperatorHeaders || (!authHeader && !(scopeHeaders && nonAuthHeaders))) return;
           const ctx = page.context();
           if (headerScopedContexts.has(ctx)) return;
           headerScopedContexts.add(ctx);
-          await ctx.route('**/*', async (route, req) => {
-            try {
-              if (isInHeaderScope(req.url())) {
-                await route.fallback({ headers: { ...req.headers(), ...nonAuthHeaders } });
-                return;
-              }
-            } catch {
-              // fall through to an unmodified request
-            }
-            await route.fallback();
-          });
+          await addAuthRouteHandler(ctx, credentialEntryUrl, authHeader);
+          if (!scopeHeaders || !nonAuthHeaders) return;
+          await addScopedHeaderRoute(ctx, credentialEntryUrl, nonAuthHeaders, headerScope);
+        },
+        // Page-initiated navigations (location =, forms, iframes) never pass
+        // the pre-nav check below, so apply the egress policy where the
+        // browser requests them.
+        async ({ page }) => {
+          const ctx = page.context();
+          if (egressGuardedContexts.has(ctx)) return;
+          egressGuardedContexts.add(ctx);
+          // Shared guard (01a25b21-asgard-0002): same egress policy as the other
+          // crawlers, and in PAC mode it also follows and checks redirect hops of
+          // sub-resources and frames. No fallbackUrl: the sitemap URL is not a page
+          // to restore, so a refused landing goes to about:blank.
+          addUrlGuardScript(ctx, { refuseNavigation: isRefusedEgressUrlNow });
         },
         async ({ request, page }, gotoOptions) => {
           if (await isRefusedEgressUrl(request.url, request)) {
             consoleLogger.warn(`Refusing to navigate to internal/metadata address: ${request.url}`);
+            request.skipNavigation = true;
+            request.userData.isRefusedEgress = true;
+            return;
+          }
+          if (!crawledFromLocalFile && !/^https?:/i.test(request.url)) {
+            consoleLogger.warn(`Refusing non-http(s) URL from remote sitemap: ${request.url}`);
             request.skipNavigation = true;
             request.userData.isRefusedEgress = true;
             return;
@@ -480,14 +518,14 @@ const crawlSitemap = async ({
         // that changes after our lookup. response.serverAddr() can't be used
         // here: Crawlee routes Chrome through its own local proxy, so it always
         // reports 127.0.0.1 (that refused every page). Instead re-check every
-        // redirect hop and the final URL; isRefusedEgressUrl resolves DNS again,
-        // so a host that has since rebound to an internal address is refused.
-        // Uses the shared proxy-safe helpers: every hop is re-checked, and the
+        // redirect hop and the final URL with a fresh DNS lookup, so a host
+        // that has since rebound to an internal address is refused. Uses the
+        // shared proxy-safe helpers: every hop is re-checked, and the
         // connected address is only trusted on a direct connection.
         if (response) {
           let refusedHop: string | null = null;
           for (const hopUrl of getResponseHopUrls(response, page.url())) {
-            if (await isRefusedEgressUrl(hopUrl, request)) {
+            if (await isRefusedEgressUrlNow(hopUrl)) {
               refusedHop = hopUrl;
               break;
             }
@@ -575,6 +613,10 @@ const crawlSitemap = async ({
 
           if (request.skipNavigation && actualUrl === 'about:blank') {
             if (isScanPdfs) {
+              // PDFs spend from the same page budget as HTML pages. The slot is
+              // reserved now so concurrent downloads cannot overshoot, and given back
+              // if the download does not end up scanned.
+              if (!rateController.claimSlot()) return;
               // pushes download promise into pdfDownloads
               const { pdfFileName, url } = handlePdfDownload(
                 randomToken,
@@ -584,6 +626,16 @@ const crawlSitemap = async ({
                 urlsCrawled,
                 session,
                 entryIsInternal,
+                {
+                  onScanned: () => {
+                    if (rateController.isLimitReached()) {
+                      isAbortingScan = true;
+                      crawler.autoscaledPool?.abort();
+                    }
+                  },
+                  onNotScanned: () => rateController.releaseSlot(),
+                },
+                allowInsecureTls,
               );
 
               uuidToPdfMapping[pdfFileName] = url;
@@ -689,7 +741,7 @@ const crawlSitemap = async ({
             }
 
             // This logic is different from crawlDomain, as it also checks if the pae is redirected before checking if it is excluded using exclusions.txt
-            if (isRedirected && blacklistedPatterns && isSkippedUrl(actualUrl, blacklistedPatterns)) {
+            if (isExcludedByOperator(actualUrl) || isExcludedByOperator(request.url)) {
               urlsCrawled.userExcluded.push({
                 url: request.url,
                 pageTitle: request.url,
@@ -752,6 +804,18 @@ const crawlSitemap = async ({
               return;
             }
 
+            // The page may have navigated itself during the scan; the route
+            // guard blocks refused hosts, this re-checks before reading content.
+            const refuseMovedPage = async (movedTo: string): Promise<boolean> => {
+              if (!movedTo || movedTo === actualUrl || !(await isRefusedEgressUrlNow(movedTo))) {
+                return false;
+              }
+              consoleLogger.warn(`Refusing content from internal address ${movedTo} (${request.url})`);
+              recordRefusedEgress(request.url, pageStatusCode);
+              return true;
+            };
+            if (await refuseMovedPage(page.url())) return;
+
             await capturePageData(page, actualUrl, randomToken);
 
             // Detect JS redirects that fire during/after axe scan.
@@ -768,6 +832,7 @@ const crawlSitemap = async ({
               page.off('framenavigated', onFrameNavigated);
 
               const postScanUrl = navigatedToUrl || page.url();
+              if (await refuseMovedPage(postScanUrl)) return;
               if (postScanUrl && postScanUrl !== 'about:blank' && !isFollowStrategy(postScanUrl, request.url, redirectStrategy)) {
                 urlsCrawled.notScannedRedirects.push({
                   fromUrl: request.url,
@@ -838,6 +903,10 @@ const crawlSitemap = async ({
                       } catch {}
                       if (isDisallowedInRobotsTxt(req.url)) {
                         recordUserExcluded(urlsCrawled, req.url, 4);
+                        return null;
+                      }
+                      if (isExcludedByOperator(req.url)) {
+                        recordUserExcluded(urlsCrawled, req.url, 0);
                         return null;
                       }
                       // Drop URLs already scanned in this or a previous phase —
@@ -1111,10 +1180,11 @@ const crawlSitemap = async ({
 
   if (pdfDownloads.length > 0) {
     // wait for pdf downloads to complete
-    await Promise.all(pdfDownloads);
+    const pdfDeadlineMs = scanDuration > 0 ? crawlStartTime + scanDuration * 1000 : 0;
+    await waitForPdfDownloads(pdfDownloads, pdfDeadlineMs);
 
     // scan and process pdf documents
-    await runPdfScan(randomToken);
+    await runPdfScan(randomToken, pdfDeadlineMs);
 
     // transform result format
     const pdfResults = await mapPdfScanResults(randomToken, uuidToPdfMapping);

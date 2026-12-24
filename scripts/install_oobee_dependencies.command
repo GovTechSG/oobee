@@ -142,9 +142,13 @@ if ! [ -f verapdf/verapdf ]; then
   curl -fSL -o ./verapdf-installer.zip https://github.com/GovTechSG/oobee/releases/download/cache/verapdf-installer.zip
   verify_sha256 ./verapdf-installer.zip "$VERAPDF_SHA256" "veraPDF installer"
   unzip -j ./verapdf-installer.zip -d ./verapdf-installer
-  ./verapdf-installer/verapdf-install "${__dir}/verapdf-auto-install-macos.xml"
-  cp -r /tmp/verapdf .
-  rm -rf ./verapdf-installer.zip ./verapdf-installer /tmp/verapdf
+  # Install into a private mktemp dir, not a fixed path in shared /tmp that
+  # another local user could pre-create and tamper with.
+  VERAPDF_TMP="$(mktemp -d)"
+  sed "s#__VERAPDF_INSTALL_PATH__#${VERAPDF_TMP}/verapdf#" "${__dir}/verapdf-auto-install-macos.xml" > "${VERAPDF_TMP}/auto-install.xml"
+  ./verapdf-installer/verapdf-install "${VERAPDF_TMP}/auto-install.xml"
+  cp -r "${VERAPDF_TMP}/verapdf" .
+  rm -rf ./verapdf-installer.zip ./verapdf-installer "${VERAPDF_TMP}"
 
 fi
 

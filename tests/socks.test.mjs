@@ -21,23 +21,32 @@ const listen = (host) =>
     s.listen(0, host, () => resolve(s));
   });
 
-// Performs a SOCKS5 CONNECT and returns the reply code (0x00 ok, 0x02 refused).
-const socksConnect = (proxyPort, atyp, addrBytes, port) =>
+const nextData = (sock) =>
   new Promise((resolve, reject) => {
-    const sock = net.connect(proxyPort, '127.0.0.1');
-    let stage = 0;
-    sock.on('error', reject);
-    sock.on('data', (d) => {
-      if (stage === 0) {
-        stage = 1;
-        sock.write(Buffer.concat([Buffer.from([5, 1, 0, atyp]), addrBytes, Buffer.from([port >> 8, port & 255])]));
-      } else if (stage === 1) {
-        stage = 2;
-        resolve({ rep: d[1], sock });
-      }
-    });
-    sock.write(Buffer.from([5, 1, 0]));
+    sock.once('data', resolve);
+    sock.once('error', reject);
   });
+
+// Opens a SOCKS5 session on the internal listener and passes RFC 1929 auth.
+const socksHello = async (proxy) => {
+  const { port, username, password } = proxy.socks;
+  const sock = net.connect(port, '127.0.0.1');
+  sock.write(Buffer.from([5, 1, 2]));
+  assert.deepEqual([...(await nextData(sock))], [5, 2]);
+  sock.write(Buffer.concat([
+    Buffer.from([1, username.length]), Buffer.from(username),
+    Buffer.from([password.length]), Buffer.from(password),
+  ]));
+  assert.deepEqual([...(await nextData(sock))], [1, 0]);
+  return sock;
+};
+
+// Performs a SOCKS5 CONNECT and returns the reply code (0x00 ok, 0x02 refused).
+const socksConnect = async (proxy, atyp, addrBytes, port) => {
+  const sock = await socksHello(proxy);
+  sock.write(Buffer.concat([Buffer.from([5, 1, 0, atyp]), addrBytes, Buffer.from([port >> 8, port & 255])]));
+  return { rep: (await nextData(sock))[1], sock };
+};
 
 const domain = (name) => Buffer.concat([Buffer.from([name.length]), Buffer.from(name)]);
 
@@ -48,7 +57,7 @@ describe('Family DNS SOCKS5 proxy', () => {
   before(async () => {
     proxy = startFamilyDnsLocalProxy();
     assert.ok(proxy, 'proxy should start with CF_FAMILY_DNS=1');
-    await new Promise((r) => setTimeout(r, 300));
+    await proxy.ready;
     v4Server = await listen('127.0.0.1');
     v6Server = await listen('::1');
   });
@@ -74,14 +83,14 @@ describe('Family DNS SOCKS5 proxy', () => {
   ];
   for (const host of refused) {
     test(`refuses ${host}`, async () => {
-      const { rep, sock } = await socksConnect(proxy.port, 3, domain(host), 80);
+      const { rep, sock } = await socksConnect(proxy, 3, domain(host), 80);
       sock.destroy();
       assert.equal(rep, 0x02);
     });
   }
 
   test('refuses internal IPv4 sent as atyp=1 (127.0.0.1)', async () => {
-    const { rep, sock } = await socksConnect(proxy.port, 1, Buffer.from([127, 0, 0, 1]), v4Server.address().port);
+    const { rep, sock } = await socksConnect(proxy, 1, Buffer.from([127, 0, 0, 1]), v4Server.address().port);
     sock.destroy();
     assert.equal(rep, 0x02);
   });
@@ -89,14 +98,14 @@ describe('Family DNS SOCKS5 proxy', () => {
   test('refuses internal IPv6 sent as atyp=4 (::1)', async () => {
     const b = Buffer.alloc(16);
     b[15] = 1;
-    const { rep, sock } = await socksConnect(proxy.port, 4, b, v6Server.address().port);
+    const { rep, sock } = await socksConnect(proxy, 4, b, v6Server.address().port);
     sock.destroy();
     assert.equal(rep, 0x02);
   });
 
   test('refuses v4-mapped metadata ::ffff:169.254.169.254', async () => {
     const b = Buffer.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 169, 254, 169, 254]);
-    const { rep, sock } = await socksConnect(proxy.port, 4, b, 80);
+    const { rep, sock } = await socksConnect(proxy, 4, b, 80);
     sock.destroy();
     assert.equal(rep, 0x02);
   });
@@ -112,17 +121,13 @@ describe('Family DNS SOCKS5 proxy', () => {
   ];
   for (const [name, atyp, addr] of passthrough) {
     test(`does not refuse public literal ${name}`, async () => {
+      const sock = await socksHello(proxy);
       const outcome = await new Promise((resolve, reject) => {
-        const sock = net.connect(proxy.port, '127.0.0.1');
         const done = (v) => { clearTimeout(t); sock.destroy(); resolve(v); };
         const t = setTimeout(() => done('forwarding'), 1500);
-        let stage = 0;
         sock.on('error', reject);
-        sock.on('data', (d) => {
-          if (stage++ === 0) sock.write(Buffer.concat([Buffer.from([5, 1, 0, atyp]), addr, Buffer.from([0, 9])]));
-          else done(d[1]);
-        });
-        sock.write(Buffer.from([5, 1, 0]));
+        sock.on('data', (d) => done(d[1]));
+        sock.write(Buffer.concat([Buffer.from([5, 1, 0, atyp]), addr, Buffer.from([0, 9])]));
       });
       assert.notEqual(outcome, 0x02);
     });
@@ -130,22 +135,16 @@ describe('Family DNS SOCKS5 proxy', () => {
 
   test('refuses deprecated IPv4-compatible ::127.0.0.1', async () => {
     const b = Buffer.from([...Array(12).fill(0), 127, 0, 0, 1]);
-    const { rep, sock } = await socksConnect(proxy.port, 4, b, 80);
+    const { rep, sock } = await socksConnect(proxy, 4, b, 80);
     sock.destroy();
     assert.equal(rep, 0x02);
   });
 
   test('rejects unsupported BIND command with 0x07', async () => {
-    const rep = await new Promise((resolve, reject) => {
-      const sock = net.connect(proxy.port, '127.0.0.1');
-      let stage = 0;
-      sock.on('error', reject);
-      sock.on('data', (d) => {
-        if (stage++ === 0) sock.write(Buffer.from([5, 2, 0, 1, 192, 0, 2, 1, 0, 80]));
-        else { sock.destroy(); resolve(d[1]); }
-      });
-      sock.write(Buffer.from([5, 1, 0]));
-    });
+    const sock = await socksHello(proxy);
+    sock.write(Buffer.from([5, 2, 0, 1, 192, 0, 2, 1, 0, 80]));
+    const rep = (await nextData(sock))[1];
+    sock.destroy();
     assert.equal(rep, 0x07);
   });
 });

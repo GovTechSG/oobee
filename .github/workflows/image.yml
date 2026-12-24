@@ -5,15 +5,27 @@ on:
   release:
     types: [published]
 
+# Default to read-only; only the release/sign jobs, which never run npm or
+# node, are granted contents: write.
+permissions:
+  contents: read
+
 jobs:
+  # Build and release are separate jobs: npm install runs third-party
+  # lifecycle scripts, which must not share a runner with the write token.
   windows-install-oobee:
     runs-on: windows-latest
+    permissions:
+      contents: read
 
     steps:
       - name: Check out repository code
         uses: actions/checkout@v3
         with:
           path: oobee
+          # The workspace (including oobee/.git) is zipped into public release
+          # assets, so the GITHUB_TOKEN must not be written to .git/config.
+          persist-credentials: false
 
       - name: Copy scripts to parent directory
         run: |
@@ -44,6 +56,19 @@ jobs:
             ./oobee-portable-windows.zip
             ./oobee-portable-windows.zip.sha256
 
+  windows-release-oobee:
+    needs: windows-install-oobee
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: oobee-portable-windows
+
       - name: Release Windows artifact
         # Pin third-party actions to a commit SHA — a mutable tag can be
         # repointed by the action owner (or anyone who compromises the
@@ -52,19 +77,20 @@ jobs:
         # the tag the SHA corresponds to so Dependabot can keep the pin
         # current without dropping back to a floating tag.
         uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
-        if: startsWith(github.ref, 'refs/tags/')
         with:
           files: |
             oobee-portable-windows.zip
             oobee-portable-windows.zip.sha256
 
-  mac-install-oobee:
+  # Build and signing are separate jobs: npm install runs third-party
+  # lifecycle scripts, and within one job they could persist into the signing
+  # steps (GITHUB_ENV/GITHUB_PATH, exported shell functions, a background
+  # process reading the keychain). This job has no environment or secrets; the
+  # signing job runs on a fresh runner and never executes npm or node.
+  mac-build-oobee:
     runs-on: macos-latest
-    env:
-      CER_B64:     ${{ secrets.ORG_DEVELOPER_ID_APPLICATION_CERT_CER }}
-      P12_B64:     ${{ secrets.ORG_DEVELOPER_ID_APPLICATION_PRIVATEKEY_P12 }}
-      P12_PASSWORD: ${{ secrets.ORG_DEVELOPER_ID_APPLICATION_PRIVATEKEY_P12_PASSWORD }}
-    environment: macos
+    permissions:
+      contents: read
 
     steps:
       - name: Clean Workspace Folder
@@ -76,6 +102,9 @@ jobs:
         uses: actions/checkout@v3
         with:
           path: oobee
+          # The workspace (including oobee/.git) is zipped into public release
+          # assets, so the GITHUB_TOKEN must not be written to .git/config.
+          persist-credentials: false
 
       - name: Grant execute permissions for user
         run: chmod ugo+rwx ./scripts/*.command ./scripts/*.sh
@@ -107,7 +136,46 @@ jobs:
           if [ "$(uname -m)" = "arm64" ]; then node_dir=nodejs-mac-arm64; else node_dir=nodejs-mac-x64; fi
           (cd oobee && "../${node_dir}/bin/node" -e "require('@napi-rs/canvas'); console.log('@napi-rs/canvas loads on ' + process.arch)")
 
+      - name: Archive unsigned workspace
+        run: |
+          zip -q -y -r "$RUNNER_TEMP/oobee-unsigned-mac.zip" ./
+
+      - name: Upload unsigned workspace
+        uses: actions/upload-artifact@v4
+        with:
+          name: oobee-unsigned-mac
+          path: ${{ runner.temp }}/oobee-unsigned-mac.zip
+          retention-days: 1
+
+  mac-sign-oobee:
+    needs: mac-build-oobee
+    runs-on: macos-latest
+    environment: macos
+    permissions:
+      contents: write
+
+    steps:
+      - name: Clean Workspace Folder
+        run: |
+          rm -rf ./* || true
+          rm -rf ./.??* || true
+
+      - name: Download unsigned workspace
+        uses: actions/download-artifact@v4
+        with:
+          name: oobee-unsigned-mac
+          path: ${{ runner.temp }}/unsigned
+
+      - name: Unpack unsigned workspace
+        run: |
+          unzip -q "$RUNNER_TEMP/unsigned/oobee-unsigned-mac.zip" -d "$GITHUB_WORKSPACE"
+          rm -rf "$RUNNER_TEMP/unsigned"
+
       - name: Decode & import certs into temporary keychain
+        env:
+          CER_B64:     ${{ secrets.ORG_DEVELOPER_ID_APPLICATION_CERT_CER }}
+          P12_B64:     ${{ secrets.ORG_DEVELOPER_ID_APPLICATION_PRIVATEKEY_P12 }}
+          P12_PASSWORD: ${{ secrets.ORG_DEVELOPER_ID_APPLICATION_PRIVATEKEY_P12_PASSWORD }}
         run: |
           # --- prepare tmp dir ---
           mkdir -p /tmp/signing

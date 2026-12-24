@@ -6,13 +6,14 @@ import { randomUUID } from 'crypto';
 import { createRequire } from 'module';
 import os from 'os';
 import path from 'path';
+import tls from 'tls';
 import { pipeline } from 'stream/promises';
 import { Transform } from 'stream';
 import type { FileHandle } from 'fs/promises';
 import { ensureDirSync, ReadStream } from 'fs-extra';
 import { Request } from 'crawlee';
 import type { BaseHttpClient, Session, StreamingHttpResponse } from 'crawlee';
-import { getPageFromContext, getPdfScreenshots } from '../screenshotFunc/pdfScreenshotFunc.js';
+import { getPageFromContext, getPdfScreenshots, loadStructureTree } from '../screenshotFunc/pdfScreenshotFunc.js';
 import type { PageInfo } from '../mergeAxeResults.js';
 import { consoleLogger, guiInfoLog, silentLogger } from '../logs.js';
 import constants, {
@@ -390,12 +391,80 @@ export const createPdfEgressGuards = (entryIsInternal: boolean) => {
   const followRedirect = (response: { url?: string; headers?: Record<string, unknown> }): boolean => {
     const location = response?.headers?.location;
     if (typeof location !== 'string' || !location) return true;
+    // got follows a UTF-8 re-decoding of the latin1 header string, e.g. raw
+    // bytes "²130706433" become 127.0.0.1 there but a punycode host here.
+    assertUrlAllowed(new URL(Buffer.from(location, 'binary').toString(), response.url).href);
     assertUrlAllowed(new URL(location, response.url).href);
     return true;
   };
 
-  return { assertUrlAllowed, dnsLookup, followRedirect };
+  // got-scraping probes ALPN with its own tls.connect() before each https
+  // request, and that socket never uses got's dnsLookup. This probe does.
+  const resolveProtocol = (options: AlpnProbeOptions): Promise<AlpnProbeResult> => {
+    const key = `${options.host}:${options.port}:${[...(options.ALPNProtocols || [])].sort().join(',')}`;
+    if (alpnCache.has(key)) return Promise.resolve({ alpnProtocol: alpnCache.get(key) });
+    return new Promise((resolve, reject) => {
+      const socket = tls.connect({
+        ...options,
+        port: Number(options.port),
+        lookup: dnsLookup as unknown as net.LookupFunction,
+      });
+      socket.once('secureConnect', () => {
+        const { alpnProtocol } = socket;
+        socket.destroy();
+        if (alpnCache.size >= 256) alpnCache.clear();
+        alpnCache.set(key, alpnProtocol);
+        resolve({ alpnProtocol });
+      });
+      socket.once('timeout', () => {
+        const { alpnProtocol } = socket;
+        socket.destroy();
+        resolve({ alpnProtocol, timeout: true });
+      });
+      socket.once('error', reject);
+    });
+  };
+
+  // got rejects unknown top-level options, so set it where got-scraping reads it.
+  // got rebuilds Options on each redirect without re-running init hooks, so set
+  // it again in beforeRedirect, which runs before the hop's beforeRequest hooks
+  // (including got-scraping's ALPN probe) (01a25a5c-asgard-0002).
+  const installResolveProtocol = (options: object) => {
+    (options as { resolveProtocol?: typeof resolveProtocol }).resolveProtocol = resolveProtocol;
+  };
+  // got keeps a static Cookie header across same-host redirects whatever the
+  // scheme, so an https -> http hop would send Secure cookies in cleartext.
+  // Drop the header on a downgrade instead of refusing the download
+  // (01a25de4-asgard-0002).
+  const onRedirect = (options: any, response?: { url?: string }) => {
+    installResolveProtocol(options);
+    try {
+      const from = response?.url ? new URL(response.url) : null;
+      const to = options?.url ? new URL(String(options.url)) : null;
+      if (from && to && from.protocol === 'https:' && to.protocol === 'http:' && options.headers) {
+        for (const name of Object.keys(options.headers)) {
+          if (name.toLowerCase() === 'cookie') delete options.headers[name];
+        }
+      }
+    } catch {
+      // unparseable hop: the egress followRedirect hook refuses it anyway
+    }
+  };
+  const hooks = {
+    init: [(_raw: unknown, options: object) => installResolveProtocol(options)],
+    beforeRedirect: [onRedirect],
+  };
+
+  return { assertUrlAllowed, dnsLookup, followRedirect, hooks };
 };
+
+type AlpnProbeOptions = tls.ConnectionOptions & {
+  host: string;
+  port: number | string;
+  ALPNProtocols?: string[];
+};
+type AlpnProbeResult = { alpnProtocol?: string | false | null; timeout?: boolean };
+const alpnCache = new Map<string, string | false | null>();
 
 // asgard-0009 (2026-10-09 scan): PDF URLs come from scanned pages and can carry
 // a malformed percent-escape (e.g. "%E0%A4%A"), on which decodeURI throws
@@ -430,6 +499,18 @@ const releasePdfDownloadSlot = () => {
   inFlightPdfDownloads -= 1;
 };
 
+// One controller per crawl's download list, so the PDF stage can cancel the
+// downloads still running when the scan duration runs out.
+const pdfDownloadAborts = new WeakMap<Promise<void>[], AbortController>();
+const pdfDownloadController = (pdfDownloads: Promise<void>[]) => {
+  let controller = pdfDownloadAborts.get(pdfDownloads);
+  if (!controller) {
+    controller = new AbortController();
+    pdfDownloadAborts.set(pdfDownloads, controller);
+  }
+  return controller;
+};
+
 export const handlePdfDownload = (
   randomToken: string,
   pdfDownloads: Promise<void>[],
@@ -441,6 +522,11 @@ export const handlePdfDownload = (
   // (localhost / intranet scan). Required so no caller silently gets the
   // wrong egress policy.
   entryIsInternal = false,
+  // Settles a page-budget slot the caller claimed before the download.
+  budget?: { onScanned: () => void; onNotScanned: () => void },
+  // Mirrors the crawl's TLS policy (OOBEE_ALLOW_INSECURE_TLS, never with
+  // credentials). Defaults to enforcing certificate validation.
+  allowInsecureTls = false,
 ): { pdfFileName: string; url: string } => {
   const pdfFileName = randomUUID();
   const { url } = request;
@@ -465,6 +551,9 @@ export const handlePdfDownload = (
     });
   };
 
+  let scanned = false;
+  const { signal } = pdfDownloadController(pdfDownloads);
+  const cancelled = () => consoleLogger.info(`Scan duration exceeded. Skipping PDF download: ${url}`);
   pdfDownloads.push(
     (async () => {
       // Only http(s) is fetched here. A file:// PDF is already on disk — crawlLocalFile
@@ -493,6 +582,10 @@ export const handlePdfDownload = (
 
       await acquirePdfDownloadSlot();
       try {
+        if (signal.aborted) {
+          cancelled();
+          return;
+        }
         let response: StreamingHttpResponse;
         try {
           // This fetch bypasses the browser, so it inherits none of the cookies the
@@ -510,11 +603,19 @@ export const handlePdfDownload = (
             // Keeps got-scraping's generated TLS/header fingerprint stable per
             // session, matching what the browser already presented to this origin.
             sessionToken: session,
+            // got-scraping defaults to rejectUnauthorized:false; follow the crawl's TLS policy.
+            https: { rejectUnauthorized: !allowInsecureTls },
             // asgard-0004: check every resolved address and every redirect hop.
             dnsLookup: egress.dnsLookup,
             followRedirect: egress.followRedirect,
+            hooks: egress.hooks,
+            signal,
           });
         } catch (e) {
+          if (signal.aborted) {
+            cancelled();
+            return;
+          }
           if (isRefusedAddrError(e)) {
             consoleLogger.warn(`Refusing PDF download from internal/metadata address: ${url}`);
             recordNotScanned(urlsCrawled.userExcluded, STATUS_CODE_METADATA[0], 0);
@@ -572,8 +673,12 @@ export const handlePdfDownload = (
           });
           await pipeline(response.stream, enforceSizeCap, fs.createWriteStream(pdfFilePath, { flags: 'w' }));
         } catch (e) {
-          consoleLogger.error(`Unable to save PDF at ${url}: ${e}`);
           await fs.promises.rm(pdfFilePath, { force: true });
+          if (signal.aborted) {
+            cancelled();
+            return;
+          }
+          consoleLogger.error(`Unable to save PDF at ${url}: ${e}`);
           recordNotScanned(urlsCrawled.error, STATUS_CODE_METADATA[2], 0, e instanceof Error ? e.message : String(e));
           return;
         }
@@ -593,6 +698,7 @@ export const handlePdfDownload = (
           pageTitle,
           actualUrl: url,
         });
+        scanned = true;
         return;
       }
 
@@ -610,13 +716,48 @@ export const handlePdfDownload = (
         actualUrl: url,
         metadata: STATUS_CODE_METADATA[1],
       });
-    })(),
+    })().finally(() => {
+      if (!budget) return;
+      if (scanned) budget.onScanned();
+      else budget.onNotScanned();
+    }),
   );
 
   return { pdfFileName, url };
 };
 
-export const runPdfScan = async (randomToken: string) => {
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+// Waits for the crawl's PDF downloads, cancelling those still running at the
+// scan deadline (epoch ms, 0 = no limit) and waiting for them to clean up.
+export const waitForPdfDownloads = async (pdfDownloads: Promise<void>[], deadlineMs = 0) => {
+  if (deadlineMs > 0) {
+    let timer: NodeJS.Timeout | undefined;
+    const expired = await Promise.race([
+      Promise.allSettled(pdfDownloads).then(() => false),
+      new Promise<boolean>(resolve => {
+        timer = setTimeout(() => resolve(true), Math.min(Math.max(deadlineMs - Date.now(), 0), MAX_TIMER_MS));
+      }),
+    ]);
+    clearTimeout(timer);
+    if (expired) pdfDownloadController(pdfDownloads).abort();
+  }
+  await Promise.all(pdfDownloads);
+};
+
+export const runPdfScan = async (randomToken: string, deadlineMs = 0) => {
+  const intermediateFolder = getPdfStoragePath(randomToken);
+
+  // store in a intermediate folder as we transfer final results later
+  const intermediateResultPath = `${intermediateFolder}/${constants.pdfScanResultFileName}`;
+
+  const remainingMs = deadlineMs > 0 ? deadlineMs - Date.now() : 0;
+  if (deadlineMs > 0 && remainingMs <= 0) {
+    consoleLogger.info('Scan duration exceeded. Skipping the PDF accessibility scan.');
+    fs.writeFileSync(intermediateResultPath, '', { encoding: 'utf-8' });
+    return;
+  }
+
   const execFile = getVeraExecutable();
   const veraPdfProfile = path.join(
     path.dirname(execFile),
@@ -625,11 +766,6 @@ export const runPdfScan = async (randomToken: string) => {
   if (!execFile || !veraPdfProfile) {
     cleanUpAndExit(1);
   }
-
-  const intermediateFolder = getPdfStoragePath(randomToken);
-
-  // store in a intermediate folder as we transfer final results later
-  const intermediateResultPath = `${intermediateFolder}/${constants.pdfScanResultFileName}`;
 
   // Invoke veraPDF as an argv array with shell:false so ``intermediateFolder``
   // (derived from randomToken and the scanned URL's hostname) is passed
@@ -646,11 +782,19 @@ export const runPdfScan = async (randomToken: string) => {
     intermediateFolder,
   ];
 
-  const ls = spawnSync(execFile, veraPdfCmdArgs, { shell: false });
+  // The launcher script execs Java, so the kill reaches the JVM on macOS/Linux.
+  const ls = spawnSync(execFile, veraPdfCmdArgs, {
+    shell: false,
+    ...(deadlineMs > 0 && {
+      timeout: Math.min(Math.max(deadlineMs - Date.now(), 1), MAX_TIMER_MS),
+      killSignal: 'SIGKILL' as const,
+    }),
+  });
+  if (ls.error) consoleLogger.error(`veraPDF did not complete: ${ls.error.message}`);
   if (ls.stderr && ls.stderr.length > 0)
     consoleLogger.error(ls.stderr.toString());
 
-  fs.writeFileSync(intermediateResultPath, ls.stdout, { encoding: 'utf-8' });
+  fs.writeFileSync(intermediateResultPath, ls.error ? '' : (ls.stdout ?? ''), { encoding: 'utf-8' });
 };
 
 // transform results from veraPDF to desired format for report
@@ -665,7 +809,7 @@ export const mapPdfScanResults = async (
 
   let parsedJsonData: VeraPdfScanResults;
   try {
-    parsedJsonData = JSON.parse(rawdata);
+    if (rawdata.trim()) parsedJsonData = JSON.parse(rawdata);
   } catch (err) {
     consoleLogger.error(err);
   }
@@ -718,13 +862,18 @@ export const mapPdfScanResults = async (
 
       translated.totalItems = totalChecks;
 
+      // Parse the structure tree once per file, lazily, and reuse it for every
+      // check (01a25ace-asgard-0002).
+      let structureTreePromise: Promise<any> | undefined;
+      const getTree = () => (structureTreePromise ??= loadStructureTree(filePath));
+
       // loop through all failed rules
       for (let ruleIdx = 0; ruleIdx < ruleSummaries.length; ruleIdx++) {
         const rule = ruleSummaries[ruleIdx];
         const { specification, testNumber, clause } = rule;
 
         if (isRuleExcluded(rule)) continue;
-        const [ruleId, transformedRule] = await transformRule(rule, filePath);
+        const [ruleId, transformedRule] = await transformRule(rule, filePath, await getTree());
 
         // ignore if violation is not in the meta file
         const meta = errorMeta[specification][clause][testNumber]?.STATUS ?? 'ignore';
@@ -743,6 +892,7 @@ export const mapPdfScanResults = async (
 const transformRule = async (
   rule: RuleSummary,
   filePath: string,
+  structureTree?: any,
 ): Promise<[string, TransformedRuleObject]> => {
   // get specific rule
   const transformed = new TransformedRuleObject();
@@ -761,7 +911,7 @@ const transformRule = async (
 
   for (let checkIdx = 0; checkIdx < checks.length; checkIdx++) {
     const { errorMessage, context } = checks[checkIdx];
-    const page = await getPageFromContext(context, filePath);
+    const page = await getPageFromContext(context, filePath, structureTree);
     transformed.items.push({ message: errorMessage, page, context });
   }
   const ruleId = `pdf-${specification}-${clause}-${testNumber}`.replaceAll(' ', '_');

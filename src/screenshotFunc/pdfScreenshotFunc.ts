@@ -102,6 +102,10 @@ const canvasFactory = new NodeCanvasFactory();
 // PDF from OOM-killing the scan worker.
 const PAGE_CANVAS_BUDGET_BYTES = 512 * 1024 * 1024;
 
+// An item keeps one screenshot, from the last page that produces one, so pages
+// are tried from the end and only this many per violation (asgard 01a25427-0005).
+const MAX_PAGE_ATTEMPTS_PER_VIOLATION = 3;
+
 export async function getPdfScreenshots(
   pdfFilePath: string,
   items: TransformedRuleObject['items'],
@@ -136,6 +140,7 @@ export async function getPdfScreenshots(
     return Number.isFinite(v) && v >= 0 ? v : 500;
   })();
   let maxScreenshotsLogged = false;
+  const nextFileIndex = new Map<string, number>();
 
   // iterate through each violation
   for (let i = 0; i < newItems.length; i++) {
@@ -166,7 +171,10 @@ export async function getPdfScreenshots(
       const bbox: IBboxLocation = { location: context };
       const bboxMap = buildBboxMap([bbox], structureTree);
 
-      for (const [pageNum, bboxList] of Object.entries(bboxMap)) {
+      const pageEntries = Object.entries(bboxMap)
+        .reverse()
+        .slice(0, MAX_PAGE_ATTEMPTS_PER_VIOLATION);
+      for (const [pageNum, bboxList] of pageEntries) {
         const page = await pdf.getPage(parseInt(pageNum, 10));
 
         // an array of length 1, containing location of current violation
@@ -239,14 +247,17 @@ export async function getPdfScreenshots(
           origCanvas,
           screenshotPath,
           viewport,
+          nextFileIndex,
         )(bboxesWithCoords[0]);
 
+        page.cleanup();
+        if (finalScreenshotPath || pageNum === pageEntries[0][0]) {
+          newItems[i].page = parseInt(pageNum, 10);
+        }
         if (finalScreenshotPath) {
           newItems[i].screenshotPath = path.join('elemScreenshots', 'pdf', finalScreenshotPath);
+          break;
         }
-        newItems[i].page = parseInt(pageNum, 10);
-
-        page.cleanup();
       }
     } catch (e) {
       consoleLogger.warn(
@@ -263,6 +274,13 @@ export async function getPdfScreenshots(
     delete pageCanvasCache[key];
   }
 
+  // Release the parsed document and its worker-side state (01a25ace-asgard-0002).
+  try {
+    await loadingTask.destroy();
+  } catch {
+    // ignore cleanup errors
+  }
+
   return newItems;
 }
 
@@ -274,7 +292,12 @@ const MAX_CROP_DIMENSION = 8192;
 const isFinitePositive = (n: unknown): n is number =>
   typeof n === 'number' && Number.isFinite(n) && n > 0;
 
-const annotateAndSave = (origCanvas: Canvas, screenshotPath: string, viewport: ViewportSize) => {
+const annotateAndSave = (
+  origCanvas: Canvas,
+  screenshotPath: string,
+  viewport: ViewportSize,
+  nextFileIndex: Map<string, number>,
+) => {
   return ({ location }) => {
     try {
       if (!Array.isArray(location) || location.length < 4 || !location.every(n => typeof n === 'number' && Number.isFinite(n))) {
@@ -331,19 +354,25 @@ const annotateAndSave = (origCanvas: Canvas, screenshotPath: string, viewport: V
       const croppedImage = croppedCanvas.toBuffer('image/png');
 
       // save image
-      let counter = 0;
+      // An in-memory index per prefix keeps each write O(1); 'wx' still steps
+      // past files left by an earlier run instead of overwriting them.
+      let counter = nextFileIndex.get(screenshotPath) ?? 0;
       let indexedScreenshotPath = `${screenshotPath}-${counter}.png`;
-      let fileExists = fs.existsSync(indexedScreenshotPath);
-      while (fileExists) {
-        counter++;
-        indexedScreenshotPath = `${screenshotPath}-${counter}.png`;
-        fileExists = fs.existsSync(indexedScreenshotPath);
-      }
       try {
-        fs.writeFileSync(indexedScreenshotPath, croppedImage);
+        for (;;) {
+          try {
+            fs.writeFileSync(indexedScreenshotPath, croppedImage, { flag: 'wx' });
+            break;
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') throw err;
+            counter++;
+            indexedScreenshotPath = `${screenshotPath}-${counter}.png`;
+          }
+        }
       } catch (e) {
         consoleLogger.error('Error in writing screenshot:', e);
       }
+      nextFileIndex.set(screenshotPath, counter + 1);
 
       canvasFactory.destroy({ canvas: croppedCanvas, context: croppedCtx });
       canvasFactory.destroy({ canvas: highlightCanvas, context: highlightCtx });
@@ -920,19 +949,40 @@ export const getBboxPage = (bbox, structure) => {
   }
 };
 
-export const getPageFromContext = async (context: string, pdfFilePath: string): Promise<number> => {
+// Parses the PDF once and returns its structure tree, so callers resolve many
+// check contexts without re-parsing the file per check. The document is always
+// destroyed (01a25ace-asgard-0002). Returns null when it cannot be parsed.
+export const loadStructureTree = async (pdfFilePath: string) => {
+  const loadingTask = getDocument({
+    url: pdfFilePath,
+    standardFontDataUrl: path.join(dirname, '../../node_modules/pdfjs-dist/standard_fonts/'),
+    disableFontFace: true,
+    verbosity: 0,
+  });
   try {
-    const loadingTask = getDocument({
-      url: pdfFilePath,
-      standardFontDataUrl: path.join(dirname, '../../node_modules/pdfjs-dist/standard_fonts/'),
-      disableFontFace: true,
-      verbosity: 0,
-    });
     const pdf = await loadingTask.promise;
-    const structureTree = await pdf._pdfInfo.structureTree;
+    return (await pdf._pdfInfo.structureTree) ?? null;
+  } catch {
+    return null;
+  } finally {
+    try {
+      await loadingTask.destroy();
+    } catch {
+      // ignore cleanup errors
+    }
+  }
+};
 
-    const page = getBboxPage({ location: context }, structureTree);
-    return page;
+export const getPageFromContext = async (
+  context: string,
+  pdfFilePath: string,
+  cachedTree?: any,
+): Promise<number> => {
+  try {
+    // undefined = not supplied; null = the single load failed or has no tree
+    const structureTree =
+      cachedTree !== undefined ? cachedTree : await loadStructureTree(pdfFilePath);
+    return getBboxPage({ location: context }, structureTree);
   } catch {
     // Error handling
   }

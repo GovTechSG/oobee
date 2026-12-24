@@ -1,13 +1,82 @@
 const ALLOWED_PROTOCOLS = new Set(['http:', 'https:']);
 
+// Sub-resource checks share one lookup per origin for a short window, so a
+// page with hundreds of assets does not issue hundreds of DNS lookups. Keep
+// it short: a longer memo would let a host rebind inward unnoticed.
+// This route guard is only a pre-filter: Chromium resolves the name again when
+// it connects. DNS rebinding is stopped by the egress proxy (egressProxy.ts),
+// which every browser that runs this guard is launched through
+// (01a26360-asgard-0001; pinned by tests/asgard01a26360.test.mjs).
+const SUBRESOURCE_MEMO_MS = 1000;
+export const createSubresourceGuard = (
+  refuse: (url: string, opts: { subresource: true }) => boolean | Promise<boolean>,
+) => {
+  const verdicts = new Map<string, { at: number; refused: Promise<boolean> }>();
+  const isRefusedSubresource = (target: URL): Promise<boolean> => {
+    const key = `${target.protocol}//${target.host}`;
+    const now = Date.now();
+    const hit = verdicts.get(key);
+    if (hit && now - hit.at < SUBRESOURCE_MEMO_MS) return hit.refused;
+    const entry = { at: Infinity, refused: null as Promise<boolean> };
+    entry.refused = Promise.resolve(refuse(target.href, { subresource: true })).finally(() => {
+      entry.at = Date.now();
+    });
+    verdicts.set(key, entry);
+    const { refused } = entry;
+    if (verdicts.size > 512) {
+      verdicts.forEach((v, k) => {
+        if (now - v.at >= SUBRESOURCE_MEMO_MS) verdicts.delete(k);
+      });
+    }
+    return refused;
+  };
+  // True when an http(s) sub-resource request must be aborted.
+  return async (requestUrl: string): Promise<boolean> => {
+    const sub = new URL(requestUrl);
+    return (sub.protocol === 'http:' || sub.protocol === 'https:') && isRefusedSubresource(sub);
+  };
+};
+
 export function addUrlGuardScript(context, opts = {}) {
-  const { fallbackUrl, allowChromeErrors }: any = opts;
+  // refuseNavigation(url, { subresource }): egress policy for http(s)
+  // navigations in any frame (location =, forms, iframes, the crawler's own)
+  // and for sub-resource requests, which pass { subresource: true }.
+  const { fallbackUrl, allowChromeErrors, refuseNavigation }: any = opts;
 
   const allowedProtocols = allowChromeErrors
     ? new Set([...ALLOWED_PROTOCOLS, 'chrome-error:'])
     : ALLOWED_PROTOCOLS;
 
   const lastAllowedUrlByPage = new WeakMap();
+  // Last restore target used after a refused-host landing. If restoring to it
+  // lands on a refused host again (e.g. the entry itself redirects), go to
+  // about:blank instead of looping.
+  const refusedRestoreByPage = new WeakMap();
+
+  // For file:// scan entries we permit navigation to exactly the entry URL (self-loops
+  // during restoration), but block navigation to any other file:// URL — this prevents a
+  // hostile local HTML file from redirecting the driven browser to e.g. file:///etc/passwd
+  // and exfiltrating its contents from the same file:// origin.
+  let entryFileUrl: string | undefined;
+  try {
+    if (fallbackUrl) {
+      const fbObj = new URL(String(fallbackUrl));
+      if (fbObj.protocol === 'file:') entryFileUrl = fbObj.href;
+    }
+  } catch {
+    // fallbackUrl not parseable; entryFileUrl stays undefined
+  }
+
+  const isRefusedSubresource = refuseNavigation ? createSubresourceGuard(refuseNavigation) : null;
+
+  // file:// sub-resources (script/img/link/media) are confined to the entry
+  // file's own directory tree, so a hostile local HTML file cannot load or probe
+  // other local files and report the result to a public host
+  // (01a26056-asgard-0003). Without a file entry, no file: sub-resource is
+  // allowed. Encoded separators are refused so `%2e%2e%2f` cannot climb out.
+  const entryDirUrl = entryFileUrl ? entryFileUrl.slice(0, entryFileUrl.lastIndexOf('/') + 1) : undefined;
+  const isRefusedFileSubresource = (sub: URL): boolean =>
+    !entryDirUrl || !sub.href.startsWith(entryDirUrl) || /%(2e|2f|5c)/i.test(sub.pathname);
 
   // Block navigation requests to non-http(s) schemes BEFORE they are dispatched.
   // The framenavigated listener below is a fallback for in-page navigations
@@ -22,11 +91,34 @@ export function addUrlGuardScript(context, opts = {}) {
     .route('**/*', async (route, request) => {
       try {
         if (!request.isNavigationRequest()) {
+          const subUrl = new URL(request.url());
+          if (subUrl.protocol === 'file:' && isRefusedFileSubresource(subUrl)) {
+            await route.abort('blockedbyclient');
+            return;
+          }
+          // fetch/XHR/img/script requests get the same egress policy; without
+          // this a page could reach internal or metadata hosts directly.
+          if (isRefusedSubresource && (await isRefusedSubresource(request.url()))) {
+            await route.abort('blockedbyclient');
+            return;
+          }
           await route.fallback();
           return;
         }
         const target = new URL(request.url());
+        if (entryFileUrl && target.href === entryFileUrl) {
+          await route.fallback();
+          return;
+        }
         if (!allowedProtocols.has(target.protocol)) {
+          await route.abort('blockedbyclient');
+          return;
+        }
+        if (
+          refuseNavigation &&
+          (target.protocol === 'http:' || target.protocol === 'https:') &&
+          (await refuseNavigation(target.href))
+        ) {
           await route.abort('blockedbyclient');
           return;
         }
@@ -39,18 +131,31 @@ export function addUrlGuardScript(context, opts = {}) {
       // context may have closed before route setup; safe to ignore
     });
 
-  // For file:// scan entries we permit navigation to exactly the entry URL (self-loops
-  // during restoration), but block navigation to any other file:// URL — this prevents a
-  // hostile local HTML file from redirecting the driven browser to e.g. file:///etc/passwd
-  // and exfiltrating its contents from the same file:// origin.
-  let entryFileUrl: string | undefined;
-  try {
-    if (fallbackUrl) {
-      const fbObj = new URL(String(fallbackUrl));
-      if (fbObj.protocol === 'file:') entryFileUrl = fbObj.href;
-    }
-  } catch {
-    // fallbackUrl not parseable; entryFileUrl stays undefined
+  // WebSockets never reach context.route, so apply the sub-resource policy here.
+  if (isRefusedSubresource && typeof context.routeWebSocket === 'function') {
+    Promise.resolve(
+      context.routeWebSocket(
+        () => true,
+        async ws => {
+          let refused = true;
+          try {
+            const target = new URL(ws.url());
+            if (target.protocol === 'ws:') target.protocol = 'http:';
+            else if (target.protocol === 'wss:') target.protocol = 'https:';
+            refused = await isRefusedSubresource(target.href);
+          } catch {
+            refused = true;
+          }
+          if (refused) {
+            await ws.close().catch(() => {});
+            return;
+          }
+          ws.connectToServer();
+        },
+      ),
+    ).catch(() => {
+      // context may have closed before route setup; safe to ignore
+    });
   }
 
   const attachGuardsToPage = page => {
@@ -281,7 +386,37 @@ export function addUrlGuardScript(context, opts = {}) {
       }
 
       if (allowedProtocols.has(urlObj.protocol)) {
-        if (isMainFrame) lastAllowedUrlByPage.set(page, urlObj.toString());
+        // The route check above sees only the first request of a navigation:
+        // redirect hops and a DNS answer that changed since our lookup get
+        // past it, so re-check the URL the frame actually loaded.
+        if (
+          refuseNavigation &&
+          (urlObj.protocol === 'http:' || urlObj.protocol === 'https:') &&
+          (await Promise.resolve(refuseNavigation(urlObj.href)).catch(() => true))
+        ) {
+          if (isMainFrame) {
+            const safe = String(lastAllowedUrlByPage.get(page) || fallbackUrl || 'about:blank');
+            if (refusedRestoreByPage.get(page) === safe) {
+              lastAllowedUrlByPage.set(page, 'about:blank');
+            }
+            refusedRestoreByPage.set(page, String(lastAllowedUrlByPage.get(page) || safe));
+            await restoreToSafeUrl(page, urlStr);
+            return;
+          }
+          try {
+            const frameHandle = await frame.frameElement();
+            await frameHandle.evaluate((el: HTMLIFrameElement) => {
+              el.src = 'about:blank';
+            });
+          } catch {
+            // frame may already be detached
+          }
+          return;
+        }
+        if (isMainFrame) {
+          refusedRestoreByPage.delete(page);
+          lastAllowedUrlByPage.set(page, urlObj.toString());
+        }
         return;
       }
 

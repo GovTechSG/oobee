@@ -224,7 +224,7 @@
   }
 
   function createHtmlElementAccordion(htmlElement, items, index, category, ruleInCategory, isCustomFlow) {
-    const accordionId = `${ruleInCategory.rule}-${category}-html-${index}`;
+    const accordionId = `${toSafeDomId(ruleInCategory.rule)}-${category}-html-${index}`;
     const itemsCount = items.length;
 
     // 'No HTML element' is an internal grouping sentinel; only the displayed text is translated.
@@ -314,9 +314,9 @@
 
     async function renderItem(itemIndex) {
       const item = items[itemIndex];
-      const accordionAIId = `${ruleInCategory.rule}-${category}-accordion-AI-html-${index}-${itemIndex}`;
-      const buttonAIId = `${ruleInCategory.rule}-${category}-button-AI-html-${index}-${itemIndex}`;
-      const errorAIId = `${ruleInCategory.rule}-${category}-error-AI-html-${index}-${itemIndex}`;
+      const accordionAIId = `${toSafeDomId(ruleInCategory.rule)}-${category}-accordion-AI-html-${index}-${itemIndex}`;
+      const buttonAIId = `${toSafeDomId(ruleInCategory.rule)}-${category}-button-AI-html-${index}-${itemIndex}`;
+      const errorAIId = `${toSafeDomId(ruleInCategory.rule)}-${category}-error-AI-html-${index}-${itemIndex}`;
 
       const isPurpleAiRule = oobeeAiRules.includes(ruleInCategory.rule);
       let oobeeAiQueryLabel;
@@ -415,7 +415,7 @@
   }
 
   function createPageAccordion(page, index, category, ruleInCategory, isCustomFlow) {
-    const accordionId = `${ruleInCategory.rule}-${category}-page-${index}`;
+    const accordionId = `${toSafeDomId(ruleInCategory.rule)}-${category}-page-${index}`;
 
     // When htmlGroups is present, the accordian is expandable
     const normalMode = ruleInCategory.htmlGroups;

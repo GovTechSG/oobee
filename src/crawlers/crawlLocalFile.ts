@@ -12,15 +12,18 @@ import constants, {
 } from '../constants/constants.js';
 import { ViewportSettingsClass } from '../combine.js';
 import {
-  getPlaywrightLaunchOptions,
+  getEgressLaunchOptions,
   isFilePath,
   convertLocalFileToPath,
   convertPathToLocalFile,
   launchPersistentSafeContext,
   waitForPageLoaded,
+  isRefusedNavigation,
+  isRefusedRedirectTarget,
 } from '../constants/common.js';
+import { addUrlGuardScript } from './guards/urlGuard.js';
 import { runPdfScan, mapPdfScanResults, doPdfScreenshots } from './pdfScanFunc.js';
-import { guiInfoLog } from '../logs.js';
+import { consoleLogger, guiInfoLog } from '../logs.js';
 import crawlSitemap from './crawlSitemap.js';
 import { getPdfStoragePath, getStoragePath, register } from '../utils.js';
 import { capturePageData } from './pageCapture.js';
@@ -160,7 +163,7 @@ export const crawlLocalFile = async ({
       effectiveUserDataDirectory,
       {
         headless: process.env.CRAWLEE_HEADLESS === '1',
-        ...getPlaywrightLaunchOptions(browser),
+        ...(await getEgressLaunchOptions(browser, false)),
         ...playwrightDeviceDetailsObject,
         ...(process.env.OOBEE_DISABLE_BROWSER_DOWNLOAD && { acceptDownloads: false }),
       },
@@ -177,10 +180,45 @@ export const crawlLocalFile = async ({
           }, scanDuration * 1000)
         : null;
 
-    const page = await browserContext.newPage();
     url = convertPathToLocalFile(url);
+    const entryFileUrl = url;
+    // The scanned HTML is untrusted, so it gets the same navigation egress
+    // policy as the other crawlers. A file:// entry is not internal, so
+    // metadata and internal hosts are both refused.
+    // allowChromeErrors: an aborted meta refresh commits an error page;
+    // restoring the entry would re-run the refresh and loop forever.
+    let refusedTarget: string | null = null;
+    addUrlGuardScript(browserContext, {
+      fallbackUrl: entryFileUrl,
+      allowChromeErrors: true,
+      refuseNavigation: async (target: string, opts?: { subresource?: boolean }) => {
+        const refused = await isRefusedRedirectTarget(entryFileUrl, target);
+        // A blocked asset does not move the page, so only navigations exclude it.
+        if (refused && !opts?.subresource) refusedTarget ||= target;
+        return refused;
+      },
+    });
+    const refuseIfMoved = async (resp: any): Promise<boolean> => {
+      const refusedAt =
+        refusedTarget || (await isRefusedNavigation(entryFileUrl, resp, page.url()));
+      if (!refusedAt) return false;
+      consoleLogger.warn(`Refusing content from internal address ${refusedAt} (${entryFileUrl})`);
+      if (timeoutId) clearTimeout(timeoutId);
+      urlsCrawled.userExcluded.push({
+        url: entryFileUrl,
+        pageTitle: entryFileUrl,
+        actualUrl: entryFileUrl,
+        metadata: STATUS_CODE_METADATA[1],
+        httpStatusCode: 1,
+      });
+      await browserContext.close().catch(() => {});
+      return true;
+    };
+
+    const page = await browserContext.newPage();
     const response = await page.goto(url);
     await waitForPageLoaded(page);
+    if (await refuseIfMoved(response)) return { urlsCrawled, durationExceeded };
 
     if (shouldAbort) {
       console.warn('Scan aborted due to timeout before page scan.');
@@ -190,6 +228,9 @@ export const crawlLocalFile = async ({
     }
 
     const results = await runAxeScript({ includeScreenshots, page, randomToken, ruleset });
+
+    // The page may have navigated while axe was running.
+    if (await refuseIfMoved(null)) return { urlsCrawled, durationExceeded };
 
     const actualUrl = page.url() || request.loadedUrl || url;
 
