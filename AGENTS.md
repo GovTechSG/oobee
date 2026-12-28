@@ -108,8 +108,27 @@ report tools. Update these references when behaviour or source paths change.
   Write history atomically with page progress. Unchanged retained successes need
   no duplicate history row. Backups carry the history; a hard-crashed attempt
   retains only published work and is marked interrupted on the next resume,
-  without inventing a finish time. Export `resumeScanHistory` in `scanData.json`
-  and embedded report data, never `scanItems.json`; untracked scans omit it.
+  without inventing a finish time. Export only attempt summaries in
+  `scanData.json` under `resumeScanHistory`, with cumulative A/AA `wcagScore`
+  (null until a page succeeds) and distinct new criteria per category.
+  Put per-URL `pageOutcomes` in `scanHistory.json` keyed by `attemptNumber`.
+  Keep full outcomes out of HTML. Derive `scanWcagDiscoveriesByAttempt.json` from successful
+  pages' first discoveries, grouped by attempt, category and criterion. Reference
+  zero-based indexes in that report's `scanData.pagesScanned`. Keep the attempt
+  number even when no categories have new criteria. Embed only these discoveries
+  as `scanWcagDiscoveriesByAttemptRaw` for lazy offline access via `window.loadScanHistory()`.
+  Apply normal JSON retention to both files. Rebuild indexes on regeneration.
+  Keep history out of `scanItems.json`, untracked scans and independent multi-scan
+  merges. Preserve optional details on single-report regeneration and previews.
+  Derive sorted, distinct criterion tags for scanned page outcomes during reporting
+  from accepted findings. Track `wcagMustFix`, `wcagGoodToFix`, `wcagNeedsReview`
+  and `wcagPassedChecks` independently, with corresponding `newWcagMustFix`,
+  `newWcagGoodToFix`, `newWcagNeedsReview` and `newWcagPassedChecks`.
+  Compare each category only against earlier attempts across all URLs.
+  Every affected URL in the first attempt to
+  detect a criterion in that category lists it as new, regardless of processing
+  order. Keep temporary tag sets page-local. Preserve the report-wide
+  `wcagViolations` aggregate, existing A/AA and AAA scoring and checkpoint files.
   Keep format versions at 1 during development and use fresh scans after adding
   these tables. Reject incomplete history schemas; do not migrate older checkpoints.
 - Record pending URLs only after queue acceptance. With tracking enabled, await
@@ -814,6 +833,8 @@ The rules below describe Intelligent scans without checkpoints. Checkpoint-enabl
 ├── summary.html → summary.pdf  # PDF summary (HTML deleted after conversion)
 ├── report.csv              # Issue-level CSV
 ├── scanData.json           # Scan metadata (site, dates, type, sitemap info)
+├── scanHistory.json        # Full per-attempt page outcomes (checkpoint scans)
+├── scanWcagDiscoveriesByAttempt.json # First discoveries by scanned page index (checkpoint scans)
 ├── scanItems.json          # All issues grouped by severity
 ├── scanItemsSummary.json   # Summary counts
 ├── scanIssuesSummary.json  # Issues without page details

@@ -1,10 +1,13 @@
-import { ScreenshotRootDirectory, PageCaptureRootDirectory, ReportCheckpointAssetsDirectory } from './constants/scanCapturePaths.js';
-/* eslint-disable consistent-return */
 /* eslint-disable no-console */
 import fs, { ensureDirSync } from 'fs-extra';
-import printMessage from './printMessage.js';
 import path from 'path';
 import { Dataset, RequestQueue, Configuration } from 'crawlee';
+import printMessage from './printMessage.js';
+import {
+  ScreenshotRootDirectory,
+  PageCaptureRootDirectory,
+  ReportCheckpointAssetsDirectory,
+} from './constants/scanCapturePaths.js';
 import constants, {
   ScannerTypes,
   WCAGclauses,
@@ -13,6 +16,7 @@ import constants, {
 import { getWcagClauses, getItemTypeDescription, getLanguage, getRuleTexts } from './i18n/index.js';
 
 import {
+  type IssueCategory,
   createScreenshotsFolder,
   getStoragePath,
   getVersion,
@@ -42,10 +46,25 @@ import { compressJsonFileStreaming } from './mergeAxeResults/jsonArtifacts.js';
 import { writeHTML, writeReportArtifacts } from './mergeAxeResults/reportArtifacts.js';
 import populateScanPagesDetail from './mergeAxeResults/scanPages.js';
 import sendWcagBreakdownToSentry from './mergeAxeResults/sentryTelemetry.js';
-import type { AllIssues, PageInfo, RuleInfo } from './mergeAxeResults/types.js';
+import type {
+  AllIssues,
+  PageInfo,
+  RuleInfo,
+  ScanHistoryDetails,
+  ScanHistorySummary,
+} from './mergeAxeResults/types.js';
+import type { CheckpointScanHistory } from './resume/checkpointScanAttemptHistory.js';
 import type { CheckpointScanPageProgressTracker } from './resume/checkpointScanPageProgressTracker.js';
-import { collectIssueScreenshotPaths, copyIssueScreenshots, prefixReportScreenshotPaths } from './resume/pageCaptureFiles/checkpointIssueScreenshots.js';
-import { copyPageCaptures, getPageCapturePaths, prefixReportPageCapturePaths } from './resume/pageCaptureFiles/checkpointHtmlPageAndFullScreenshotCaptures.js';
+import {
+  collectIssueScreenshotPaths,
+  copyIssueScreenshots,
+  prefixReportScreenshotPaths,
+} from './resume/pageCaptureFiles/checkpointIssueScreenshots.js';
+import {
+  copyPageCaptures,
+  getPageCapturePaths,
+  prefixReportPageCapturePaths,
+} from './resume/pageCaptureFiles/checkpointHtmlPageAndFullScreenshotCaptures.js';
 import { writeManifest, type PageCaptureEntry } from './crawlers/pageCapture.js';
 
 export type {
@@ -110,7 +129,92 @@ const parseContentToJson = async (rPath: string) => {
 // Tracking WCAG occurrences
 const wcagOccurrencesMap = new Map<string, number>();
 
-const pushResults = async (pageResults, allIssues, isCustomFlow, itemsStore: ItemsStore) => {
+type PageWcagTags = {
+  wcagMustFix: string[];
+  wcagGoodToFix: string[];
+  wcagNeedsReview: string[];
+  wcagPassedChecks: string[];
+};
+
+function summarizeScanHistory(
+  history: CheckpointScanHistory,
+  byUrl: Map<string, PageWcagTags>,
+): ScanHistorySummary {
+  const summary: ScanHistorySummary = { attempts: [] };
+  const violations = new Set<string>();
+  const categories = [
+    ['wcagMustFix', 'newWcagMustFix', new Map<string, number>()],
+    ['wcagGoodToFix', 'newWcagGoodToFix', new Map<string, number>()],
+    ['wcagNeedsReview', 'newWcagNeedsReview', new Map<string, number>()],
+    ['wcagPassedChecks', 'newWcagPassedChecks', new Map<string, number>()],
+  ] as const;
+
+  for (const { pageOutcomes, ...attempt } of history.attempts) {
+    for (const page of pageOutcomes) {
+      if (page.status !== 'scanned') {
+        continue;
+      }
+
+      const tags = byUrl.get(page.url);
+      if (!tags) {
+        throw new Error(`Missing accepted findings for scanned URL ${page.url}`);
+      }
+
+      for (const [field, newField, firstAttempt] of categories) {
+        page[field] = tags[field];
+        // All pages in the first attempt to report this tag in this category get credit.
+        page[newField] = tags[field].filter(tag => {
+          if (!firstAttempt.has(tag)) {
+            firstAttempt.set(tag, attempt.attemptNumber);
+          }
+
+          return firstAttempt.get(tag) === attempt.attemptNumber;
+        });
+      }
+
+      for (const tag of tags.wcagMustFix) {
+        violations.add(tag);
+      }
+
+      for (const tag of tags.wcagGoodToFix) {
+        violations.add(tag);
+      }
+    }
+    const { totalWcagChecksAA, totalWcagViolationsAA } = getWcagPassPercentage(
+      [...violations],
+      false,
+    );
+
+    const entry: ScanHistorySummary['attempts'][number] = {
+      ...attempt,
+      wcagScore: attempt.pages.scanned
+        ? { passed: totalWcagChecksAA - totalWcagViolationsAA, total: totalWcagChecksAA }
+        : null,
+      newWcagMustFix: [],
+      newWcagGoodToFix: [],
+      newWcagNeedsReview: [],
+      newWcagPassedChecks: [],
+    };
+
+    for (const [, newField, firstAttempt] of categories) {
+      entry[newField] = [...firstAttempt.keys()]
+        .filter(tag => firstAttempt.get(tag) === attempt.attemptNumber)
+        .sort();
+    }
+
+    summary.attempts.push(entry);
+  }
+
+  return summary;
+}
+
+const pushResults = async (
+  pageResults,
+  allIssues,
+  isCustomFlow,
+  itemsStore: ItemsStore,
+  pageTags?: Record<IssueCategory, Set<string>>,
+) => {
   const { url, pageTitle, filePath } = pageResults;
 
   const totalIssuesInPage = new Set();
@@ -151,6 +255,14 @@ const pushResults = async (pageResults, allIssues, isCustomFlow, itemsStore: Ite
           totalItems: 0,
           pagesAffected: {},
         };
+      }
+
+      if (pageTags) {
+        for (const tag of conformance ?? []) {
+          if (/^wcag[0-9]{3,4}$/.test(tag)) {
+            pageTags[category].add(tag);
+          }
+        }
       }
 
       if (category !== 'passed' && category !== 'needsReview') {
@@ -363,7 +475,11 @@ export const createRuleIdJson = async (allIssues, itemsStore?: ItemsStore) => {
         allItems = rule.pagesAffected.flatMap(page => page.items || []);
       }
 
-      compiledRuleJson[category][rule.rule] = extractRuleAiData(rule.rule, rule.totalItems, allItems);
+      compiledRuleJson[category][rule.rule] = extractRuleAiData(
+        rule.rule,
+        rule.totalItems,
+        allItems,
+      );
     }
   }
 
@@ -380,7 +496,11 @@ export const createBasicFormHTMLSnippet = filteredResults => {
     if (filteredResults[category] && filteredResults[category].rules) {
       Object.entries(filteredResults[category].rules).forEach(
         ([ruleId, ruleVal]: [string, any]) => {
-          compiledRuleJson[category][ruleId] = extractRuleAiData(ruleId, ruleVal.totalItems, ruleVal.items);
+          compiledRuleJson[category][ruleId] = extractRuleAiData(
+            ruleId,
+            ruleVal.totalItems,
+            ruleVal.items,
+          );
         },
       );
     }
@@ -460,7 +580,9 @@ const generateArtifacts = async (
   generateJsonFiles = false,
   preferredBrowser?: string,
   checkpointProgressTracker?: CheckpointScanPageProgressTracker,
-  checkpointDirectory = checkpointProgressTracker ? path.dirname(checkpointProgressTracker.temporaryScanStateDirectory) : undefined,
+  checkpointDirectory = checkpointProgressTracker
+    ? path.dirname(checkpointProgressTracker.temporaryScanStateDirectory)
+    : undefined,
 ) => {
   consoleLogger.info('Generating report artifacts');
 
@@ -469,16 +591,14 @@ const generateArtifacts = async (
   const oobeeAppVersion = getVersion();
   const isCustomFlow = scanType === ScannerTypes.CUSTOM;
   const isInspectPresetScan = resolveInspectPresetScanEnabled();
-  const resumeScanHistory = checkpointProgressTracker?.getScanAttemptHistory();
+  let scanHistory: ScanHistoryDetails | undefined;
   const lang = getLanguage();
   const ruleTexts = getRuleTexts(lang);
   const localisedItemTypeDescription = getItemTypeDescription(lang);
   const inspectPresetMetadata = resolveInspectPresetMetadata();
   const reportMetadataOverrides = resolveReportMetadataOverrides();
   const resolvedUrlScanned =
-    reportMetadataOverrides.pageUrl ||
-    inspectPresetMetadata?.siteUrl ||
-    urlScanned;
+    reportMetadataOverrides.pageUrl || inspectPresetMetadata?.siteUrl || urlScanned;
   const resolvedSiteName =
     reportMetadataOverrides.pageTitle ||
     (() => {
@@ -505,10 +625,10 @@ const generateArtifacts = async (
     ...(checkpointProgressTracker && {
       activeScanDurationMs: checkpointProgressTracker.getActiveScanDurationMs(),
     }),
-    ...(resumeScanHistory && { resumeScanHistory }),
     urlScanned: resolvedUrlScanned,
     scanType,
-    totalLinksFetchedFromSitemaps: constants.sitemapFetchedLinks?.totalLinksFetchedFromSitemaps ?? 0,
+    totalLinksFetchedFromSitemaps:
+      constants.sitemapFetchedLinks?.totalLinksFetchedFromSitemaps ?? 0,
     fetchedSitemaps: constants.sitemapFetchedLinks?.fetchedSitemaps ?? [],
     deviceChosen: scanDetails.deviceChosen || 'Desktop',
     formatAboutStartTime,
@@ -590,6 +710,14 @@ const generateArtifacts = async (
     // per-page copy in Crawlee's dataset. Never include unreferenced findings.
     try {
       const checkpointPages = checkpointProgressTracker.getPages();
+      const tagsByUrl = new Map<string, PageWcagTags>();
+      // Share tag strings across separately parsed findings and retain only sorted arrays.
+      const sharedTags = new Map<string, string>();
+      const sortedTags = (tags: Set<string>) =>
+        Array.from(tags, tag => {
+          if (!sharedTags.has(tag)) sharedTags.set(tag, tag);
+          return sharedTags.get(tag);
+        }).sort();
       const pagesNotScannedByUrl = new Map(pagesNotScanned.map(page => [page.url, page]));
 
       // Keep saved failures/exclusions from earlier attempts, while removing
@@ -617,13 +745,18 @@ const generateArtifacts = async (
       for (const page of checkpointPages.filter(page => page.status === 'scanned')) {
         const { findings, pageCapture } = await checkpointProgressTracker.readSavedPageResult(page);
         if (pageCapture) pageCaptures.push(pageCapture);
-        if (pageCapture) getPageCapturePaths(pageCapture).forEach(file => retainedReportAssetFiles.add(file));
+        if (pageCapture)
+          getPageCapturePaths(pageCapture).forEach(file => retainedReportAssetFiles.add(file));
         for (const screenshotPath of collectIssueScreenshotPaths(findings)) {
           issueScreenshotPaths.add(screenshotPath);
           retainedReportAssetFiles.add(screenshotPath);
         }
         prefixReportScreenshotPaths(findings, ReportCheckpointAssetsDirectory);
 
+        const mustFix = new Set<string>();
+        const goodToFix = new Set<string>();
+        const needsReview = new Set<string>();
+        const passed = new Set<string>();
         await pushResults(
           {
             ...findings,
@@ -633,8 +766,23 @@ const generateArtifacts = async (
           allIssues,
           isCustomFlow,
           itemsStore,
+          { mustFix, goodToFix, needsReview, passed },
         );
+        tagsByUrl.set(page.url, {
+          wcagMustFix: sortedTags(mustFix),
+          wcagGoodToFix: sortedTags(goodToFix),
+          wcagNeedsReview: sortedTags(needsReview),
+          wcagPassedChecks: sortedTags(passed),
+        });
       }
+      const history = checkpointProgressTracker.getScanAttemptHistory();
+      allIssues.resumeScanHistory = summarizeScanHistory(history, tagsByUrl);
+      scanHistory = {
+        attempts: history.attempts.map(({ attemptNumber, pageOutcomes }) => ({
+          attemptNumber,
+          pageOutcomes,
+        })),
+      };
 
       const reportCaptureDirectory = path.join(storagePath, ReportCheckpointAssetsDirectory);
       await copyIssueScreenshots(
@@ -642,13 +790,20 @@ const generateArtifacts = async (
         reportCaptureDirectory,
         issueScreenshotPaths,
       );
-      await copyPageCaptures(checkpointProgressTracker.sharedAssetsDirectory, reportCaptureDirectory, pageCaptures);
+      await copyPageCaptures(
+        checkpointProgressTracker.sharedAssetsDirectory,
+        reportCaptureDirectory,
+        pageCaptures,
+      );
       await writeManifest(
         randomToken,
-        pageCaptures.map(entry => prefixReportPageCapturePaths(entry, ReportCheckpointAssetsDirectory)),
+        pageCaptures.map(entry =>
+          prefixReportPageCapturePaths(entry, ReportCheckpointAssetsDirectory),
+        ),
         reportCaptureDirectory,
       );
-      if (pageCaptures.length) retainedReportAssetFiles.add(`${PageCaptureRootDirectory}/domManifest.json`);
+      if (pageCaptures.length)
+        retainedReportAssetFiles.add(`${PageCaptureRootDirectory}/domManifest.json`);
     } catch (error) {
       await itemsStore.cleanup();
       throw error;
@@ -677,11 +832,13 @@ const generateArtifacts = async (
   const checkpointScanActiveDurationMs = allIssues.activeScanDurationMs;
   const hasCheckpointScanActiveDuration = checkpointScanActiveDurationMs !== undefined;
 
-  const scanWithoutResumeElapsedDurationMs = new Date(allIssues.endTime).getTime() - new Date(allIssues.startTime).getTime();
+  const scanWithoutResumeElapsedDurationMs =
+    new Date(allIssues.endTime).getTime() - new Date(allIssues.startTime).getTime();
 
-  const elapsedSeconds = (
-    hasCheckpointScanActiveDuration ? checkpointScanActiveDurationMs : scanWithoutResumeElapsedDurationMs
-  ) / 1000;
+  const elapsedSeconds =
+    (hasCheckpointScanActiveDuration
+      ? checkpointScanActiveDurationMs
+      : scanWithoutResumeElapsedDurationMs) / 1000;
 
   const scanDurationMessage = hasCheckpointScanActiveDuration
     ? `Total active scan time: ${formatScanDuration(checkpointScanActiveDurationMs)}`
@@ -793,6 +950,7 @@ const generateArtifacts = async (
 
   await writeReportArtifacts({
     allIssues,
+    scanHistory,
     storagePath,
     itemsStore,
     randomToken,
@@ -874,10 +1032,16 @@ const generateArtifacts = async (
   try {
     await fs.ensureDir(storagePath);
 
-    await zipResults(constants.cliZipFileName, storagePath, checkpointDirectory,
-      checkpointProgressTracker ? {
-        reportAssetFiles: retainedReportAssetFiles,
-      } : undefined);
+    await zipResults(
+      constants.cliZipFileName,
+      storagePath,
+      checkpointDirectory,
+      checkpointProgressTracker
+        ? {
+            reportAssetFiles: retainedReportAssetFiles,
+          }
+        : undefined,
+    );
 
     const messageToDisplay = [
       `Report of this run is at ${constants.cliZipFileName}`,

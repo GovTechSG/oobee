@@ -9,13 +9,17 @@ import {
 } from '../mergeAxeResults.js';
 import { buildHtmlGroups } from './itemReferences.js';
 import populateScanPagesDetail from './scanPages.js';
-import type { AllIssues, ItemsInfo, PageInfo, RuleInfo } from './types.js';
+import type { AllIssues, ItemsInfo, PageInfo, RuleInfo, ScanHistoryDetails } from './types.js';
 
 const categories = ['mustFix', 'goodToFix', 'needsReview', 'passed'] as const;
 type CategoryName = (typeof categories)[number];
 type JsonObject = Record<string, unknown>;
 
-export type ScanResultPair = { scanData: JsonObject; scanItems: JsonObject };
+export type ScanResultPair = {
+  scanData: JsonObject;
+  scanItems: JsonObject;
+  scanHistory?: ScanHistoryDetails;
+};
 
 export type MergeMetadata = {
   duplicatePolicy: 'latest-scan-end-time';
@@ -29,6 +33,7 @@ export type MergeMetadata = {
 };
 
 export type MergedScanResults = {
+  scanHistory?: ScanHistoryDetails;
   scanData: JsonObject & {
     startTime: string;
     endTime: string;
@@ -429,6 +434,8 @@ export async function mergeScanResults(
     items[category].totalRuleIssues = items[category].rules.length;
   }
   const metadata = structuredClone(latest.data) as Partial<AllIssues>;
+  // Independent scans have separate attempt sequences and WCAG baselines.
+  if (sources.length > 1) delete metadata.resumeScanHistory;
   const allIssues: AllIssues = {
     ...metadata,
     storagePath: '',
@@ -530,6 +537,9 @@ export async function mergeScanResults(
   } = allIssues;
 
   return {
+    ...(sources.length === 1 && metadata.resumeScanHistory && results[0].scanHistory
+      ? { scanHistory: results[0].scanHistory }
+      : {}),
     scanData: {
       ...scanData,
       startTime: allIssues.startTime.toISOString(),

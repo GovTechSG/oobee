@@ -53,14 +53,15 @@ function decodePayload(html, id) {
   return JSON.parse(gunzipSync(Buffer.from(match[1], 'base64')).toString('utf8'));
 }
 
-for (const [scanType, generateJsonFiles, trackProgress = false] of [
+for (const [scanType, generateJsonFiles, trackProgress = false, resumeBoth = false] of [
   [ScannerTypes.WEBSITE, true],
   [ScannerTypes.CUSTOM, true],
   [ScannerTypes.WEBSITE, false],
   [ScannerTypes.WEBSITE, true, true],
   [ScannerTypes.WEBSITE, false, true],
+  [ScannerTypes.WEBSITE, true, true, true],
 ]) {
-  test(`${scanType} reports preserve findings; retain JSON=${generateJsonFiles}; tracked=${trackProgress}`, async t => {
+  test(`${scanType} reports preserve findings; retain JSON=${generateJsonFiles}; tracked=${trackProgress}; resume both URLs=${resumeBoth}`, async t => {
     const directory = await fs.mkdtemp(path.join(root, 'report-'));
     const messages = [];
     t.mock.method(consoleLogger, 'info', message => { messages.push(message); return consoleLogger; });
@@ -120,7 +121,13 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
       ? await CheckpointScanPageProgressTracker.open('report-fixture', working, path.dirname(working))
       : undefined;
     t.after(() => progress?.close());
-    if (!trackProgress) await fs.mkdir(dataset, { recursive: true });
+    let clock = 0;
+    if (progress) {
+      t.mock.method(performance, 'now', () => clock);
+      progress.startScanTimer();
+    } else await fs.mkdir(dataset, { recursive: true });
+    const includeReview = trackProgress && generateJsonFiles;
+    const expectedItems = 4 + (trackProgress ? 2 : 0) + (includeReview ? 2 : 0);
     for (const [index, page] of pages.entries()) {
       const node = {
         html: '<img src="test.png">',
@@ -140,8 +147,23 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
               tags: ['wcag2a', 'wcag111'],
               nodes: [node],
             },
+            ...(trackProgress ? [{
+              id: 'color-contrast-enhanced',
+              help: 'Enhanced contrast',
+              helpUrl: 'https://example.test/enhanced-contrast',
+              tags: ['wcag2aaa', 'wcag146', 'wcag146'],
+              nodes: [{ ...node, html: '<p>Low contrast</p>', target: ['p'] }],
+            }] : []),
           ],
-          incomplete: [],
+          incomplete: includeReview ? [
+            {
+              id: 'color-contrast',
+              help: 'Check contrast',
+              helpUrl: 'https://example.test/contrast',
+              tags: ['wcag2aa', 'wcag143', 'wcag143', ...(index === 1 ? ['wcag311'] : [])],
+              nodes: [{ ...node, html: '<span>Check</span>', target: ['span'] }],
+            },
+          ] : [],
           passes: [
             {
               id: 'html-has-lang',
@@ -155,7 +177,17 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
         page.pageTitle,
       );
       if (progress) {
-        if (index === 1) progress.recordFailure(page.url, 503, 'Failure before recovery');
+        if (index === (resumeBoth ? 0 : 1)) {
+          progress.recordFailure(page.url, 503, 'Failure before recovery');
+          clock = 25 * 60_000;
+          progress.stopScanTimer();
+          progress.close();
+          progress = await CheckpointScanPageProgressTracker.open('report-fixture', working, path.dirname(working));
+          progress.startScanTimer();
+        }
+        // A pass on page one must not hide a violation on page two, or vice versa.
+        result.passed.rules['html-has-lang'].conformance.push('wcag311', index === 0 ? 'wcag2410' : 'wcag111');
+        if (index === 1) result.mustFix.rules['image-alt'].conformance.push('wcag111', 'wcag2410');
         const capture = await writePageCapture(working, page.actualUrl);
         const saved = await progress.saveFindings(page.url, page.actualUrl, 200, result, undefined, capture);
         progress.markScanned(saved);
@@ -183,10 +215,6 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
       progress.recordExclusion('https://example.test/policy-excluded', 0, 'Excluded by supplied pattern');
       progress.discover('https://example.test/pending');
       progress.beginAttempt('https://example.test/interrupted');
-      let clock = 0;
-      t.mock.method(performance, 'now', () => clock);
-      progress.startScanTimer();
-      clock = 25 * 60_000;
       progress.stopScanTimer();
       progress.close();
       progress = await CheckpointScanPageProgressTracker.open('report-fixture', working, path.dirname(working));
@@ -236,14 +264,85 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
     const html = await fs.readFile(path.join(directory, 'report.html'), 'utf8');
     const embeddedData = decodePayload(html, 'scanDataRaw');
     const embeddedItems = decodePayload(html, 'scanItemsRaw1');
+    assert.doesNotMatch(html, /scanHistoryRaw/);
+    const discoveries = trackProgress ? decodePayload(html, 'scanWcagDiscoveriesByAttemptRaw') : undefined;
+    let history;
     assert.equal(embeddedData.activeScanDurationMs, trackProgress ? 25 * 60_000 : undefined);
     if (trackProgress) {
-      assert.deepEqual(embeddedData.resumeScanHistory, progress.getScanAttemptHistory());
+      const expected = progress.getScanAttemptHistory();
+      const successes = expected.attempts.flatMap(attempt =>
+        attempt.pageOutcomes.filter(page => page.status === 'scanned'),
+      );
+      assert.deepEqual(successes.map(page => page.url), pages.map(page => page.url));
+      successes[0].wcagMustFix = ['wcag111'];
+      successes[0].newWcagMustFix = ['wcag111'];
+      successes[1].wcagMustFix = ['wcag111', 'wcag2410'];
+      successes[1].newWcagMustFix = resumeBoth ? ['wcag111', 'wcag2410'] : ['wcag2410'];
+      successes[0].wcagGoodToFix = ['wcag146'];
+      successes[0].newWcagGoodToFix = ['wcag146'];
+      successes[1].wcagGoodToFix = ['wcag146'];
+      successes[1].newWcagGoodToFix = resumeBoth ? ['wcag146'] : [];
+      successes[0].wcagPassedChecks = ['wcag2410', 'wcag311'];
+      successes[0].newWcagPassedChecks = ['wcag2410', 'wcag311'];
+      successes[1].wcagPassedChecks = ['wcag111', 'wcag311'];
+      successes[1].newWcagPassedChecks = resumeBoth ? ['wcag111', 'wcag311'] : ['wcag111'];
+      successes[0].wcagNeedsReview = includeReview ? ['wcag143'] : [];
+      successes[0].newWcagNeedsReview = includeReview ? ['wcag143'] : [];
+      successes[1].wcagNeedsReview = includeReview ? ['wcag143', 'wcag311'] : [];
+      successes[1].newWcagNeedsReview = includeReview ? (resumeBoth ? ['wcag143', 'wcag311'] : ['wcag311']) : [];
+      // AAA criteria remain in report-wide violations but do not reduce the A/AA score.
+      assert.deepEqual(embeddedData.wcagViolations, ['wcag111', 'wcag146', 'wcag2410']);
+      assert.equal(embeddedData.wcagPassPercentage.totalWcagViolationsAA, 2);
+      history = { attempts: expected.attempts.map(({ attemptNumber, pageOutcomes }) =>
+        ({ attemptNumber, pageOutcomes })) };
+      const both = [0, 1];
+      assert.deepEqual(discoveries.attempts, [
+        resumeBoth ? { attemptNumber: 1 } : {
+          attemptNumber: 1,
+          newWcagMustFix: { wcag111: [0] },
+          newWcagGoodToFix: { wcag146: [0] },
+          ...(includeReview && { newWcagNeedsReview: { wcag143: [0] } }),
+          newWcagPassedChecks: { wcag2410: [0], wcag311: [0] },
+        },
+        {
+          attemptNumber: 2,
+          newWcagMustFix: { ...(resumeBoth && { wcag111: both }), wcag2410: [1] },
+          ...(resumeBoth && { newWcagGoodToFix: { wcag146: both } }),
+          ...(includeReview && {
+            newWcagNeedsReview: { ...(resumeBoth && { wcag143: both }), wcag311: [1] },
+          }),
+          newWcagPassedChecks: { wcag111: [1], ...(resumeBoth && { wcag2410: [0], wcag311: both }) },
+        },
+      ]);
+      assert.equal(embeddedData.pagesScanned[discoveries.attempts[1].newWcagMustFix.wcag2410[0]].url, pages[1].url);
+      const summaries = embeddedData.resumeScanHistory.attempts;
+      assert.ok(summaries.every(attempt => !('pageOutcomes' in attempt)));
+      const total = embeddedData.wcagPassPercentage.totalWcagChecksAA;
+      assert.deepEqual(summaries[0].wcagScore, resumeBoth ? null : { passed: total - 1, total });
+      assert.deepEqual(summaries[1].wcagScore, { passed: total - 2, total });
+      assert.deepEqual(summaries[1].newWcagMustFix, successes[1].newWcagMustFix);
+      assert.deepEqual(summaries[1].newWcagGoodToFix, successes[1].newWcagGoodToFix);
+      assert.deepEqual(summaries[1].newWcagNeedsReview, successes[1].newWcagNeedsReview);
+      assert.deepEqual(summaries[1].newWcagPassedChecks,
+        resumeBoth ? ['wcag111', 'wcag2410', 'wcag311'] : ['wcag111']);
+      const loader = html.match(/<script>\s*(let scanHistoryPromise;[\s\S]*?)<\/script>/)[1];
+      let decodes = 0;
+      const context = {
+        window: {},
+        document: { getElementById: id => ({ textContent: id }) },
+        decodeUnzipParse: async id => { decodes++; return decodePayload(html, id); },
+      };
+      new Script(loader).runInNewContext(context);
+      assert.equal(decodes, 0);
+      assert.deepEqual(await context.window.loadScanHistory(), discoveries);
+      await context.window.loadScanHistory();
+      assert.equal(decodes, 1);
       assert.equal(embeddedData.resumeScanHistory.attempts[0].activeDurationMs, 25 * 60_000);
-      assert.equal(embeddedData.resumeScanHistory.attempts[0].pages.scanned, 2);
+      assert.equal(embeddedData.resumeScanHistory.attempts[1].pages.scanned, 2);
       assert.equal(embeddedItems.resumeScanHistory, undefined, 'Attempt history belongs to scanData, not accessibility findings');
     } else {
       assert.equal('resumeScanHistory' in embeddedData, false, 'Untracked reports do not include resume history');
+      assert.doesNotMatch(html, /scanWcagDiscoveriesByAttemptRaw|loadScanHistory/);
     }
     assert.doesNotMatch(html, /Total active scan time/);
     if (trackProgress) {
@@ -271,7 +370,7 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
       assert.deepEqual(embeddedData.scanPagesDetail.pagesNotScanned, embeddedData.pagesNotScanned);
       assert.equal(embeddedData.scanPagesDetail.pagesNotScannedCount, 5);
     }
-    assert.equal(embeddedData.totalItems, 4);
+    assert.equal(embeddedData.totalItems, expectedItems);
     assert.equal(embeddedItems.mustFix.totalItems, 2);
     assert.equal(embeddedItems.passed.totalItems, 2);
     assert.equal(
@@ -301,6 +400,10 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
     assert.ok((await fs.stat(path.join(directory, 'results.zip'))).size > 0);
     if (progress) {
       const archive = await JSZip.loadAsync(await fs.readFile(path.join(directory, 'results.zip')));
+      assert.equal(!!archive.file('scanHistory.json'), generateJsonFiles);
+      assert.equal(!!archive.file('scanHistory.json.gz.b64'), generateJsonFiles);
+      assert.equal(!!archive.file('scanWcagDiscoveriesByAttempt.json'), generateJsonFiles);
+      assert.equal(!!archive.file('scanWcagDiscoveriesByAttempt.json.gz.b64'), generateJsonFiles);
       assert.ok(!Object.keys(archive.files).some(file => file.includes('/findings/')));
       assert.deepEqual(Object.keys(archive.files).filter(file => /^checkpoints\/elemScreenshots\/html\/.*\.jpeg$/.test(file)), [`checkpoints/${issueScreenshotPath}`]);
       assert.deepEqual(await fs.readFile(path.join(directory, 'checkpoints', issueScreenshotPath)), issueScreenshot);
@@ -321,6 +424,10 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
       );
     }
     const files = await fs.readdir(directory);
+    assert.equal(files.includes('scanHistory.json'), trackProgress && generateJsonFiles);
+    assert.equal(files.includes('scanHistory.json.gz.b64'), trackProgress && generateJsonFiles);
+    assert.equal(files.includes('scanWcagDiscoveriesByAttempt.json'), trackProgress && generateJsonFiles);
+    assert.equal(files.includes('scanWcagDiscoveriesByAttempt.json.gz.b64'), trackProgress && generateJsonFiles);
     assert.ok(!files.includes('tmp-items'));
     assert.ok(!files.includes('summary.html'));
     assert.ok(!files.some(file => /partial|scanItems-light/.test(file)));
@@ -334,17 +441,31 @@ for (const [scanType, generateJsonFiles, trackProgress = false] of [
         const scanData = JSON.parse(
           await fs.readFile(path.join(directory, 'scanData.json'), 'utf8'),
         );
+        assert.deepEqual(scanData.resumeScanHistory, embeddedData.resumeScanHistory);
+        if (trackProgress) {
+          assert.deepEqual(JSON.parse(await fs.readFile(path.join(directory, 'scanHistory.json'), 'utf8')), history);
+          assert.deepEqual(JSON.parse(await fs.readFile(path.join(directory, 'scanWcagDiscoveriesByAttempt.json'), 'utf8')), discoveries);
+          const combined = await mergeScanResults([scanData, scanData].map(data =>
+            ({ scanData: data, scanItems: items, scanHistory: history })));
+          assert.equal(combined.scanData.resumeScanHistory, undefined);
+          assert.equal(combined.scanHistory, undefined);
+        }
         const merged = await mergeScanResults([{ scanData, scanItems: items }]);
-        assert.equal(merged.scanData.totalItems, 4);
+        assert.equal(merged.scanData.totalItems, expectedItems);
         assert.equal(merged.scanItems.passed.totalItems, 2);
         assert.equal(merged.scanData.mergeMetadata.passedCountsComplete, true);
         assert.equal(merged.scanData.mergeMetadata.passedDetailsComplete, false);
         const regenerated = await generateReports({
-          results: [{ scanData, scanItems: items }],
+          results: [{ scanData, scanItems: items, scanHistory: history }],
           outputDirectory: path.join(directory, 'regenerated'),
           preferredBrowser: 'chromium',
         });
         const regeneratedData = JSON.parse(await fs.readFile(regenerated.scanDataPath, 'utf8'));
+        if (trackProgress) {
+          assert.deepEqual(JSON.parse(await fs.readFile(regenerated.scanHistoryPath, 'utf8')), history);
+          assert.deepEqual(JSON.parse(await fs.readFile(regenerated.scanWcagDiscoveriesByAttemptPath, 'utf8')), discoveries);
+          assert.deepEqual(regeneratedData.resumeScanHistory, scanData.resumeScanHistory);
+        }
         assert.equal(regeneratedData.totalPagesScanned, scanData.totalPagesScanned);
         assert.equal(regeneratedData.totalItems, scanData.totalItems);
       }

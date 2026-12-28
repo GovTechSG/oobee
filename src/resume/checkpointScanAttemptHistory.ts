@@ -9,6 +9,15 @@ export type ScanAttemptPageOutcome = {
   reason: string | null;
   actualUrl: string | null;
   updatedAt: string;
+  // Derived from accepted findings only when writing reports.
+  wcagMustFix?: string[];
+  newWcagMustFix?: string[];
+  wcagGoodToFix?: string[];
+  newWcagGoodToFix?: string[];
+  wcagNeedsReview?: string[];
+  newWcagNeedsReview?: string[];
+  wcagPassedChecks?: string[];
+  newWcagPassedChecks?: string[];
 };
 
 export type CheckpointScanAttempt = {

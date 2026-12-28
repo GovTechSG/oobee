@@ -137,6 +137,28 @@ test('HTML-only template previews accept compact saved reports without launching
   }
 });
 
+test('HTML previews rebuild only WCAG discoveries from optional page history', async t => {
+  const { root, run } = await fixture(t, true);
+  const pair = createReportResults().results[0];
+  pair.scanData.resumeScanHistory = { attempts: [{ attemptNumber: 1 }] };
+  const input = path.join(root, 'tracked');
+  await writePair(input, pair);
+  const history = { attempts: [{ attemptNumber: 1, pageOutcomes: [
+    { url: pair.scanData.pagesScanned[1].url, status: 'scanned', newWcagMustFix: ['wcag111'] },
+    { url: pair.scanData.pagesScanned[0].url, status: 'scanned', newWcagMustFix: [] },
+    { url: 'https://example.test/failed', status: 'failed', httpStatus: 403 },
+  ] }] };
+  await fs.writeFile(path.join(input, 'scanHistory.json'), JSON.stringify(history));
+  const output = generated(run([input, '-o', 'preview', '--html-only']));
+  const html = await fs.readFile(output.htmlPath, 'utf8');
+  assert.doesNotMatch(html, /scanHistoryRaw/);
+  const encoded = html.match(/<script type="text\/plain" id="scanWcagDiscoveriesByAttemptRaw">([^<]*)<\/script>/)[1];
+  assert.deepEqual(JSON.parse(gunzipSync(Buffer.from(encoded, 'base64'))), {
+    attempts: [{ attemptNumber: 1, newWcagMustFix: { wcag111: [1] } }],
+  });
+  assert.deepEqual(await fs.readdir(output.outputDirectory), ['report.html']);
+});
+
 test('HTML previews preserve the saved Japanese report language and current reference maps', async t => {
   const { root, run } = await fixture(t, true);
   const pair = createReportResults().results[0];

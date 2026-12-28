@@ -12,8 +12,8 @@ Usage:
   npm run reports:regenerate-html-only -- <input> --output-dir <new-directory>
 
 Inputs:
-  A report directory containing scanData.json and scanItems.json, or
-  a JSON file containing { scanData, scanItems } or an array of those pairs.
+  A report directory containing scanData.json, scanItems.json and optional scanHistory.json, or
+  a JSON file containing { scanData, scanItems, scanHistory? } or an array of those pairs.
 
 Options:
   -o, --output-dir <directory>  Required fresh output directory
@@ -40,17 +40,28 @@ async function readJson(file: string): Promise<unknown> {
   }
 }
 
-async function readResultPairs(input: string): Promise<ScanResultPair[]> {
+async function readResultPairs(input: string, includeHistory: boolean): Promise<ScanResultPair[]> {
   if ((await stat(input)).isDirectory()) {
     const [scanData, scanItems] = await Promise.all([
       readJson(path.join(input, 'scanData.json')),
       readJson(path.join(input, 'scanItems.json')),
     ]);
 
+    const scanHistory =
+      includeHistory && scanData && typeof scanData === 'object' && 'resumeScanHistory' in scanData
+        ? await readJson(path.join(input, 'scanHistory.json')).catch(error => {
+            if (error.code !== 'ENOENT') {
+              throw error;
+            }
+
+            return undefined;
+          })
+        : undefined;
     return [
       {
         scanData,
         scanItems,
+        scanHistory,
       } as ScanResultPair,
     ];
   }
@@ -111,10 +122,13 @@ export async function runGenerateReports(
   }
 
   const inputs = positionals.map(input => path.resolve(input));
-  const results = (await Promise.all(inputs.map(readResultPairs))).flat();
+  const results = (
+    await Promise.all(inputs.map(input => readResultPairs(input, inputs.length === 1)))
+  ).flat();
 
   // Keep help/argument errors lightweight; load the report pipeline only after inputs are read.
-  const { generateHtmlPreview, generateReports } = await import('./mergeAxeResults/generateReports.js');
+  const { generateHtmlPreview, generateReports } =
+    await import('./mergeAxeResults/generateReports.js');
 
   if (values['html-only'] && results.length !== 1) {
     throw new Error(
@@ -141,10 +155,11 @@ export async function runGenerateReports(
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   runGenerateReports(process.argv.slice(2)).catch(error => {
     console.error(
-      `Report generation failed: ${error instanceof Error ? error.message : String(error)}` +
-        (error instanceof Error && error.message.includes('Full scanItems findings are required')
+      `Report generation failed: ${error instanceof Error ? error.message : String(error)}${
+        error instanceof Error && error.message.includes('Full scanItems findings are required')
           ? ' For CSS/EJS previews of one saved report, add --html-only.'
-          : ''),
+          : ''
+      }`,
     );
     process.exitCode = 1;
   });

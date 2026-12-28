@@ -286,17 +286,79 @@ gaps and is not the active duration.
 
 Checkpoint-enabled scans record each crawl invocation in SQLite's
 `checkpoint_scan_runs` and `checkpoint_page_outcome_history` tables. Their shared
-`scan_run_number` links each page outcome to its scan run. `scanData.json` and
-the embedded HTML data expose this as `resumeScanHistory`. Scans without
-checkpoints omit this metadata.
+`scan_run_number` links each page outcome to its scan run. Scans without
+checkpoints omit this history.
 
-Each attempt includes its start, finish or last-checkpoint time, active duration,
-page counts and per-URL outcomes. A page's `previousStatus` is its status in the
+Use `-g yes` when starting a scan to retain all three JSON files and their compressed
+`.gz.b64` copies. Join the arrays by `attemptNumber`. Attempt 1 is the initial
+scan and attempt 2 is the first resume.
+
+- `scanData.json` → `resumeScanHistory.attempts[]` contains timing, state, page
+  counts and a cumulative A/AA `wcagScore` with `passed` and `total`. The score is
+  `null` until at least one page succeeds. The four `newWcag*` arrays list each
+  criterion first seen during that attempt once per category.
+- `scanHistory.json` → `attempts[].pageOutcomes[]` contains the full per-URL
+  outcomes, including unsuccessful and unfinished pages. This diagnostic file
+  is available in JSON exports only.
+- `scanWcagDiscoveriesByAttempt.json` → `attempts[]` groups each category's newly detected
+  criteria by tag. Each tag maps to zero-based indexes in the same report's
+  `scanData.pagesScanned` array. Only successful pages that introduced a criterion
+  are referenced. Empty categories are omitted. An attempt without discoveries
+  contains only `attemptNumber`.
+
+The offline HTML report embeds the summaries and compressed `scanWcagDiscoveriesByAttemptRaw`
+even with `-g no`. In the browser console, `window.loadScanHistory()` decodes and
+caches the discoveries on first use. For example, find all URLs that first
+revealed WCAG 1.1.1 under Must Fix during the first resume:
+
+```javascript
+const discoveries = await window.loadScanHistory();
+const firstResume = discoveries.attempts.find(a => a.attemptNumber === 2);
+const indexes = firstResume?.newWcagMustFix?.wcag111 ?? [];
+indexes.map(index => scanData.pagesScanned[index].url);
+```
+
+To inspect all new Must Fix criteria on each contributing URL in the full
+export, run this in the report directory:
+
+```shell
+jq '.attempts[] | select(.attemptNumber == 2) | .pageOutcomes[]
+    | select(.newWcagMustFix | length > 0) | {url, newWcagMustFix}' scanHistory.json
+```
+
+A page's `previousStatus` is its status in the
 restored checkpoint; `null` means it was first discovered during this attempt.
 For example, `previousStatus: "failed"` and `status: "scanned"` identifies a page
 recovered during that resume. Retained successes contribute to the cumulative
 scanned count without another page outcome row. Retries within the same invocation
 remain part of that attempt.
+
+Each `scanned` entry in `scanHistory.json` includes
+sorted, distinct WCAG criterion tags for four categories. Arrays can be empty.
+Other statuses omit these fields.
+
+| Findings | All tags on this page | Tags first seen in this category during this attempt |
+| --- | --- | --- |
+| Must Fix | `wcagMustFix` | `newWcagMustFix` |
+| Good to Fix | `wcagGoodToFix` | `newWcagGoodToFix` |
+| Manual review | `wcagNeedsReview` | `newWcagNeedsReview` |
+| Passed checks | `wcagPassedChecks` | `newWcagPassedChecks` |
+
+Each category has an independent history across all URLs in the scan. A passed
+check and a violation can share a criterion, even on the same page. An earlier
+pass or manual review never hides a new violation. A passed check alone does
+not establish full conformance.
+
+For example, if pages B and D first report `wcag111` under Must Fix during the
+same resume, both list it in `newWcagMustFix` regardless of which page finishes
+first. The score counts the criterion once. A URL with the same Must Fix finding
+in a later attempt lists it only in `wcagMustFix`. During the initial attempt,
+each pair of arrays matches on every scanned URL. Independent scans start with
+a fresh baseline.
+
+The report-wide `scanData.wcagViolations` still combines distinct criteria from
+Must Fix and Good to Fix. The standard A/AA score excludes known AAA criteria
+such as `wcag146`. Manual review and passed checks do not affect the score.
 
 Counts distinguish `failed` and `excluded` from `pending` and `in_progress`.
 The latter are unfinished work, not failed pages in the existing report summary.
@@ -379,6 +441,12 @@ npm run reports:generate -- ./results/first-report ./results/second-report \
 npm run reports:regenerate-html-only -- ./results/first-report \
   --output-dir ./results/css-preview-001
 ```
+
+Single-report generation and HTML previews rebuild page indexes for WCAG discoveries from
+`scanHistory.json` when present alongside the result pair. For a JSON input
+object, supply the optional `scanHistory` property. Merging multiple independent
+scans omits summaries, details and discoveries because each source has its own
+attempt history.
 
 The output folder must be new. If generation fails, the command removes the
 folder it created so you can retry with the same output path. Existing folders

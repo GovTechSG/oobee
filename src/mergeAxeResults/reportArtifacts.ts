@@ -8,11 +8,12 @@ import { getBrowserToRun, getPlaywrightLaunchOptions } from '../constants/common
 import { register, retryFunction } from '../utils.js';
 import { consoleLogger } from '../logs.js';
 import { convertItemsToReferences } from './itemReferences.js';
+import { buildScanWcagDiscoveriesByAttempt } from './scanWcagDiscoveriesByAttempt.js';
 import { writeJsonAndBase64Files, writeJsonFileAndCompressedJsonFile } from './jsonArtifacts.js';
 import writeCsv from './writeCsv.js';
 import writeScanDetailsCsv from './writeScanDetailsCsv.js';
 import writeSitemap from './writeSitemap.js';
-import type { AllIssues } from './types.js';
+import type { AllIssues, ScanHistoryDetails } from './types.js';
 import type { ItemsStore } from './itemsStore.js';
 import { getBundle, getLanguage, t } from '../i18n/index.js';
 
@@ -100,6 +101,7 @@ const writeHTML = async (
   htmlFilename = 'report',
   scanDetailsFilePath: string,
   _scanItemsFilePath?: string,
+  discoveriesBase64FilePath?: string,
 ): Promise<void> => {
   const htmlFilePath = await compileHtmlWithEJS(allIssues, storagePath, htmlFilename);
   const { topFilePath, bottomFilePath } = await splitHtmlAndCreateFiles(htmlFilePath, storagePath);
@@ -202,8 +204,25 @@ const writeHTML = async (
       );
       outputStream.write('</script>\n');
 
-      // Write scanItems in 2MB chunks using a stream to avoid loading entire file into memory
       try {
+        if (discoveriesBase64FilePath) {
+          outputStream.write('<script type="text/plain" id="scanWcagDiscoveriesByAttemptRaw">');
+          for await (const chunk of fs.createReadStream(discoveriesBase64FilePath)) {
+            if (!outputStream.write(chunk)) {
+              await new Promise<void>(resolve => outputStream.once('drain', resolve));
+            }
+          }
+          outputStream.write(`</script>
+<script>
+let scanHistoryPromise;
+window.loadScanHistory = function () {
+  return scanHistoryPromise ??= decodeUnzipParse(document.getElementById('scanWcagDiscoveriesByAttemptRaw').textContent);
+};
+</script>
+`);
+        }
+
+        // Write scanItems in 2MB chunks without loading the whole file into memory.
         let chunkIndex = 1;
         const scanItemsStream = fs.createReadStream(lightScanItemsPayloadBase64FilePath, {
           encoding: 'utf8',
@@ -238,7 +257,7 @@ var scanItemsPromise = (async () => {
         outputStream.write(suffixData);
         outputStream.end();
       } catch (err) {
-        console.error('Error writing chunked scanItems:', err);
+        console.error('Error embedding report data:', err);
         outputStream.destroy(err as Error);
         reject(err);
       }
@@ -399,6 +418,7 @@ const writeSummaryPdf = async (
 
 export type ReportArtifactsOptions = {
   allIssues: AllIssues;
+  scanHistory?: ScanHistoryDetails;
   storagePath: string;
   itemsStore: ItemsStore;
   randomToken: string;
@@ -413,6 +433,7 @@ export type ReportArtifactsOptions = {
  */
 export const writeReportArtifacts = async ({
   allIssues,
+  scanHistory,
   storagePath,
   itemsStore,
   randomToken,
@@ -438,6 +459,16 @@ export const writeReportArtifacts = async ({
     scanDataJsonFileSize,
     scanItemsJsonFileSize,
   } = await writeJsonAndBase64Files(allIssues, storagePath, itemsStore);
+  if (scanHistory && generateJsonFiles) {
+    await writeJsonFileAndCompressedJsonFile(scanHistory, storagePath, 'scanHistory');
+  }
+  const discoveryFiles = scanHistory
+    ? await writeJsonFileAndCompressedJsonFile(
+        buildScanWcagDiscoveriesByAttempt(scanHistory, pagesScanned),
+        storagePath,
+        'scanWcagDiscoveriesByAttempt',
+      )
+    : undefined;
   // Removed BIG_RESULTS_THRESHOLD check - always use full scanItems
 
   await writeScanDetailsCsv(
@@ -454,10 +485,12 @@ export const writeReportArtifacts = async ({
     'report',
     scanDataBase64FilePath,
     scanItemsBase64FilePath,
+    discoveryFiles?.base64FilePath,
   );
 
   if (!generateJsonFiles) {
     await cleanUpJsonFiles([
+      ...(discoveryFiles ? [discoveryFiles.jsonFilePath, discoveryFiles.base64FilePath] : []),
       scanDataJsonFilePath,
       scanDataBase64FilePath,
       scanItemsJsonFilePath,

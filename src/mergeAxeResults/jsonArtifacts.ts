@@ -11,6 +11,7 @@ import type { ItemsStore } from './itemsStore.js';
 function* serializeObject(obj: any, depth = 0, indent = '  ') {
   const currentIndent = indent.repeat(depth);
   const nextIndent = indent.repeat(depth + 1);
+  const newline = indent ? '\n' : '';
 
   if (obj instanceof Date) {
     yield JSON.stringify(obj.toISOString());
@@ -18,26 +19,26 @@ function* serializeObject(obj: any, depth = 0, indent = '  ') {
   }
 
   if (Array.isArray(obj)) {
-    yield '[\n';
+    yield '[' + newline;
     for (let i = 0; i < obj.length; i++) {
-      if (i > 0) yield ',\n';
-      yield nextIndent;
+      if (i > 0) yield ',' + newline;
+      if (nextIndent) yield nextIndent;
       yield* serializeObject(obj[i], depth + 1, indent);
     }
-    yield `\n${currentIndent}]`;
+    yield `${newline}${currentIndent}]`;
     return;
   }
 
   if (obj !== null && typeof obj === 'object') {
-    yield '{\n';
+    yield '{' + newline;
     const keys = Object.keys(obj);
     for (let i = 0; i < keys.length; i++) {
       const key = keys[i];
-      if (i > 0) yield ',\n';
-      yield `${nextIndent}${JSON.stringify(key)}: `;
+      if (i > 0) yield ',' + newline;
+      yield `${nextIndent}${JSON.stringify(key)}${indent ? ': ' : ':'}`;
       yield* serializeObject(obj[key], depth + 1, indent);
     }
-    yield `\n${currentIndent}}`;
+    yield `${newline}${currentIndent}}`;
     return;
   }
 
@@ -49,7 +50,7 @@ function* serializeObject(obj: any, depth = 0, indent = '  ') {
   yield JSON.stringify(obj);
 }
 
-function writeLargeJsonToFile(obj: object, filePath: string) {
+function writeLargeJsonToFile(obj: object, filePath: string, compact = false) {
   return new Promise((resolve, reject) => {
     const writeStream = fs.createWriteStream(filePath, { encoding: 'utf8' });
 
@@ -63,7 +64,7 @@ function writeLargeJsonToFile(obj: object, filePath: string) {
       resolve(true);
     });
 
-    const generator = serializeObject(obj);
+    const generator = serializeObject(obj, 0, compact ? '' : '  ');
 
     function write() {
       let next: any;
@@ -249,7 +250,8 @@ const writeJsonFileAndCompressedJsonFile = async (
     if (filename === 'scanItems') {
       await writeLargeScanItemsJsonToFile(data, jsonFilePath, itemsStore);
     } else {
-      await writeLargeJsonToFile(data, jsonFilePath);
+      // Avoid a line of indentation for every numeric page reference.
+      await writeLargeJsonToFile(data, jsonFilePath, filename === 'scanWcagDiscoveriesByAttempt');
     }
 
     consoleLogger.info(

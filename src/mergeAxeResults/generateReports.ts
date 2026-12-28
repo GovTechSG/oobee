@@ -12,6 +12,7 @@ import { sanitizeReportTitle } from '../reportMetadata/reportMetadata.js';
 import { ItemsStore } from './itemsStore.js';
 import { writeJsonFileAndCompressedJsonFile } from './jsonArtifacts.js';
 import { mergeScanResults } from './mergeScanResults.js';
+import { buildScanWcagDiscoveriesByAttempt } from './scanWcagDiscoveriesByAttempt.js';
 import type { MergeMetadata, MergedScanResults, ScanResultPair } from './mergeScanResults.js';
 import { writeHTML, writeReportArtifacts } from './reportArtifacts.js';
 import itemTypeDescription from '../constants/itemTypeDescription.js';
@@ -31,6 +32,8 @@ export type GeneratedReports = {
   pdfPath: string;
   csvPath: string;
   scanDataPath?: string;
+  scanHistoryPath?: string;
+  scanWcagDiscoveriesByAttemptPath?: string;
   scanItemsPath?: string;
   mergeMetadata: MergeMetadata;
 };
@@ -161,6 +164,7 @@ export async function generateReports({
 
       await writeReportArtifacts({
         allIssues,
+        scanHistory: merged.scanHistory,
         storagePath,
         itemsStore,
         randomToken: randomUUID(),
@@ -182,6 +186,10 @@ export async function generateReports({
         csvPath: path.join(storagePath, 'report.csv'),
         ...(generateJsonFiles && {
           scanDataPath: path.join(storagePath, 'scanData.json'),
+          ...(merged.scanHistory && {
+            scanHistoryPath: path.join(storagePath, 'scanHistory.json'),
+            scanWcagDiscoveriesByAttemptPath: path.join(storagePath, 'scanWcagDiscoveriesByAttempt.json'),
+          }),
           scanItemsPath: path.join(storagePath, 'scanItems.json'),
         }),
         mergeMetadata: merged.scanData.mergeMetadata,
@@ -373,7 +381,22 @@ export async function generateHtmlPreview({
         temporary,
         'scanData',
       );
-      await writeHTML(allIssues, storagePath, 'report', base64FilePath);
+      const discoveryFiles =
+        allIssues.resumeScanHistory && result.scanHistory
+          ? await writeJsonFileAndCompressedJsonFile(
+              buildScanWcagDiscoveriesByAttempt(result.scanHistory, pagesScanned),
+              temporary,
+              'scanWcagDiscoveriesByAttempt',
+            )
+          : undefined;
+      await writeHTML(
+        allIssues,
+        storagePath,
+        'report',
+        base64FilePath,
+        undefined,
+        discoveryFiles?.base64FilePath,
+      );
     } finally {
       await fs.rm(temporary, { recursive: true, force: true });
     }
