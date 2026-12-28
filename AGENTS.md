@@ -120,6 +120,8 @@ report tools. Update these references when behaviour or source paths change.
   Apply normal JSON retention to both files. Rebuild indexes on regeneration.
   Keep history out of `scanItems.json`, untracked scans and independent multi-scan
   merges. Preserve optional details on single-report regeneration and previews.
+  When a valid checkpoint has findings but no recorded attempts, regenerate the
+  report without history metadata or files. Never fabricate a scan attempt.
   Derive sorted, distinct criterion tags for scanned page outcomes during reporting
   from accepted findings. Track `wcagMustFix`, `wcagGoodToFix`, `wcagNeedsReview`
   and `wcagPassedChecks` independently, with corresponding `newWcagMustFix`,

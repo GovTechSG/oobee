@@ -349,6 +349,10 @@ test(`${scanner}: completed resumes skip reports unless regeneration is requeste
     assert.equal(data.totalItems, 2);
     assert.equal(data.scanType, scanner);
     assert.equal(data.activeScanDurationMs, 60_000);
+    // This fixture saved findings without starting a scan run. Recovery must not invent one.
+    assert.equal('resumeScanHistory' in data, false);
+    const reportFiles = await fs.readdir(config.reportDirectory);
+    assert.ok(!reportFiles.some(file => /^(scanHistory|scanWcagDiscoveriesByAttempt)\.json/.test(file)));
     assert.equal(data.endTime, JSON.parse(await fs.readFile(path.join(directory, pointer.checkpointDirectory, 'checkpoint.json'), 'utf8')).createdAt);
     const archive = await JSZip.loadAsync(await fs.readFile(path.join(config.reportDirectory, 'oobee-scan-results.zip')));
     assert.deepEqual(await fs.readFile(path.join(config.reportDirectory, 'checkpoints', issueScreenshotPath)), issueScreenshot);

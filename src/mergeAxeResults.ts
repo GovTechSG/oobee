@@ -776,13 +776,15 @@ const generateArtifacts = async (
         });
       }
       const history = checkpointProgressTracker.getScanAttemptHistory();
-      allIssues.resumeScanHistory = summarizeScanHistory(history, tagsByUrl);
-      scanHistory = {
-        attempts: history.attempts.map(({ attemptNumber, pageOutcomes }) => ({
-          attemptNumber,
-          pageOutcomes,
-        })),
-      };
+      if (history) {
+        allIssues.resumeScanHistory = summarizeScanHistory(history, tagsByUrl);
+        scanHistory = {
+          attempts: history.attempts.map(({ attemptNumber, pageOutcomes }) => ({
+            attemptNumber,
+            pageOutcomes,
+          })),
+        };
+      }
 
       const reportCaptureDirectory = path.join(storagePath, ReportCheckpointAssetsDirectory);
       await copyIssueScreenshots(
