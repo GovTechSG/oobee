@@ -10,6 +10,7 @@ import { guiInfoStatusTypes, STATUS_CODE_METADATA } from '../../constants/consta
 import { isSkippedUrl, validateCustomFlowLabel } from '../../constants/common.js';
 import type { CustomFlowOverlayScope } from '../../types/scanCustomFlow.js';
 import { createOverlayWorld, type OverlayWorld } from './overlayWorld.js';
+import { getBundle, getLanguage, t } from '../../i18n/index.js';
 
 type StopDecision = { confirmed: boolean; label: string };
 type StopClickResult = 'stopped' | 'confirm' | 'cancelled';
@@ -312,8 +313,9 @@ export const processPage = async (page, processPageParams) => {
   const pageUrl = page.url();
 
   if (blacklistedPatterns && isSkippedUrl(pageUrl, blacklistedPatterns)) {
-    const continueScan = await page.evaluate(() =>
-      window.confirm('Page has been excluded, would you still like to proceed with the scan?'),
+    const continueScan = await page.evaluate(
+      (message: string) => window.confirm(message),
+      t('customFlow.excludedPageConfirm'),
     );
     if (!continueScan) {
       urlsCrawled.userExcluded.push({
@@ -435,6 +437,11 @@ export const addOverlayMenu = async (
             // page may close once the scan stops
           }
         };
+        const texts: Record<string, string> = vars.texts || {};
+        const tr = (key: string, params?: Record<string, string | number>): string =>
+          (texts[key] ?? key).replace(/\{\{(\w+)\}\}/g, (m, k) =>
+            params && k in params ? String(params[k]) : m,
+          );
         const inProgress = !!(vars?.opts && vars.opts.inProgress);
         const collapsedOption = !!(vars?.opts && vars.opts.collapsed);
         const useExtensionUi = !!(vars?.opts && vars.opts.extensionOverlayUi);
@@ -469,13 +476,13 @@ export const addOverlayMenu = async (
         if (useExtensionUi) {
           // The visible <h2 id="oobeeHPagesScanned"> is display:none'd in extension
           // mode, leaving the <aside> landmark unnamed for screen readers.
-          panel.setAttribute('aria-label', 'Scanned pages');
+          panel.setAttribute('aria-label', tr('scannedPagesRegion'));
         }
 
         const minBtn = document.createElement('button');
         minBtn.type = 'button';
         minBtn.className = 'oobee-minbtn';
-        minBtn.setAttribute('aria-label', 'Minimize/expand panel');
+        minBtn.setAttribute('aria-label', tr('minimizeExpandPanel'));
 
         // Skip the SVG payload in extension mode — minBtn is never attached to
         // the shadow root there, so the icon is never rendered.
@@ -532,7 +539,7 @@ export const addOverlayMenu = async (
         const grip = document.createElement('button');
         grip.type = 'button';
         grip.className = 'oobee-grip';
-        grip.setAttribute('aria-label', 'Drag to move panel left or right');
+        grip.setAttribute('aria-label', tr('dragPanel'));
 
         const GRIP_SVG = `
           <svg class="oobee-grip__icon" xmlns="http://www.w3.org/2000/svg"
@@ -569,8 +576,8 @@ export const addOverlayMenu = async (
         const pagesText = document.createElement('span');
         pagesText.className = 'oobee-pages-label';
         pagesText.textContent = hasScanLimit
-          ? `Pages Scanned (${Math.min(scannedCount, maxPagesToScan)}/${maxPagesToScan})`
-          : `Pages Scanned (${scannedCount})`;
+          ? tr('pagesScannedWithLimit', { count: Math.min(scannedCount, maxPagesToScan), max: maxPagesToScan })
+          : tr('pagesScanned', { count: scannedCount });
         h2.setAttribute('aria-label', pagesText.textContent);
         h2.appendChild(pagesText);
         if (!useExtensionUi) {
@@ -607,7 +614,7 @@ export const addOverlayMenu = async (
 
         const scanText = document.createElement('span');
         scanText.className = 'oobee-btn-text';
-        scanText.innerText = isScanLimitReached ? 'Scan limit reached' : 'Scan page';
+        scanText.innerText = isScanLimitReached ? tr('scanLimitReached') : tr('scanPage');
         scanBtn.appendChild(scanText);
 
         if (scanBtn instanceof HTMLButtonElement) {
@@ -632,7 +639,7 @@ export const addOverlayMenu = async (
         
         const endScanText = document.createElement('span');
         endScanText.className = 'oobee-btn-text';
-        endScanText.innerText = 'End scan';
+        endScanText.innerText = tr('endScan');
         endScanBtn.appendChild(endScanText);
 
         endScanBtn.addEventListener('click', e => { void requestStop(e); });
@@ -651,7 +658,7 @@ export const addOverlayMenu = async (
           const topbarEl = document.createElement('div');
           topbarEl.className = 'oobee-topbar oobee-topbar-visible';
           topbarEl.setAttribute('role', 'toolbar');
-          topbarEl.setAttribute('aria-label', 'Oobee scan controls');
+          topbarEl.setAttribute('aria-label', tr('scanControls'));
 
           const topbarBrand = document.createElement('div');
           topbarBrand.className = 'oobee-topbar-brand';
@@ -668,7 +675,7 @@ export const addOverlayMenu = async (
 
           const topbarTitle = document.createElement('span');
           topbarTitle.className = 'oobee-topbar-title';
-          topbarTitle.textContent = `Session Origin: ${sessionOrigin}`;
+          topbarTitle.textContent = tr('sessionOrigin', { origin: sessionOrigin });
 
           topbarBrand.appendChild(topbarDrag);
           topbarBrand.appendChild(topbarLogo);
@@ -709,7 +716,7 @@ export const addOverlayMenu = async (
           const topbarScanBtn = makeTopbarButton(
             'oobeeTopbarBtnScan',
             topbarScanIconSvg,
-            'Scan Page (Ctrl/Cmd+Shift+X)',
+            tr('scanPageWithShortcut'),
             e => { void requestScan(e); },
             btn => {
               btn.disabled = inProgress || isScanLimitReached;
@@ -717,7 +724,7 @@ export const addOverlayMenu = async (
               if (isScanLimitReached) {
                 btn.classList.add('oobee-topbar-action-static');
                 const label = btn.querySelector('.oobee-btn-text');
-                if (label) label.textContent = 'Scan limit reached';
+                if (label) label.textContent = tr('scanLimitReached');
               }
             },
           );
@@ -725,7 +732,7 @@ export const addOverlayMenu = async (
           const topbarEndScanBtn = makeTopbarButton(
             'oobeeTopbarBtnEndScan',
             topbarEndScanIconSvg,
-            'End scan',
+            tr('endScan'),
             e => { void requestStop(e); },
           );
 
@@ -737,7 +744,7 @@ export const addOverlayMenu = async (
           const pagesLabel = hasScanLimit
             ? `${Math.min(scannedCount, maxPagesToScan)}/${maxPagesToScan}`
             : String(scannedCount);
-          topbarPagesBtn.innerHTML = `<span class="oobee-btn-icon">${topbarPagesIconSvg}</span><span class="oobee-btn-text">${pagesLabel} Pages scanned</span><span class="oobee-dropdown-icon" aria-hidden="true">${topbarDropdownIconSvg}</span>`;
+          topbarPagesBtn.innerHTML = `<span class="oobee-btn-icon">${topbarPagesIconSvg}</span><span class="oobee-btn-text">${tr('topbarPagesScanned', { count: pagesLabel })}</span><span class="oobee-dropdown-icon" aria-hidden="true">${topbarDropdownIconSvg}</span>`;
 
           topbarActions.appendChild(topbarScanBtn);
           topbarActions.appendChild(topbarEndScanBtn);
@@ -853,7 +860,7 @@ export const addOverlayMenu = async (
         const limitMessage = document.createElement('p');
         limitMessage.className = 'oobee-limit-message';
         limitMessage.textContent = hasScanLimit
-          ? `Scan limit reached. You can scan up to ${maxPagesToScan} pages; additional pages will be ignored.`
+          ? tr('scanLimitMessage', { max: maxPagesToScan })
           : '';
         limitMessage.hidden = !isScanLimitReached;
 
@@ -884,7 +891,7 @@ export const addOverlayMenu = async (
           if (scanned.length === 0) {
             const empty = document.createElement('div');
             empty.className = 'oobee-empty';
-            empty.textContent = 'Scan a page to start';
+            empty.textContent = tr('emptyList');
             listWrap.appendChild(empty);
             return;
           }
@@ -1609,7 +1616,7 @@ export const addOverlayMenu = async (
             (currentPos === 'RIGHT' && !closed) || (currentPos === 'LEFT' && closed);
 
           icon.classList.toggle('is-left', !arrowPointsRight);
-          minBtn.setAttribute('aria-label', closed ? 'Expand panel' : 'Collapse panel');
+          minBtn.setAttribute('aria-label', closed ? tr('expandPanel') : tr('collapsePanel'));
         }
 
         function positionMinimizeBtn() {
@@ -1714,7 +1721,7 @@ export const addOverlayMenu = async (
 
         const title = document.createElement('h2');
         title.id = 'oobee-stop-title';
-        title.textContent = 'Are you sure you want to stop this scan?';
+        title.textContent = tr('stopTitle');
         Object.assign(title.style, {
           margin: '0',
           fontSize: useExtensionUi ? '20px' : '22px',
@@ -1725,7 +1732,7 @@ export const addOverlayMenu = async (
 
         const closeX = document.createElement('button');
         closeX.type = 'button';
-        closeX.setAttribute('aria-label', 'Close');
+        closeX.setAttribute('aria-label', tr('close'));
         closeX.textContent = '×';
         closeX.className = 'oobee-stop-close';
         Object.assign(closeX.style, {
@@ -1760,7 +1767,7 @@ export const addOverlayMenu = async (
 
         const label = document.createElement('label');
         label.setAttribute('for', 'oobeeStopInput');
-        label.textContent = 'Enter a name for this scan';
+        label.textContent = tr('scanNameLabel');
         Object.assign(label.style, {
           fontSize: useExtensionUi ? '14px' : '15px',
           fontWeight: '600',
@@ -1799,7 +1806,7 @@ export const addOverlayMenu = async (
 
         const primary = document.createElement('button');
         primary.type = 'submit';
-        primary.textContent = useExtensionUi ? 'End scan' : 'Stop scan';
+        primary.textContent = useExtensionUi ? tr('endScan') : tr('stopScan');
         primary.className = 'oobee-stop-primary';
         Object.assign(primary.style, {
           border: 'none',
@@ -1814,7 +1821,7 @@ export const addOverlayMenu = async (
 
         const cancel = document.createElement('button');
         cancel.type = 'button';
-        cancel.textContent = 'No, continue scan';
+        cancel.textContent = tr('continueScan');
         cancel.className = 'oobee-stop-cancel';
         Object.assign(cancel.style, {
           border: 'none',
@@ -1893,12 +1900,16 @@ export const addOverlayMenu = async (
             finalising.className = 'oobee-finalising';
             finalising.setAttribute('role', 'status');
             finalising.setAttribute('aria-live', 'polite');
-            finalising.innerHTML = `
-              <div class="oobee-finalising-card">
-                <p class="oobee-finalising-title">Finalising headed scan report...</p>
-                <p class="oobee-finalising-body">Head back to VS Code Oobee dev suite extension to view the scan results.</p>
-              </div>
-            `;
+            const finalisingCard = document.createElement('div');
+            finalisingCard.className = 'oobee-finalising-card';
+            const finalisingTitle = document.createElement('p');
+            finalisingTitle.className = 'oobee-finalising-title';
+            finalisingTitle.textContent = tr('finalisingTitle');
+            const finalisingBody = document.createElement('p');
+            finalisingBody.className = 'oobee-finalising-body';
+            finalisingBody.textContent = tr('finalisingBody');
+            finalisingCard.append(finalisingTitle, finalisingBody);
+            finalising.appendChild(finalisingCard);
             shadowRoot.appendChild(finalising);
             setExtensionLayout(getCurrentToolbarY(), false);
           };
@@ -1922,6 +1933,7 @@ export const addOverlayMenu = async (
         menuPos,
         MENU_POSITION,
         urlsCrawled,
+        texts: getBundle(getLanguage()).customFlow ?? {},
         opts: {
           ...opts,
           extensionOverlayUi: getUseExtensionOverlayUi(opts.extensionOverlayUi),
@@ -2194,13 +2206,13 @@ export const initNewPage = async (page, pageClosePromises, processPageParams, pa
 
     try {
       if (!inputValue.confirmed) {
-        await page.evaluate(() => {
+        await page.evaluate((stopText: string) => {
           const endScanBtn = document.getElementById('oobeeBtnEndScan') as HTMLButtonElement | null;
           if (endScanBtn) {
             endScanBtn.disabled = false;
-            endScanBtn.textContent = 'Stop';
+            endScanBtn.textContent = stopText;
           }
-        });
+        }, t('customFlow.stop'));
         return 'cancelled';
       }
 
