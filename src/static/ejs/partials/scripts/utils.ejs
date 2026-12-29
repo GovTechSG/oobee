@@ -247,7 +247,6 @@
       }).catch((err) => {
         console.log('Error fetching AI response', err);
         document.getElementById(buttonsDiv).disabled = false;
-        document.getElementById(buttonsDiv).style = `border: 1px solid #6E52EF;color: #6E52EF;`;
         document.getElementById(buttonsDiv).textContent = t('itemCard.generateResponse');
         const errorMessageToDisplay = err.message === 'Network Error'
           ? t('ai.requiresInternet')

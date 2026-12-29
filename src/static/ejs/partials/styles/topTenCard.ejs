@@ -1,21 +1,23 @@
 <style>
-	.page-links {
-		width: 65%;
-	}
-
 	#top-ten-card .page-links {
 		display: flex;
 		align-items: center;
 		gap: .25rem;
 		flex: 1 1 auto;
 		min-width: 0;
+	}
+
+	#top-ten-card .page-links .link-text {
+		color: var(--a11y-majorelle-blue);
+		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
 
-	#top-ten-card .page-links .link-text {
-		color: var(--a11y-majorelle-blue);
+	#top-ten-card .page-links svg {
+		flex-shrink: 0;
+		fill: var(--a11y-majorelle-blue);
 	}
 
 	#top-ten-card .issues-badge {
@@ -24,21 +26,13 @@
 	}
 
 	@media (max-width: 480px) {
-		#top-ten-card .page-links {
-			line-clamp: 2;
-			-webkit-line-clamp: 2;
-
+		#top-ten-card .page-links .link-text {
 			display: -webkit-box;
 			-webkit-box-orient: vertical;
-			overflow: hidden;
-			text-overflow: ellipsis;
+			-webkit-line-clamp: 2;
+			line-clamp: 2;
 			white-space: normal;
-  	}
-
-		@supports (line-clamp: 2) {
-			#top-ten-card .page-links {
-				display: block;
-			}
+			overflow-wrap: anywhere;
 		}
 	}
 </style>

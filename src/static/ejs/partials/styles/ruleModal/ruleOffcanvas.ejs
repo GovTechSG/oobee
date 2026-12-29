@@ -172,21 +172,21 @@
 
   /* AI Feedback */
   .rule-modal-ai-feedback {
-    background-color: var(--light-grayish-violet);
-    border: 1px solid var(--cosmic-cobalt);
-    border-radius: 5px;
-    padding: 8px 16px;
-    color: var(--cosmic-cobalt);
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
   }
 
   .rule-modal-ai-feedback svg {
     flex-shrink: 0;
+    margin-top: 0.25rem;
+    fill: var(--a11y-purple-100-light);
   }
 
   .rule-modal-ai-feedback span {
     font-size: 1rem;
     line-height: 1.5;
-    color: var(--ocean-blue);
+    color: var(--a11y-black-100);
   }
 
   /* Pages Affected Section */
@@ -300,13 +300,17 @@
     height: 1rem;
     margin: 0;
     cursor: pointer;
-    border: 1px solid var(--chinese-silver);
+    border: 1px solid var(--a11y-majorelle-blue);
     background-color: var(--true-white);
   }
 
   .form-check-input[type='radio']:checked {
-    background-color: var(--a11y-majorelle-blue);
-    border-color: var(--a11y-majorelle-blue);
+    padding: 2px;
+    background: var(--a11y-majorelle-blue) content-box;
+  }
+
+  .form-check-input[type='radio']:checked + .form-check-label {
+    color: var(--a11y-majorelle-blue);
   }
 
   .form-check-input[type='radio']:focus {

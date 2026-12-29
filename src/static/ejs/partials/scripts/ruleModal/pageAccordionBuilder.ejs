@@ -252,7 +252,7 @@
                 >
                   <path
                     d="M7.41 8.58984L12 13.1698L16.59 8.58984L18 9.99984L12 15.9998L6 9.99984L7.41 8.58984Z"
-                    fill="#5735DF"
+                    fill="var(--a11y-majorelle-blue)"
                   />
                 </svg>
                 <div class="me-3 flex-1">${escapedPreview}</div>
@@ -363,6 +363,17 @@
     renderItem(0);
   }
 
+  function renderAffectedPageLink(url) {
+    return `
+      <a class="text-decoration-none" href="${htmlEscapeString(isSafeReportHref(url))}" target="_blank" rel="noopener noreferrer">
+        <span class="text-decoration-underline" style="color: var(--a11y-majorelle-blue)">${htmlEscapeString(url)}</span>
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+          <path d="M12.6667 12.6667H3.33333V3.33333H8V2H3.33333C2.59333 2 2 2.6 2 3.33333V12.6667C2 13.4 2.59333 14 3.33333 14H12.6667C13.4 14 14 13.4 14 12.6667V8H12.6667V12.6667ZM9.33333 2V3.33333H11.7267L5.17333 9.88667L6.11333 10.8267L12.6667 4.27333V6.66667H14V2H9.33333Z" fill="var(--a11y-majorelle-blue)"/>
+        </svg>
+      </a>
+    `;
+  }
+
   function createHtmlGroupedItemCard(item, isPurpleAiRule, oobeeAiQueryLabel, aiConfig, htmlElement) {
     return createElementFromString(`
       <div>
@@ -374,17 +385,7 @@
           <div class="d-flex justify-content-between g-one modal-view">
             <div class="fw-semibold">${t('itemCard.url')}</div>
             <div class="page-item-card-section-content">
-              <a href="${htmlEscapeString(isSafeReportHref(item.pageUrl))}" target="_blank" rel="noopener noreferrer">${htmlEscapeString(item.pageUrl)}</a>
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-                  <g clip-path="url(#clip0_174_1993)">
-                      <path d="M12.6667 12.6667H3.33333V3.33333H8V2H3.33333C2.59333 2 2 2.6 2 3.33333V12.6667C2 13.4 2.59333 14 3.33333 14H12.6667C13.4 14 14 13.4 14 12.6667V8H12.6667V12.6667ZM9.33333 2V3.33333H11.7267L5.17333 9.88667L6.11333 10.8267L12.6667 4.27333V6.66667H14V2H9.33333Z" fill="#5735DF"/>
-                  </g>
-                  <defs>
-                      <clipPath id="clip0_174_1993">
-                          <rect width="16" height="16" fill="white"/>
-                      </clipPath>
-                  </defs>
-              </svg>
+              ${renderAffectedPageLink(item.pageUrl)}
             </div>
           </div>
 
@@ -444,7 +445,7 @@
                 >
                   <path
                     d="M7.41 8.58984L12 13.1698L16.59 8.58984L18 9.99984L12 15.9998L6 9.99984L7.41 8.58984Z"
-                    fill="#5735DF"
+                    fill="var(--a11y-majorelle-blue)"
                   />
                 </svg>
                 <div class="me-3 flex-1">${htmlEscapeString(page.metadata ? page.metadata : page.pageTitle)}</div>
@@ -457,18 +458,7 @@
                   ? createCustomFlowContent(page, ruleInCategory)
                   :
                   `<div class="d-flex align-items-center gap-1 accordion-link" style="    word-wrap: break-word; word-break: break-word;">
-                    <a href="${htmlEscapeString(isSafeReportHref(page.url))}" target="_blank" rel="noopener noreferrer">${htmlEscapeString(page.url)}
-                      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" style="margin-left: 0.25rem;">
-                        <g clip-path="url(#clip0_174_1993)">
-                            <path d="M12.6667 12.6667H3.33333V3.33333H8V2H3.33333C2.59333 2 2 2.6 2 3.33333V12.6667C2 13.4 2.59333 14 3.33333 14H12.6667C13.4 14 14 13.4 14 12.6667V8H12.6667V12.6667ZM9.33333 2V3.33333H11.7267L5.17333 9.88667L6.11333 10.8267L12.6667 4.27333V6.66667H14V2H9.33333Z" fill="#5735DF"/>
-                        </g>
-                        <defs>
-                            <clipPath id="clip0_174_1993">
-                                <rect width="16" height="16" fill="white"/>
-                            </clipPath>
-                        </defs>
-                    </svg>
-                    </a>
+                    ${renderAffectedPageLink(page.url)}
                   </div>`
                 }
               </div>

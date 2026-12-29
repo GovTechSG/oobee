@@ -985,7 +985,7 @@
   .ai-response-card {
     padding: 1rem;
     border: 1px solid var(--a11y-black-25);
-    background-color: rgba(144, 33, 166, 0.05);
+    background-color: var(--light-grayish-violet);
     border-radius: 4px;
   }
 
@@ -1196,29 +1196,60 @@
     border-top: 1px solid rgb(174, 121, 128);
   }
 
+  .ai-suggestion-section {
+    flex-wrap: wrap;
+  }
+
+  .ai-suggestion-section > .page-item-card-section-title {
+    flex: 1 1 5.25rem;
+  }
+
+  .ai-suggestion-section > .page-item-card-section-content {
+    flex: 4 1 25rem;
+    min-width: 0;
+  }
+
   .aiGenerateResponseButton {
-    border: 1px solid var(--a11y-purple-100-light);
-    color: var(--a11y-purple-100-light);
-    background-color: var(--true-white);
-    border-radius: 4px;
-    padding: 0.5rem 1rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    width: 100%;
+    min-height: 3rem;
+    padding: 0.75rem 1rem;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    background-color: var(--a11y-purple-100-light);
+    color: var(--true-white);
+    font-size: 0.875rem;
+    font-weight: 700;
+    line-height: 1.5;
+  }
+
+  .aiGenerateResponseButton::before {
+    content: '';
+    flex: 0 0 14px;
+    height: 16px;
+    background-color: currentColor;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 16'%3E%3Cpath d='M5 0Q6 4 10 5Q6 6 5 10Q4 6 0 5Q4 4 5 0M11 7Q11.5 9.5 14 10Q11.5 10.5 11 13Q10.5 10.5 8 10Q10.5 9.5 11 7M3 11Q3.5 13 5.5 13.5Q3.5 14 3 16Q2.5 14 .5 13.5Q2.5 13 3 11'/%3E%3C/svg%3E") center / contain no-repeat;
+  }
+
+  .aiGenerateResponseButton:focus-visible {
+    outline: 2px solid var(--a11y-purple-100-light);
+    outline-offset: 3px;
   }
 
   .aiGenerateResponseButton:disabled {
-    border: 1px solid var(--a11y-black-25);
-    color: var(--a11y-black-25);
+    background-color: var(--a11y-black-80);
+    cursor: wait;
   }
 
   .aiGenerateResponseButton:hover:not(:disabled) {
-    background-color: var(--a11y-purple-50);
-    color: var(--a11y-purple-100-light);
-    border-color: var(--a11y-purple-100-light);
+    background-color: #7B54B3;
   }
 
   .aiGenerateResponseButton:active:not(:disabled) {
-    background-color: var(--a11y-purple-70);
-    color: var(--a11y-purple-150);
-    border-color: var(--a11y-purple-150);
+    background-color: #45256f;
   }
 
   .generateAiError {
