@@ -115,7 +115,7 @@ npm run build                         # ロケールファイルを dist/ にコ
 npm run cli -- --help --lang ja       # 日本語の CLI ヘルプ
 npm run start -- --lang ja            # 日本語の対話形式の質問（OOBEE_LANG=ja npm run start でも可）
 npm run cli -- -c 2 -u https://example.com -p 5 --lang ja   # 日本語のレポート
-OOBEE_LANG=ja npx tsx dev/runGenerateJustHtmlReport.ts results/<レポートのディレクトリ>   # 既存のレポートを日本語で再生成
+npm run reports:regenerate-html-only -- ./results/japanese-report --output-dir ./results/japanese-preview-001   # 保存済みのレポートの言語で HTML を再生成
 node --use-system-ca --test tests/i18n.test.mjs tests/cliLocale.test.mjs tests/cliHelp.test.mjs
 ```
 
