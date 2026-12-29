@@ -715,8 +715,7 @@ const crawlSitemap = async ({
                   return false;
                 }
 
-                // Crawlee's context wrapper treats null as "keep the request";
-                // false explicitly rejects sitemap URLs from the discovery queue.
+                // Keep sitemap URLs out of the separate discovery queue.
                 if (sitemapPageUrls?.has(normUrl(req.url))) {
                   return false;
                 }
