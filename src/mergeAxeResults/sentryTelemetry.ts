@@ -1,5 +1,10 @@
 import * as Sentry from '@sentry/node';
-import { sentryConfig, setSentryUser } from '../constants/constants.js';
+import axe from 'axe-core';
+import {
+  SCAN_COMPLETED_SENTRY_MESSAGE,
+  sentryConfig,
+  setSentryUser,
+} from '../constants/constants.js';
 import {
   categorizeWcagCriteria,
   getUserDataTxt,
@@ -19,6 +24,99 @@ const sanitizeEntryUrlForTelemetry = (entryUrl: string): string => {
   } catch {
     return 'unknown';
   }
+};
+
+// Snippets come from scanned pages, so only tag and attribute names leave the
+// machine; values are kept only for a few attributes with fixed vocabularies.
+const SAFE_SNIPPET_ATTR_VALUES: Record<string, RegExp> = {
+  type: /^[a-z-]{1,20}$/i,
+  role: /^[a-z]{1,30}( [a-z]{1,30}){0,3}$/i,
+  tabindex: /^-?\d{1,3}$/,
+  scope: /^(row|col|rowgroup|colgroup)$/i,
+  lang: /^[a-z]{2,3}(-[a-z0-9]{2,8})?$/i,
+};
+
+// The snippet ETL splits tags at any '>', including one inside an attribute
+// value, so page text can surface where a tag or attribute name is expected.
+// Names are therefore kept only when they are real HTML/SVG/ARIA names;
+// anything else becomes <redacted> (tags) or is dropped (attributes).
+const axeStandards = axe.utils.getStandards();
+const SNIPPET_TAG_NAMES = new Set([
+  ...Object.keys(axeStandards.htmlElms),
+  'svg', 'math', 'g', 'path', 'circle', 'rect', 'line', 'polyline', 'polygon', 'ellipse',
+  'use', 'defs', 'symbol', 'text', 'tspan', 'lineargradient', 'radialgradient', 'stop',
+  'clippath', 'mask', 'pattern', 'image', 'foreignobject', 'desc',
+]);
+const SNIPPET_ATTR_NAMES = new Set([
+  ...Object.keys(axeStandards.ariaAttrs),
+  'accept', 'accesskey', 'action', 'align', 'allow', 'alt', 'autocapitalize', 'autocomplete',
+  'autofocus', 'autoplay', 'border', 'charset', 'checked', 'cite', 'class', 'cols', 'colspan',
+  'content', 'contenteditable', 'controls', 'coords', 'crossorigin', 'data', 'datetime',
+  'decoding', 'default', 'defer', 'dir', 'dirname', 'disabled', 'download', 'draggable',
+  'enctype', 'enterkeyhint', 'fill', 'for', 'form', 'formaction', 'frameborder', 'headers',
+  'height', 'hidden', 'high', 'href', 'hreflang', 'http-equiv', 'id', 'inert', 'inputmode',
+  'integrity', 'is', 'ismap', 'itemprop', 'kind', 'label', 'lang', 'list', 'loading', 'loop',
+  'low', 'max', 'maxlength', 'media', 'method', 'min', 'minlength', 'multiple', 'muted', 'name',
+  'nonce', 'novalidate', 'onblur', 'onchange', 'onclick', 'onfocus', 'oninput', 'onkeydown',
+  'onkeypress', 'onkeyup', 'onload', 'onmousedown', 'onmouseover', 'onmouseup', 'onsubmit',
+  'open', 'optimum', 'pattern', 'placeholder', 'playsinline', 'popover', 'poster', 'preload',
+  'readonly', 'referrerpolicy', 'rel', 'required', 'reversed', 'role', 'rows', 'rowspan',
+  'sandbox', 'scope', 'selected', 'shape', 'size', 'sizes', 'slot', 'span', 'spellcheck', 'src',
+  'srcdoc', 'srclang', 'srcset', 'start', 'step', 'stroke', 'style', 'tabindex', 'target',
+  'title', 'translate', 'type', 'usemap', 'value', 'viewbox', 'width', 'wrap', 'xmlns',
+  'focusable', 'd', 'x', 'y', 'xlink:href',
+]);
+
+const redactSnippetAttrs = (rawAttrText: string): string => {
+  // A lone quote means the tag was cut inside a value; ignore the rest.
+  let attrText = rawAttrText;
+  for (const q of rawAttrText.matchAll(/"[^"]*"|'[^']*'|["']/g)) {
+    if (q[0].length === 1) {
+      attrText = rawAttrText.slice(0, q.index);
+      break;
+    }
+  }
+  let out = '';
+  for (const m of attrText.matchAll(/([^\s"'<>/=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'>]+))?/g)) {
+    const name = m[1].toLowerCase();
+    const isData = /^data-[a-z0-9_.:-]+$/.test(name);
+    if (!isData && !SNIPPET_ATTR_NAMES.has(name)) continue;
+    const outName = isData ? 'data-*' : name;
+    if (m[2] === undefined) {
+      out += ` ${outName}`;
+      continue;
+    }
+    const value = /^["']/.test(m[2]) ? m[2].slice(1, -1) : m[2];
+    const safe = SAFE_SNIPPET_ATTR_VALUES[name];
+    out += safe && safe.test(value) ? ` ${outName}="${value}"` : ` ${outName}="..."`;
+  }
+  return out;
+};
+
+export const redactSnippetForTelemetry = (snippet: string): string =>
+  (String(snippet).match(/<[^<>]*>?/g) || [])
+    .map(chunk => {
+      const m = /^<(\/?)([a-z][a-z0-9-]{0,30})(?=[\s/>]|$)([^>]*?)(\/?)>?$/i.exec(chunk);
+      if (!m || !SNIPPET_TAG_NAMES.has(m[2].toLowerCase())) return '<redacted>';
+      const [, closing, name, attrText, selfClosing] = m;
+      if (closing) return `</${name.toLowerCase()}>`;
+      return `<${name.toLowerCase()}${redactSnippetAttrs(attrText)}${selfClosing ? ' /' : ''}>`;
+    })
+    .join('');
+
+const redactRuleIdJsonForTelemetry = (ruleIdJson: any): any => {
+  if (!ruleIdJson || typeof ruleIdJson !== 'object') return ruleIdJson;
+  const out: Record<string, any> = {};
+  for (const [category, rules] of Object.entries(ruleIdJson)) {
+    out[category] = {};
+    for (const [ruleId, data] of Object.entries((rules as Record<string, any>) || {})) {
+      out[category][ruleId] = {
+        ...data,
+        snippets: Array.isArray(data?.snippets) ? data.snippets.map(redactSnippetForTelemetry) : [],
+      };
+    }
+  }
+  return out;
 };
 
 // Format WCAG tag in requested format: wcag111a_Occurrences
@@ -160,7 +258,7 @@ const sendWcagBreakdownToSentry = async (
 
     // Send the event to Sentry
     await Sentry.captureEvent({
-      message: 'Accessibility Scan Completed',
+      message: SCAN_COMPLETED_SENTRY_MESSAGE,
       level: 'info',
       tags: {
         ...tags,
@@ -187,7 +285,8 @@ const sendWcagBreakdownToSentry = async (
         ...(userData && userData.userId ? { id: userData.userId } : {}),
       },
       extra: {
-        additionalScanMetadata: ruleIdJson != null ? JSON.stringify(ruleIdJson) : '{}',
+        additionalScanMetadata:
+          ruleIdJson != null ? JSON.stringify(redactRuleIdJsonForTelemetry(ruleIdJson)) : '{}',
         wcagBreakdown: wcagCriteriaBreakdown,
         reportCounts: allIssues
           ? {

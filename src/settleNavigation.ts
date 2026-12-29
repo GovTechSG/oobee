@@ -21,6 +21,19 @@ const mainFramePage = (frame: { page: () => Page; parentFrame: () => unknown }):
   }
 };
 
+// Page-controlled input: capped, and the trailing [\s\S]* means the anchored
+// match cannot fail, so there is no backtracking blow-up.
+export const parseMetaRefreshContent = (
+  content: string,
+): { delay: number; target: string } | null => {
+  const match = /^\s*(\d+(?:\.\d+)?)?[\s;,]*(?:url\s*=\s*)?([\s\S]*)$/i.exec(content.slice(0, 2048));
+  if (!match) return null;
+  return {
+    delay: Number(match[1] || 0),
+    target: match[2].trim().replace(/^['"]|['"]$/g, ''),
+  };
+};
+
 // Seconds until a <meta http-equiv="refresh"> that points elsewhere fires, or null.
 const readMetaRefreshDelay = async (page: Page): Promise<number | null> => {
   try {
@@ -29,11 +42,10 @@ const readMetaRefreshDelay = async (page: Page): Promise<number | null> => {
       return meta ? meta.getAttribute('content') : null;
     });
     if (!content) return null;
-    const match = /^\s*(\d+(?:\.\d+)?)?\s*[;,]?\s*(?:url\s*=\s*)?(.*)$/i.exec(content);
-    const target = match?.[2]?.trim().replace(/^['"]|['"]$/g, '');
-    if (!target) return null; // self-refresh, not a redirect
-    if (new URL(target, page.url()).href === page.url()) return null;
-    return Number(match?.[1] || 0);
+    const parsed = parseMetaRefreshContent(content);
+    if (!parsed?.target) return null; // self-refresh, not a redirect
+    if (new URL(parsed.target, page.url()).href === page.url()) return null;
+    return parsed.delay;
   } catch {
     return null;
   }

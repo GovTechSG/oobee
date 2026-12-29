@@ -16,7 +16,7 @@ echo "INFO: Set path to node for this session"
 $env:Path = "$path_to_oobee\nodejs-win;$env:Path";
 
 echo "INFO: Set path to node_modules for this session"
-$env:Path = "$path_to_oobee\node_modules\.bin;./node_modules/.bin;$env:Path";
+$env:Path = "$path_to_oobee\node_modules\.bin;$path_to_oobee\oobee\node_modules\.bin;$env:Path";
 
 echo "INFO: Set path to Playwright cache for this session"
 $env:PLAYWRIGHT_BROWSERS_PATH = "$path_to_oobee\ms-playwright"

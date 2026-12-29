@@ -19,6 +19,7 @@ const worker = `
   import { pathToFileURL } from 'node:url';
   import dns from 'node:dns/promises';
   import { chromium } from 'playwright';
+  import { Minimatch } from 'minimatch';
   const config = JSON.parse(process.env.OOBEE_REDIRECT_CASE);
   let suppressedNavigationResponses = 0;
   let checkpointPauseRequested = false;
@@ -113,7 +114,7 @@ const worker = `
   const { default: constants, FileTypes } = await load('constants/constants.js');
   if (config.robotsDisallowedUrls) {
     constants.robotsTxtUrls = {
-      [new URL(config.url).origin]: { disallowedUrls: config.robotsDisallowedUrls, allowedUrls: [] },
+      [new URL(config.url).origin]: { disallowedUrls: config.robotsDisallowedUrls.map(pattern => new Minimatch(pattern)), allowedUrls: [] },
     };
   }
   const { crawlLocalFile } = await load('crawlers/crawlLocalFile.js');

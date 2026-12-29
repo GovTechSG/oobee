@@ -20,6 +20,7 @@ import JSZip from 'jszip';
 import { createReadStream, createWriteStream } from 'fs';
 import { pipeline } from 'node:stream/promises';
 import { ScreenshotAndPageCaptureDirectories, ReportCheckpointAssetsDirectory, PageCaptureRootDirectory } from './constants/scanCapturePaths.js';
+import { randomBytes } from 'crypto';
 
 // Shared telemetry opt-out check: OOBEE_DISABLE_TELEMETRY=1 (or true/yes)
 // disables all telemetry (Sentry) so that
@@ -105,7 +106,7 @@ export const getPdfStoragePath = (randomToken: string): string => {
 // Only allow randomToken values that consist of the same character set the
 // generators produce ([A-Za-z0-9._-]). Anything else could contain path
 // separators (`/`, `\`) or `..` segments and escape the results directory.
-const SAFE_RANDOM_TOKEN = /^[\w.-]+$/;
+const SAFE_RANDOM_TOKEN = /^(?!\.+$)[\w.-]+$/;
 const assertSafeRandomToken = (randomToken: string): void => {
   if (!randomToken || !SAFE_RANDOM_TOKEN.test(randomToken)) {
     throw new Error(`getStoragePath: unsafe randomToken`);
@@ -116,7 +117,7 @@ const assertPathContains = (parent: string, candidate: string): void => {
   const resolvedParent    = path.resolve(parent);
   const resolvedCandidate = path.resolve(candidate);
   const rel = path.relative(resolvedParent, resolvedCandidate);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
     throw new Error(`getStoragePath: computed path escapes results root`);
   }
 };
@@ -316,13 +317,17 @@ export async function softCloseBrowserAndContext() {
  */
 export function register(resource: any) {
   const name = resource?.constructor?.name;
+  const has = (...fns: string[]) => fns.every(f => typeof resource?.[f] === 'function');
 
+  // Playwright's class names are mangled (`_BrowserContext`, `Browser2`), so match by shape.
   if (name?.endsWith('Crawler')) {
     constants.resources.crawlers.add(resource);
-  } else if (name === 'BrowserContext') {
+  } else if (has('newPage', 'pages', 'browser', 'close')) {
     constants.resources.browserContexts.add(resource);
-  } else if (name === 'Browser') {
+    resource.once?.('close', () => constants.resources.browserContexts.delete(resource));
+  } else if (has('newContext', 'contexts', 'isConnected', 'close')) {
     constants.resources.browsers.add(resource);
+    resource.once?.('disconnected', () => constants.resources.browsers.delete(resource));
   }
 
   return resource;
@@ -376,7 +381,7 @@ export async function stopAll({ mode = 'graceful', timeoutMs = 10_000 } = {}) {
 
       try {
         const browser = typeof ctx.browser === 'function' ? ctx.browser() : null;
-        if (browser && (browser as any).isClosed?.()) {
+        if (browser && browser.isConnected?.() === false) {
           consoleLogger.info('Skipping BrowserContext (browser already closed)');
           continue;
         }
@@ -403,7 +408,7 @@ export async function stopAll({ mode = 'graceful', timeoutMs = 10_000 } = {}) {
 
         // also close its browser (persistent contexts)
         const b = browser;
-        if (b && !(b as any).isClosed?.()) {
+        if (b && b.isConnected?.() !== false) {
           consoleLogger.info('Closing Browser (from context.browser())...');
           if (typeof b.close === 'function') {
             await Promise.race([b.close(), timeout(timeoutMs)]);
@@ -423,7 +428,7 @@ export async function stopAll({ mode = 'graceful', timeoutMs = 10_000 } = {}) {
     // --- Browsers ---
     for (const b of [...constants.resources.browsers]) {
       try {
-        if ((b as any).isClosed?.()) {
+        if (b.isConnected?.() === false) {
           consoleLogger.info('Skipping Browser (already closed)');
           continue;
         }
@@ -1169,7 +1174,8 @@ export const zipResults = async (
   // Ensure parent dir exists
   fs.mkdirSync(path.dirname(zipFilePath), { recursive: true });
 
-  // Remove any prior zip (checked above to be a regular zip file)
+  // Remove any prior zip (checked above to be a regular zip file) so it is
+  // not swept into the new archive.
   try { fs.unlinkSync(zipFilePath); } catch { /* ignore if not exists */ }
 
   // CWD must exist and be a directory
@@ -1234,14 +1240,31 @@ export const zipResults = async (
       compression: 'DEFLATE',
     });
 
-    await pipeline(zipStream, createWriteStream(zipFilePath), { signal: zipAbortController.signal });
-
-    const archive = await fs.stat(zipFilePath);
-    if (archive.size === 0) {
-      throw new Error('ZIP archive is empty');
+    // Write to a fresh, never-followed temp name in the same directory and
+    // rename it into place, so a symlink planted at zipFilePath after the
+    // check above is replaced rather than written through.
+    const tmpZipPath = path.join(
+      path.dirname(zipFilePath),
+      `.${path.basename(zipFilePath)}.${randomBytes(8).toString('hex')}.tmp`,
+    );
+    const fd = fs.openSync(
+      tmpZipPath,
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0),
+      0o666,
+    );
+    try {
+      await pipeline(zipStream, createWriteStream(tmpZipPath, { fd }), { signal: zipAbortController.signal });
+      const archive = await fs.stat(tmpZipPath);
+      if (archive.size === 0) {
+        throw new Error('ZIP archive is empty');
+      }
+      assertReplaceableZipTarget(zipFilePath);
+      fs.renameSync(tmpZipPath, zipFilePath);
+    } catch (error) {
+      await fs.unlink(tmpZipPath).catch(() => {});
+      throw error;
     }
   } catch (error) {
-    await fs.remove(zipFilePath).catch(() => {});
     throw zipAbortController.signal.reason ?? error;
   } finally {
     inputStreams.forEach(input => input.destroy());

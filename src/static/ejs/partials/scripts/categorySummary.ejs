@@ -51,7 +51,7 @@
 
     filteredItems[category].rules.forEach((rule, index) => {
       const buttonAriaLabel = htmlEscapeString(t('categorySelector.ruleButtonAria', { description: rule.description, count: rule.totalItems }));
-      const oobeeAiSvgId = `${category}-${rule.rule}-${index}`;
+      const oobeeAiSvgId = `${category}-${toSafeDomId(rule.rule)}-${index}`;
       const isPurpleAiRule = oobeeAiRules.includes(rule.rule);
 
       // START new createElementFromString

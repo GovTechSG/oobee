@@ -39,11 +39,27 @@ jobs:
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
+    # Repo write access alone must not be enough to publish an image, so both
+    # push jobs run in the protected ghcr-publish environment (required
+    # reviewers, configured in Settings -> Environments), like npm-publish.
+    environment: ghcr-publish
     steps:
+      - name: Validate release_tag input
+        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.test_push }}
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        # A manual non-test publish is built from the release tag itself,
+        # never from the branch the run was started on.
+        run: |
+          if ! printf '%s' "${INPUT_RELEASE_TAG}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::release_tag must be a semver tag (e.g. 0.11.16); got '${INPUT_RELEASE_TAG}'"
+            exit 1
+          fi
+
       - name: Checkout code
         uses: actions/checkout@v4
         with:
-          ref: ${{ (github.event_name == 'workflow_dispatch' && inputs.test_push && inputs.branch) || github.ref }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && (inputs.test_push && (inputs.branch || github.ref) || format('refs/tags/{0}', inputs.release_tag)) || github.ref }}
 
       - name: Set up Docker Buildx
         # asgard-0001 (10 Oct 2026 re-scan): this job holds packages: write +
@@ -91,6 +107,7 @@ jobs:
   merge:
     runs-on: ubuntu-latest
     needs: build
+    environment: ghcr-publish
     steps:
       - name: Download digests
         uses: actions/download-artifact@v4

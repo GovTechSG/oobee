@@ -103,25 +103,51 @@ function fetchSentryBundleSri(version: string): Promise<string | null> {
   });
 }
 
-// Prefer OOBEE_SENTRY_SDK_SRI when set (lets CI pin the hash without a
-// build-time network fetch). Otherwise fetch the CDN bundle at generation
-// time and compute a SHA-384.
+// The SRI pin is never derived from the network alone: hashing whatever the
+// CDN serves at build time would pin a tampered bundle (trust-on-first-use,
+// 01a25fba-asgard-0002). The pin comes from OOBEE_SENTRY_SDK_SRI (CI override)
+// or the reviewed KNOWN_SENTRY_SDK_SRI table below, keyed by SDK version. The
+// live CDN response is only a cross-check: a mismatch fails the build, and so
+// does a version with no pin. The npm @sentry/browser package ships no
+// bundle.min.js, so there is no local file to hash instead.
 //
 // asgard-0007: a value that is set but malformed is treated as an error, not
-// silently ignored, so a typo can't quietly fall back to the network fetch.
+// silently ignored, so a typo can't quietly fall back to another source.
 const SRI_PATTERN = /^sha(256|384|512)-[A-Za-z0-9+/]+={0,2}$/;
 
-async function resolveSentrySri(version: string): Promise<string | null> {
+// Add or update an entry when @sentry/node is upgraded. Take the hash from a
+// bundle you have checked another way, not only from the CDN response.
+const KNOWN_SENTRY_SDK_SRI: Record<string, string> = {
+  // Hashed from https://browser.sentry-cdn.com/10.58.0/bundle.min.js on
+  // 2026-12-10 (matches the value Asgard proposed). Not verified against a
+  // second source.
+  '10.58.0': 'sha384-rtfUMq82bneIHVOpL/60roC5pIJ9kDO15w13yGEBKZSJp3aIbrOAhimB61EwPClB', // guardrails-disable-line
+};
+
+async function resolveSentrySri(
+  version: string,
+  fetchSri: (v: string) => Promise<string | null> = fetchSentryBundleSri,
+): Promise<string | null> {
   const envSri = process.env.OOBEE_SENTRY_SDK_SRI?.trim();
-  if (envSri) {
-    if (!SRI_PATTERN.test(envSri)) {
-      throw new Error(
-        `OOBEE_SENTRY_SDK_SRI is set but is not a valid sha256/384/512 SRI value: ${envSri}`,
-      );
-    }
-    return envSri;
+  if (envSri && !SRI_PATTERN.test(envSri)) {
+    throw new Error(
+      `OOBEE_SENTRY_SDK_SRI is set but is not a valid sha256/384/512 SRI value: ${envSri}`,
+    );
   }
-  return fetchSentryBundleSri(version);
+  const pinned = envSri || KNOWN_SENTRY_SDK_SRI[version];
+  if (!pinned) return null;
+  // An operator override is the operator's own trusted pin (a CI value or a
+  // mirror), used as before and not compared with the CDN. Only the table pin
+  // is cross-checked, against a hash fixed before the fetch.
+  if (envSri) return envSri;
+  const fetched = await fetchSri(version);
+  if (fetched && fetched !== pinned) {
+    throw new Error(
+      `Sentry SDK bundle served by the CDN for ${version} does not match the pinned SRI ` +
+        `(expected ${pinned}, got ${fetched}); refusing to continue.`,
+    );
+  }
+  return pinned;
 }
 
 
@@ -325,18 +351,22 @@ const sentryTelemetryScript = (
   var _oobeeSentryLoadPromise  = null;
 
   /**
-   * Lazily load the Sentry JavaScript browser SDK from CDN and return the
-   * global Sentry object.  Subsequent calls reuse the same promise.
+   * Lazily load the Sentry JavaScript browser SDK from CDN and return
+   * oobee's own Sentry object.  Subsequent calls reuse the same promise.
    */
   function _oobeeLoadSentry() {
     if (_oobeeSentryLoadPromise) return _oobeeSentryLoadPromise;
 
     _oobeeSentryLoadPromise = new Promise(function(resolve, reject) {
-      // Already present (e.g. host page loaded Sentry itself)
-      if (window.Sentry && typeof window.Sentry.init === 'function') {
-        resolve(window.Sentry);
-        return;
-      }
+      // The bundle merges into an existing window.Sentry and shares the page's
+      // __SENTRY__ carrier, so it gets a same-origin frame of its own: a host
+      // page's Sentry is never reused, re-initialised or modified.
+      var frame = document.createElement('iframe');
+      frame.hidden = true;
+      frame.title = 'oobee telemetry';
+      frame.tabIndex = -1;
+      frame.setAttribute('aria-hidden', 'true');
+      frame.setAttribute('data-oobee-telemetry', '');
       // asgard-0007: never inject the CDN script without an integrity pin.
       // The generator refuses to emit a bundle without one; this is defence
       // in depth for a hand-edited or older bundle. Telemetry is skipped,
@@ -345,7 +375,15 @@ const sentryTelemetryScript = (
         reject(new Error('[oobee] No SRI pin for the Sentry SDK; refusing to load it.'));
         return;
       }
-      var script = document.createElement('script');
+      (document.body || document.documentElement).appendChild(frame);
+      var frameWindow = frame.contentWindow;
+      var frameDocument = frameWindow && frameWindow.document;
+      if (!frameDocument) {
+        frame.remove();
+        reject(new Error('[oobee] Could not create an isolated frame for the Sentry SDK'));
+        return;
+      }
+      var script = frameDocument.createElement('script');
       script.src = 'https://browser.sentry-cdn.com/' + _oobeeSentryVersion + '/bundle.min.js';
       script.crossOrigin = 'anonymous';
       // Pin the CDN response with Subresource Integrity so the browser
@@ -353,16 +391,18 @@ const sentryTelemetryScript = (
       // (or a MITM against a scanned page) serves modified code.
       script.integrity = _oobeeSentrySdkSri;
       script.onload = function() {
-        if (window.Sentry && typeof window.Sentry.init === 'function') {
-          resolve(window.Sentry);
+        if (frameWindow.Sentry && typeof frameWindow.Sentry.init === 'function') {
+          resolve(frameWindow.Sentry);
         } else {
+          frame.remove();
           reject(new Error('[oobee] Sentry SDK loaded but window.Sentry not found'));
         }
       };
       script.onerror = function() {
+        frame.remove();
         reject(new Error('[oobee] Failed to load Sentry browser SDK from CDN'));
       };
-      document.head.appendChild(script);
+      (frameDocument.head || frameDocument.documentElement).appendChild(script);
     });
 
     return _oobeeSentryLoadPromise;
@@ -732,8 +772,9 @@ const outputPath = outputArg
     console.error(
       `[generateOobeeClientScanner] Refusing to emit a bundle without an SRI pin: ` +
       `could not resolve the Sentry SDK SRI for @sentry/browser ${SENTRY_NODE_VERSION} ` +
-      `(CDN fetch failed). Retry, or set OOBEE_SENTRY_SDK_SRI to the sha384-... value ` +
-      `of https://browser.sentry-cdn.com/${SENTRY_NODE_VERSION}/bundle.min.js.`,
+      `(no reviewed pin for this version). Add a verified entry to KNOWN_SENTRY_SDK_SRI, or set ` +
+      `OOBEE_SENTRY_SDK_SRI to the sha384-... value of ` +
+      `https://browser.sentry-cdn.com/${SENTRY_NODE_VERSION}/bundle.min.js.`,
     );
     process.exit(1);
   }

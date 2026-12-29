@@ -140,7 +140,7 @@ export const scanCustomFlow = (config: ScanCustomFlowConfig): ScanCustomFlowSess
   // the results dir via "../".
   const rawRandomToken = config.randomToken || `${date}_${time}${sanitisedLabel}_${domain}`;
   const randomToken = sanitisePathSegment(rawRandomToken);
-  if (!randomToken) {
+  if (!randomToken || /^\.+$/.test(randomToken)) {
     throw new Error('Invalid randomToken supplied to scanCustomFlow');
   }
   const scanStartedAt = new Date();

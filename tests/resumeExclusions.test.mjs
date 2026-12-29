@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { Minimatch } from 'minimatch';
 
 process.env.OOBEE_DISABLE_TELEMETRY = '1';
 const { recordUserExcluded } = await import('../dist/crawlers/commonCrawlerFunc.js');
@@ -83,7 +84,7 @@ for (const extension of ['xml', 'txt']) {
       const blockedUrl = `${origin}/blocked`;
       const exceptionUrl = `${origin}/blocked-allowed`;
       constants.robotsTxtUrls = {
-        [origin]: { disallowedUrls: [`${origin}/blocked*`], allowedUrls: [exceptionUrl] },
+        [origin]: { disallowedUrls: [new Minimatch(`${origin}/blocked*`)], allowedUrls: [new Minimatch(exceptionUrl)] },
       };
       const urls = [allowedUrl, blockedUrl, blockedUrl, exceptionUrl];
       const sitemap = path.join(directory, `source.${extension}`);

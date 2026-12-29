@@ -195,9 +195,10 @@ async function connectViaUpstreamProxy(targetHost, targetPort) {
     UPSTREAM_PROXY.USERNAME || UPSTREAM_PROXY.PASSWORD
       ? `Proxy-Authorization: Basic ${btoa(`${UPSTREAM_PROXY.USERNAME}:${UPSTREAM_PROXY.PASSWORD}`)}\r\n`
       : '';
+  const authority = connectAuthority(targetHost, targetPort);
   const req =
-    `CONNECT ${targetHost}:${targetPort} HTTP/1.1\r\n` +
-    `Host: ${targetHost}:${targetPort}\r\n` +
+    `CONNECT ${authority} HTTP/1.1\r\n` +
+    `Host: ${authority}\r\n` +
     authHeader +
     `Proxy-Connection: Keep-Alive\r\n` +
     `\r\n`;
@@ -335,6 +336,19 @@ function ipToBytes(ip) {
   return null;
 }
 
+// The hostname is written into a raw CONNECT request on the upstream-proxy
+// path, so only DNS-name or IP-literal characters are accepted (no CR/LF,
+// spaces or other header syntax). ipToBytes alone is too lenient for this.
+function isValidTargetHostname(hostname) {
+  if (typeof hostname !== 'string') return false;
+  if (/^[A-Za-z0-9._-]{1,253}$/.test(hostname)) return true;
+  return /^[0-9A-Fa-f:.]{2,45}$/.test(hostname) && hostname.includes(':') && ipToBytes(hostname) !== null;
+}
+
+function connectAuthority(host, port) {
+  return host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`;
+}
+
 export default {
   async fetch(request) {
     const clientIp = request.headers.get('CF-Connecting-IP');
@@ -412,6 +426,10 @@ export default {
         }
         if (!hostname || !Number.isInteger(port) || port < 1 || port > 65535) {
           server.close(1008, 'Invalid target');
+          return;
+        }
+        if (!isValidTargetHostname(hostname)) {
+          server.close(1008, 'Invalid hostname');
           return;
         }
         // Only accept a pinned IP that parses as a real IP literal — never let

@@ -5,22 +5,24 @@ import { createCrawleeSubFolders, splitAuthHeaders, addAuthRouteHandler, addScop
 import constants, { FileTypes, guiInfoStatusTypes, RuleFlags, sitemapPaths } from '../constants/constants.js';
 import { consoleLogger, guiInfoLog } from '../logs.js';
 import crawlDomain from './crawlDomain.js';
-import crawlSitemap, { SitemapCrawlStopReasons, type SitemapCrawlStopReason } from './crawlSitemap.js';
+import crawlSitemap, { isExcludedByOperator, SitemapCrawlStopReasons, type SitemapCrawlStopReason } from './crawlSitemap.js';
 import { ViewportSettingsClass } from '../combine.js';
 import {
-  getPlaywrightLaunchOptions,
+  getEgressLaunchOptions,
   getSitemapsFromRobotsTxt,
   initModifiedUserAgent,
   launchPersistentSafeContext,
   isRefusedRedirectTarget,
   isRefusedNavigation,
   getLinksFromSitemap,
+  isEntryInternal,
 } from '../constants/common.js';
 import { register, normUrl } from '../utils.js';
 import { isShutdownRequested } from '../shutdownController.js';
 import type { CheckpointScanPageProgressTracker } from '../resume/checkpointScanPageProgressTracker.js';
 import type { ScanDiscoveryQueue, DiscoveryQueueSnapshot } from '../resume/pageDiscovery/scanDiscoveryQueue.js';
 import type { ScanCheckpointCoordinator } from '../resume/scanCheckpointCoordinator.js';
+import { addUrlGuardScript } from './guards/urlGuard.js';
 
 const crawlIntelligentSitemap = async (
   url: string,
@@ -73,7 +75,10 @@ const crawlIntelligentSitemap = async (
     const homeUrl = getHomeUrl(link);
     let sitemapLink = '';
 
-    const launchOptions = getPlaywrightLaunchOptions(browser);
+    // The probe only needs a status code, so run with JavaScript off and route
+    // through the egress proxy and URL guard like the robots.txt fetch does.
+    const entryIsInternal = await isEntryInternal(url);
+    const launchOptions = await getEgressLaunchOptions(browser, entryIsInternal);
     const { authHeader, nonAuthHeaders, httpCredentials } = splitAuthHeaders(extraHTTPHeaders, link);
     let context;
     let browserInstance;
@@ -89,6 +94,7 @@ const crawlIntelligentSitemap = async (
       const effectiveUserDataDirectory = userDataDirectory || '';
       context = await launchPersistentSafeContext(effectiveUserDataDirectory, {
         ...launchOptions,
+        javaScriptEnabled: false,
         ...(httpCredentials && { httpCredentials }),
         ...(process.env.OOBEE_USER_AGENT && { userAgent: process.env.OOBEE_USER_AGENT }),
       });
@@ -97,6 +103,7 @@ const crawlIntelligentSitemap = async (
       browserInstance = await constants.launcher.launch(launchOptions);
       register(browserInstance as unknown as { close: () => Promise<void> });
       context = await browserInstance.newContext({
+        javaScriptEnabled: false,
         ...(httpCredentials && { httpCredentials }),
         ...(process.env.OOBEE_USER_AGENT && { userAgent: process.env.OOBEE_USER_AGENT }),
       });
@@ -108,6 +115,11 @@ const crawlIntelligentSitemap = async (
     if (nonAuthHeaders) {
       await addScopedHeaderRoute(context, link, nonAuthHeaders);
     }
+    // Registered after the credential routes so it runs first.
+    addUrlGuardScript(context, {
+      fallbackUrl: link,
+      refuseNavigation: (target: string) => isRefusedRedirectTarget(url, target),
+    });
 
     const page = await context.newPage();
 
@@ -182,6 +194,7 @@ const crawlIntelligentSitemap = async (
     }
   }
 
+  const sharedScannedSitemaps = new Set<string>();
   if (checkpointProgressTracker && scanDiscovery) {
     const discoveryQueue = scanDiscovery.discoveryQueue;
 
@@ -204,9 +217,14 @@ const crawlIntelligentSitemap = async (
           strategy,
           url,
           robotsUrl => recordUserExcluded(urlsCrawled, robotsUrl, 4, robotsUrl, checkpointProgressTracker),
+          sharedScannedSitemaps,
         );
 
         for (const request of requests) {
+          if (isExcludedByOperator(request.url, blacklistedPatterns)) {
+            recordUserExcluded(urlsCrawled, request.url, 0, request.url, checkpointProgressTracker);
+            continue;
+          }
           const added = await scanDiscovery.queue.addRequest(request);
 
           if (!added.wasAlreadyPresent) {
@@ -415,6 +433,7 @@ const crawlIntelligentSitemap = async (
       crawledFromLocalFile: false,
       scanDuration: scanDuration > 0 ? remainingDuration : 0,
       ruleset,
+      scannedSitemapsFromIntelligent: sharedScannedSitemaps,
     });
   }
 

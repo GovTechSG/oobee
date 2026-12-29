@@ -132,10 +132,11 @@ test(
       import dns from 'node:dns/promises';
       import { syncBuiltinESMExports } from 'node:module';
       import { chromium } from ${JSON.stringify(import.meta.resolve('playwright'))};
+      import { Minimatch } from ${JSON.stringify(import.meta.resolve('minimatch'))};
       // Supply known robots rules without adding network dependencies to this fixture.
       const { default: constants } = await import(${JSON.stringify(new URL('../dist/constants/constants.js', import.meta.url).href)});
       constants.robotsTxtUrls = {
-        ${JSON.stringify(origin)}: { disallowedUrls: ${JSON.stringify(robotsExcludedPaths.map(pathname => `${origin}${pathname}`))}, allowedUrls: [] },
+        ${JSON.stringify(origin)}: { disallowedUrls: ${JSON.stringify(robotsExcludedPaths.map(pathname => `${origin}${pathname}`))}.map(pattern => new Minimatch(pattern)), allowedUrls: [] },
       };
       const lookup = dns.lookup;
       dns.lookup = (host, options) => host === 'intelligent.example.test'
