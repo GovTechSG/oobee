@@ -142,10 +142,10 @@
   :root {
     --bright-gray: #e5e7eb;
     --chinese-silver: #C7CACA;
-    --light-grayish-violet: #FAF8FD;
+    --light-grayish-violet: #F9F7FC;
     --light-carmine-pink:   #CB2213;
     --deep-green-cyan-turquoise:  #10755E;
-    --cosmic-cobalt: #38268B;
+    --cosmic-cobalt: #7D52B5;
     --ocean-blue: #4D34BF;
     --soft-blue: #CDC2FA;
     --dark-orange: #B04900;
@@ -155,7 +155,7 @@
     --very-light-gray: #F9F9F9;
     --light-silver: #D9D9D9;
     --muted-blue: #273763;
-    --sugar-milk: #F5F8FF;
+    --sugar-milk: #F9F7FC;
 
     --must-fix-icon: url("data:image/svg+xml,%3Csvg width='20' height='20' viewBox='0 0 20 20' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M17.1429 0H2.85714C1.27919 0 0 1.27919 0 2.85714V17.1429C0 18.7208 1.27919 20 2.85714 20H17.1429C18.7208 20 20 18.7208 20 17.1429V2.85714C20 1.27919 18.7208 0 17.1429 0Z' fill='%23f26949'/%3E%3Cpath fill-rule='evenodd' clip-rule='evenodd' d='M11.4292 9.99822V5.71251C11.4292 4.92353 10.7896 4.28394 10.0006 4.28394C9.21161 4.28394 8.57202 4.92353 8.57202 5.71251V9.99822C8.57202 10.7872 9.21161 11.4268 10.0006 11.4268C10.7896 11.4268 11.4292 10.7872 11.4292 9.99822ZM10.0006 12.8554C9.21202 12.8554 8.57202 13.4954 8.57202 14.2839C8.57202 15.0725 9.21202 15.7125 10.0006 15.7125C10.7892 15.7125 11.4292 15.0725 11.4292 14.2839C11.4292 13.4954 10.7892 12.8554 10.0006 12.8554Z' fill='%2326241b'/%3E%3C/svg%3E%0A");
 
@@ -168,7 +168,7 @@
     /* Oobee Brand Colours and Fonts */
     --a11y-purple-50: #f8d6ff;
     --a11y-purple-70: #e5a6f2;
-    --a11y-purple-100-light: #9021a6; /* Primary Purple Light Mode */
+    --a11y-purple-100-light: #613a97; /* Primary Purple Light Mode */
     --a11y-purple-100-dark: #d54dff; /* Primary Purple Dark Mode */
     --a11y-purple-150: #642272;
     --a11y-purple-highlight: #c000e5;
@@ -201,7 +201,7 @@
     --a11y-black-90: #3c3a32;
     --a11y-black-100: #282828;
 
-    --a11y-majorelle-blue: #5735DF;
+    --a11y-majorelle-blue: #613A97;
   }
 
   * {
@@ -985,7 +985,7 @@
   .ai-response-card {
     padding: 1rem;
     border: 1px solid var(--a11y-black-25);
-    background-color: rgba(144, 33, 166, 0.05);
+    background-color: var(--light-grayish-violet);
     border-radius: 4px;
   }
 
@@ -1196,29 +1196,60 @@
     border-top: 1px solid rgb(174, 121, 128);
   }
 
+  .ai-suggestion-section {
+    flex-wrap: wrap;
+  }
+
+  .ai-suggestion-section > .page-item-card-section-title {
+    flex: 1 1 5.25rem;
+  }
+
+  .ai-suggestion-section > .page-item-card-section-content {
+    flex: 4 1 25rem;
+    min-width: 0;
+  }
+
   .aiGenerateResponseButton {
-    border: 1px solid var(--a11y-purple-100-light);
-    color: var(--a11y-purple-100-light);
-    background-color: var(--true-white);
-    border-radius: 4px;
-    padding: 0.5rem 1rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    width: 100%;
+    min-height: 3rem;
+    padding: 0.75rem 1rem;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    background-color: var(--a11y-purple-100-light);
+    color: var(--true-white);
+    font-size: 0.875rem;
+    font-weight: 700;
+    line-height: 1.5;
+  }
+
+  .aiGenerateResponseButton::before {
+    content: '';
+    flex: 0 0 14px;
+    height: 16px;
+    background-color: currentColor;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 16'%3E%3Cpath d='M5 0Q6 4 10 5Q6 6 5 10Q4 6 0 5Q4 4 5 0M11 7Q11.5 9.5 14 10Q11.5 10.5 11 13Q10.5 10.5 8 10Q10.5 9.5 11 7M3 11Q3.5 13 5.5 13.5Q3.5 14 3 16Q2.5 14 .5 13.5Q2.5 13 3 11'/%3E%3C/svg%3E") center / contain no-repeat;
+  }
+
+  .aiGenerateResponseButton:focus-visible {
+    outline: 2px solid var(--a11y-purple-100-light);
+    outline-offset: 3px;
   }
 
   .aiGenerateResponseButton:disabled {
-    border: 1px solid var(--a11y-black-25);
-    color: var(--a11y-black-25);
+    background-color: var(--a11y-black-80);
+    cursor: wait;
   }
 
   .aiGenerateResponseButton:hover:not(:disabled) {
-    background-color: var(--a11y-purple-50);
-    color: var(--a11y-purple-100-light);
-    border-color: var(--a11y-purple-100-light);
+    background-color: #7B54B3;
   }
 
   .aiGenerateResponseButton:active:not(:disabled) {
-    background-color: var(--a11y-purple-70);
-    color: var(--a11y-purple-150);
-    border-color: var(--a11y-purple-150);
+    background-color: #45256f;
   }
 
   .generateAiError {

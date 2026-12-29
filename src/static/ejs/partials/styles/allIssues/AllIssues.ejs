@@ -147,6 +147,15 @@
     min-width: 150px;
   }
 
+  /* Keep the system dropdown indicator in forced-colour modes. */
+  @media (forced-colors: none) {
+    .filter-dropdown {
+      appearance: none;
+      padding-inline: 0.5rem 2.25rem;
+      background: var(--true-white) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 8'%3E%3Cpath d='M1 1l6 6 6-6' fill='none' stroke='%23333' stroke-width='2'/%3E%3C/svg%3E") no-repeat right 0.75rem center / 0.875rem 0.5rem;
+    }
+  }
+
   .filter-dropdown:focus {
     outline: 2px solid var(--ocean-blue);
     outline-offset: 2px;
