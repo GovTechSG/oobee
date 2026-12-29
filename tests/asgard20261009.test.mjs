@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { runInNewContext } from 'node:vm';
 import { JSDOM } from 'jsdom';
 
 process.env.OOBEE_DISABLE_TELEMETRY = '1';
@@ -59,6 +60,14 @@ describe('asgard-0002 report escapes screenshot path', () => {
     const t = fs.readFileSync(path.join(root, 'src/static/ejs/partials/scripts/ruleModal/itemCardRenderer.ejs'), 'utf8');
     assert.match(t, /src="\$\{htmlEscapeString\(screenshotPath\)\}"/);
   });
+});
+
+test('asgard-0003 embedded Purple AI HTML normalizer runs without module scope', async () => {
+  const { oobeeAiHtmlETL } = await load('constants/oobeeAi.js');
+  // The HTML report embeds just the function source in a browser script.
+  const normalize = runInNewContext(`(${oobeeAiHtmlETL})`);
+  const html = `<div${' '.repeat(10000)}class="nav" aria-expanded="false" aria-controls="menu">`;
+  assert.equal(normalize(html), '<div aria-controls="menu" aria-expanded="false">');
 });
 
 describe('asgard-0009 safeDecodeUri', () => {
