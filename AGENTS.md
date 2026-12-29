@@ -141,9 +141,10 @@ report tools. Update these references when behaviour or source paths change.
   invoke its robots-exclusion callback; Intelligent prefetch must supply it too.
   Excluded URLs keep zero attempts when never visited and must not be requeued
   on restore. Failed-handler policy exclusions must also be saved as excluded.
-- Finish and flush findings and referenced captures before accepting success.
-  After asynchronous writes, recheck URL deduplication, claim a successful-page
-  slot, commit SQLite and update scanned sets without an asynchronous gap.
+- Reserve a page slot and check for competing URLs before retaining HTML findings
+  and captures. Release the reservation on save failure. Only completed writes
+  count towards stopping the crawl. After flushing files, commit SQLite and update
+  scanned sets without an asynchronous gap before releasing waiting handlers.
 - Only scanned SQLite references are accepted report/checkpoint inputs. Ignore
   orphan files and preserve saved success against later failures/rediscovery.
   A page findings/capture save error records a retryable failed outcome without
@@ -316,7 +317,7 @@ report tools. Update these references when behaviour or source paths change.
 Run `npm run build` and relevant focused tests; `npm run test:unit` runs the full
 unit suite. Important coverage:
 
-- Progress, configuration, restore, retries: `resumeProgress`, `resumeScanState`,
+- Progress, configuration, restore, retries: `resumeProgress`, `resumePageSlots`, `resumeScanState`,
   `resumeRestore`, `resumeRetries`, `resumeExclusions`, `resumeIntelligentFallback`.
 - Discovery/publication: `resumeDiscovery`, `resumeQueueOrder`, `resumeCheckpoint`.
 - Captures and lifecycle: `resumeIssueScreenshots`, `resumePageCaptures`,

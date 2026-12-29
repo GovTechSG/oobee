@@ -1,7 +1,7 @@
 import crawlee, { EnqueueStrategy } from 'crawlee';
-import { CrawlRateController, startConcurrencyEnforcer } from './crawlRateController.js';
 import type { BrowserContext, ElementHandle, Frame, Page, Response } from 'playwright';
 import type { PlaywrightCrawlingContext, RequestOptions } from 'crawlee';
+import { CrawlRateController, type PageSaveOutcome, startConcurrencyEnforcer } from './crawlRateController.js';
 import {
   createCrawleeSubFolders,
   getPreLaunchHook,
@@ -143,15 +143,22 @@ const crawlDomain = async ({
   const crawlStartTime = Date.now();
   let dataset: crawlee.Dataset;
   let urlsCrawled: UrlsCrawled;
-  const { requestQueue }: { requestQueue: crawlee.RequestQueue } =
-    await createCrawleeSubFolders(randomToken, requestQueueName, requestQueueOverride ?? scanDiscovery?.queue);
+  const { requestQueue }: { requestQueue: crawlee.RequestQueue } = await createCrawleeSubFolders(
+    randomToken,
+    requestQueueName,
+    requestQueueOverride ?? scanDiscovery?.queue,
+  );
   let durationExceeded = false;
 
   if (fromCrawlIntelligentSitemap) {
     dataset = datasetFromIntelligent;
     urlsCrawled = urlsCrawledFromIntelligent;
   } else {
-    ({ dataset } = await createCrawleeSubFolders(randomToken, requestQueueName, requestQueueOverride ?? scanDiscovery?.queue));
+    ({ dataset } = await createCrawleeSubFolders(
+      randomToken,
+      requestQueueName,
+      requestQueueOverride ?? scanDiscovery?.queue,
+    ));
     urlsCrawled = { ...constants.urlsCrawledObj };
   }
 
@@ -162,7 +169,9 @@ const crawlDomain = async ({
   if (checkpointProgressTracker) {
     // Avoid duplicate page summaries, including those loaded by an earlier Intelligent phase.
     const loadedSuccessfulUrls = new Set(urlsCrawled.scanned.map(page => page.url));
-    for (const saved of checkpointProgressTracker.getPages().filter(page => page.status === 'scanned')) {
+    for (const saved of checkpointProgressTracker
+      .getPages()
+      .filter(page => page.status === 'scanned')) {
       retainedSuccessfulUrls.add(saved.url);
       if (loadedSuccessfulUrls.has(saved.url)) continue;
       const findings = await checkpointProgressTracker.readFindings(saved);
@@ -178,12 +187,15 @@ const crawlDomain = async ({
   if (retainedSuccessfulUrls.size > 0) {
     consoleLogger.info(
       `Retained accessibility findings available: crawler=crawlDomain, scannedPages=${retainedSuccessfulUrls.size}, ` +
-      `remainingPageAllowance=${Math.max(0, maxRequestsPerCrawl - urlsCrawled.scanned.length)}; saved evaluations will be reused.`,
+        `remainingPageAllowance=${Math.max(0, maxRequestsPerCrawl - urlsCrawled.scanned.length)}; saved evaluations will be reused.`,
     );
   }
 
   const pdfDownloads: Promise<void>[] = [];
-  const navigationResponses = new WeakMap<crawlee.Request, { response?: Response; stop: () => void }>();
+  const navigationResponses = new WeakMap<
+    crawlee.Request,
+    { response?: Response; stop: () => void }
+  >();
   const uuidToPdfMapping: Record<string, string> = {};
   const queuedUrlSet = new Set<string>();
   const scannedUrlSet = new Set<string>(urlsCrawled.scanned.map(item => normUrl(item.url)));
@@ -258,8 +270,7 @@ const crawlDomain = async ({
     const selectedElementsString = cssQuerySelectors.join(', ');
 
     const isExcluded = (newPageUrl: string): boolean => {
-      const isUrlManagedBySitemapQueue =
-        sitemapPageUrls?.has(normUrl(newPageUrl)) ?? false;
+      const isUrlManagedBySitemapQueue = sitemapPageUrls?.has(normUrl(newPageUrl)) ?? false;
 
       if (isUrlManagedBySitemapQueue) {
         return true;
@@ -272,7 +283,13 @@ const crawlDomain = async ({
         newPageUrl.toLowerCase().startsWith(pattern),
       );
       const isRobotsDisallowed: boolean = isDisallowedInRobotsTxt(newPageUrl);
-      return isNotSupportedDocument || isAlreadyScanned || isBlacklistedUrl || isNotFollowStrategy || isRobotsDisallowed;
+      return (
+        isNotSupportedDocument ||
+        isAlreadyScanned ||
+        isBlacklistedUrl ||
+        isNotFollowStrategy ||
+        isRobotsDisallowed
+      );
     };
     const setPageListeners = (pageListener: Page): void => {
       // event listener to handle new page popups upon button click
@@ -336,8 +353,7 @@ const crawlDomain = async ({
     const clickDiscoveryDeadline =
       Date.now() + (Number(process.env.OOBEE_CLICK_DISCOVERY_MAX_MS) || 30000);
     const isPageGone = (err?: unknown): boolean =>
-      workingPage.isClosed() ||
-      (err instanceof Error && PAGE_GONE_ERROR_RE.test(err.message));
+      workingPage.isClosed() || (err instanceof Error && PAGE_GONE_ERROR_RE.test(err.message));
     /* eslint-disable no-await-in-loop */
     while (!isAllElementsHandled) {
       if (isPageGone() || Date.now() > clickDiscoveryDeadline) break;
@@ -489,8 +505,7 @@ const crawlDomain = async ({
           }
 
           // Intelligent source URLs stay in the sitemap queue, including failures.
-          const isUrlManagedBySitemapQueue =
-            sitemapPageUrls?.has(normUrl(req.url)) ?? false;
+          const isUrlManagedBySitemapQueue = sitemapPageUrls?.has(normUrl(req.url)) ?? false;
 
           if (isUrlManagedBySitemapQueue) {
             return false;
@@ -558,8 +573,7 @@ const crawlDomain = async ({
     const isCheckpointingDisabled = !scanCheckpoint;
     const hasRetainedSuccessfulEvaluation = retainedSuccessfulUrls.has(request.url);
     const isClickPassRequest = request.label?.startsWith(CLICK_PASS_LABEL_PREFIX) ?? false;
-    const isRequestAttemptAlreadyCounted =
-      checkpointedAttempts.get(request) === request.retryCount;
+    const isRequestAttemptAlreadyCounted = checkpointedAttempts.get(request) === request.retryCount;
 
     const shouldSkipRecordingCheckpointOutcome =
       isCheckpointingDisabled ||
@@ -581,7 +595,7 @@ const crawlDomain = async ({
 
     scanCheckpoint.recordOutcome(
       crawler.autoscaledPool,
-      () => !isAbortingScanNow && !isShutdownRequested()
+      () => !isAbortingScanNow && !isShutdownRequested(),
     );
   };
 
@@ -596,7 +610,8 @@ const crawlDomain = async ({
   const requestedMaxConcurrency = specifiedMaxConcurrency || constants.maxConcurrency;
   const rateController = new CrawlRateController(
     remainingBudget,
-    scanCheckpoint?.limitConcurrencyToCheckpointInterval(requestedMaxConcurrency) ?? requestedMaxConcurrency,
+    scanCheckpoint?.limitConcurrencyToCheckpointInterval(requestedMaxConcurrency) ??
+      requestedMaxConcurrency,
   );
 
   // Bind Basic-auth credentials to the entry URL's origin so Playwright
@@ -620,9 +635,7 @@ const crawlDomain = async ({
   const scopedHeaderContexts = new WeakSet<BrowserContext>();
   const allowInsecureTls =
     !hasCredentials &&
-    ['1', 'true', 'yes'].includes(
-      String(process.env.OOBEE_ALLOW_INSECURE_TLS || '').toLowerCase(),
-    );
+    ['1', 'true', 'yes'].includes(String(process.env.OOBEE_ALLOW_INSECURE_TLS || '').toLowerCase());
   if (hasCredentials) {
     consoleLogger.info(
       '[crawlDomain] Credentials detected — enforcing TLS certificate validation for this scan',
@@ -754,7 +767,9 @@ const crawlDomain = async ({
         },
         // Renderer crashes are almost always OOM; let the controller shed load.
         async ({ page, request }) => {
-          page.once('crash', () => rateController.onRendererCrash(crawler.autoscaledPool, request.url));
+          page.once('crash', () =>
+            rateController.onRendererCrash(crawler.autoscaledPool, request.url),
+          );
         },
         // Attach URL-scheme guards to each new BrowserContext the first time
         // Crawlee routes a request through it. Complements the up-front URL
@@ -778,7 +793,9 @@ const crawlDomain = async ({
               return;
             }
             if (await isRefusedEgressUrl(request.url, request)) {
-              consoleLogger.warn(`Refusing to navigate to internal/metadata address: ${request.url}`);
+              consoleLogger.warn(
+                `Refusing to navigate to internal/metadata address: ${request.url}`,
+              );
               request.skipNavigation = true;
               return;
             }
@@ -806,7 +823,9 @@ const crawlDomain = async ({
           // A loaded DOM without its HTTP response is not evidence of success.
           // Retain an unknown failure for a later resume if neither source has it.
           if (
-            checkpointProgressTracker && !response && !request.skipNavigation &&
+            checkpointProgressTracker &&
+            !response &&
+            !request.skipNavigation &&
             !request.label?.startsWith(CLICK_PASS_LABEL_PREFIX)
           ) {
             request.noRetry = true;
@@ -821,53 +840,54 @@ const crawlDomain = async ({
           const isBlockedResponse = navStatus === 403 || navStatus === 429;
 
           try {
-            if (!isBlockedResponse) await page.evaluate(() => {
-              return new Promise(resolve => {
-                let timeout: ReturnType<typeof setTimeout>;
-                let hardCap: ReturnType<typeof setTimeout>;
-                let mutationCount = 0;
-                const MAX_MUTATIONS = 500; // stop if things never quiet down
-                const OBSERVER_TIMEOUT = 5000; // hard cap on total wait
-                const QUIET_MS = 1000;
+            if (!isBlockedResponse)
+              await page.evaluate(() => {
+                return new Promise(resolve => {
+                  let timeout: ReturnType<typeof setTimeout>;
+                  let hardCap: ReturnType<typeof setTimeout>;
+                  let mutationCount = 0;
+                  const MAX_MUTATIONS = 500; // stop if things never quiet down
+                  const OBSERVER_TIMEOUT = 5000; // hard cap on total wait
+                  const QUIET_MS = 1000;
 
-                const finish = (reason: string) => {
-                  clearTimeout(timeout);
-                  clearTimeout(hardCap);
-                  observer.disconnect();
-                  resolve(reason);
-                };
+                  const finish = (reason: string) => {
+                    clearTimeout(timeout);
+                    clearTimeout(hardCap);
+                    observer.disconnect();
+                    resolve(reason);
+                  };
 
-                const observer = new MutationObserver(() => {
-                  clearTimeout(timeout);
+                  const observer = new MutationObserver(() => {
+                    clearTimeout(timeout);
 
-                  mutationCount += 1;
-                  if (mutationCount > MAX_MUTATIONS) {
-                    finish('Too many mutations, exiting.');
-                    return;
+                    mutationCount += 1;
+                    if (mutationCount > MAX_MUTATIONS) {
+                      finish('Too many mutations, exiting.');
+                      return;
+                    }
+
+                    // restart quiet‑period timer
+                    timeout = setTimeout(() => finish('DOM stabilized.'), QUIET_MS);
+                  });
+
+                  // Initial quiet window: a page that never mutates is already
+                  // stable. This previously used OBSERVER_TIMEOUT, so every
+                  // static page (incl. WAF block pages) waited the full 5s.
+                  timeout = setTimeout(() => finish('No mutations, DOM stable.'), QUIET_MS);
+                  // Overall cap in case the page never settles. Separate timer:
+                  // the old code reused `timeout`, so the first mutation cleared
+                  // the cap and a steady trickle of mutations could extend the
+                  // wait indefinitely (bounded only by MAX_MUTATIONS).
+                  hardCap = setTimeout(() => finish('Observer timeout reached.'), OBSERVER_TIMEOUT);
+
+                  const root = document.documentElement || document.body || document;
+                  if (!root || typeof observer.observe !== 'function') {
+                    resolve('No root node to observe.');
+                  } else {
+                    observer.observe(root, { childList: true, subtree: true });
                   }
-
-                  // restart quiet‑period timer
-                  timeout = setTimeout(() => finish('DOM stabilized.'), QUIET_MS);
                 });
-
-                // Initial quiet window: a page that never mutates is already
-                // stable. This previously used OBSERVER_TIMEOUT, so every
-                // static page (incl. WAF block pages) waited the full 5s.
-                timeout = setTimeout(() => finish('No mutations, DOM stable.'), QUIET_MS);
-                // Overall cap in case the page never settles. Separate timer:
-                // the old code reused `timeout`, so the first mutation cleared
-                // the cap and a steady trickle of mutations could extend the
-                // wait indefinitely (bounded only by MAX_MUTATIONS).
-                hardCap = setTimeout(() => finish('Observer timeout reached.'), OBSERVER_TIMEOUT);
-
-                const root = document.documentElement || document.body || document;
-                if (!root || typeof observer.observe !== 'function') {
-                  resolve('No root node to observe.');
-                } else {
-                  observer.observe(root, { childList: true, subtree: true });
-                }
               });
-            });
           } catch (err) {
             if (err.message?.includes('was destroyed')) {
               return;
@@ -883,7 +903,13 @@ const crawlDomain = async ({
           if (!isLoadedUrlFollowStrategy) {
             // Crawlee can drop this request before requestHandler runs, so record it here.
             urlsCrawled.notScannedRedirects.push({ fromUrl: requestLabelUrl, toUrl: finalUrl });
-            recordUserExcluded(urlsCrawled, requestLabelUrl, 0, finalUrl, checkpointProgressTracker);
+            recordUserExcluded(
+              urlsCrawled,
+              requestLabelUrl,
+              0,
+              finalUrl,
+              checkpointProgressTracker,
+            );
             finalUrl = requestLabelUrl;
           }
 
@@ -908,7 +934,7 @@ const crawlDomain = async ({
             request.url,
             response?.status() ?? 0,
             error.message,
-            request.loadedUrl || request.url
+            request.loadedUrl || request.url,
           );
         }
 
@@ -966,7 +992,9 @@ const crawlDomain = async ({
               if (directIp && isRefusedServerAddress(directIp)) refusedAt = directIp;
             }
             if (refusedAt) {
-              consoleLogger.warn(`Refusing content from internal address ${refusedAt} (${actualUrl})`);
+              consoleLogger.warn(
+                `Refusing content from internal address ${refusedAt} (${actualUrl})`,
+              );
               guiInfoLog(guiInfoStatusTypes.SKIPPED, {
                 statusCode: pageStatusCode,
                 message: pageMessage,
@@ -1027,7 +1055,13 @@ const crawlDomain = async ({
               numScanned: urlsCrawled.scanned.length,
               urlScanned: actualUrl,
             });
-            recordUserExcluded(urlsCrawled, request.url, isBlacklisted(actualUrl, blacklistedPatterns) ? 0 : 1, actualUrl, checkpointProgressTracker);
+            recordUserExcluded(
+              urlsCrawled,
+              request.url,
+              isBlacklisted(actualUrl, blacklistedPatterns) ? 0 : 1,
+              actualUrl,
+              checkpointProgressTracker,
+            );
             return;
           }
 
@@ -1279,7 +1313,9 @@ const crawlDomain = async ({
               if (!movedTo || movedTo === actualUrl || !(await isRefusedEgressUrlNow(movedTo))) {
                 return false;
               }
-              consoleLogger.warn(`Refusing content from internal address ${movedTo} (${request.url})`);
+              consoleLogger.warn(
+                `Refusing content from internal address ${movedTo} (${request.url})`,
+              );
               urlsCrawled.userExcluded.push({
                 url: request.url,
                 pageTitle: request.url,
@@ -1292,7 +1328,10 @@ const crawlDomain = async ({
             if (await refuseMovedPage(page.url())) return;
 
             const pageCapture = await capturePageData(
-              page, actualUrl, randomToken, checkpointProgressTracker?.temporaryScanStateDirectory,
+              page,
+              actualUrl,
+              randomToken,
+              checkpointProgressTracker?.temporaryScanStateDirectory,
             );
 
             // Detect JS redirects that fire during/after axe scan.
@@ -1310,7 +1349,11 @@ const crawlDomain = async ({
 
               const postScanUrl = navigatedToUrl || page.url();
               if (await refuseMovedPage(postScanUrl)) return;
-              if (postScanUrl && postScanUrl !== 'about:blank' && !isFollowStrategy(postScanUrl, request.url, strategy)) {
+              if (
+                postScanUrl &&
+                postScanUrl !== 'about:blank' &&
+                !isFollowStrategy(postScanUrl, request.url, strategy)
+              ) {
                 urlsCrawled.notScannedRedirects.push({
                   fromUrl: request.url,
                   toUrl: postScanUrl,
@@ -1328,80 +1371,56 @@ const crawlDomain = async ({
               // Page/context was destroyed during navigation — handled by outer catch
             }
 
-            // Keep slot claiming and scanned-set updates synchronous. Findings
-            // are saved first, then SQLite success is committed inside the slot.
-            const savedFindings = checkpointProgressTracker
-              ? await checkpointProgressTracker.saveFindings(
-                request.url,
-                actualUrl,
-                pageStatusCode ?? 0, results,
-                randomToken,
-                pageCapture,
-              )
-              : undefined;
+            const normalizedRequestUrl = normUrl(request.url);
+            const normalizedResolvedUrl = isRedirected ? normUrl(actualUrl) : normalizedRequestUrl;
+            const duplicateRedirect = () =>
+              isRedirected && scannedResolvedUrlSet.has(normalizedResolvedUrl);
+            let pageSaveOutcome: PageSaveOutcome;
 
-            // Restored original/retry records can finish the same URL together.
-            // Recheck after the async findings write, before claiming a page slot.
-            if (checkpointProgressTracker && scannedUrlSet.has(normUrl(request.url))) {
-              await enqueueProcess(page, enqueueLinks, browserContext, request);
+            if (checkpointProgressTracker) {
+              const urlDeduplicationKeys: [string, string] = [
+                `request:${normalizedRequestUrl}`,
+                `resolved:${normalizedResolvedUrl}`,
+              ];
+
+              const isPageAlreadyScanned = () =>
+                scannedUrlSet.has(normalizedRequestUrl) || duplicateRedirect();
+
+              const saveFindingsAndMarkScanned = async () => {
+                const savedFindings = await checkpointProgressTracker.saveFindings(
+                  request.url,
+                  actualUrl,
+                  pageStatusCode ?? 0,
+                  results,
+                  randomToken,
+                  pageCapture,
+                );
+                checkpointProgressTracker.markScanned(savedFindings);
+                scannedUrlSet.add(normalizedRequestUrl);
+                scannedResolvedUrlSet.add(normalizedResolvedUrl);
+              };
+
+              pageSaveOutcome = await rateController.saveCheckpointPageFindings(
+                urlDeduplicationKeys,
+                isPageAlreadyScanned,
+                saveFindingsAndMarkScanned,
+              );
+            } else if (duplicateRedirect()) {
+              pageSaveOutcome = 'duplicate';
+            } else {
+              pageSaveOutcome = rateController.claimSlot() ? 'saved' : 'full';
+            }
+
+            if (pageSaveOutcome === 'duplicate') {
+              if (checkpointProgressTracker && scannedUrlSet.has(normalizedRequestUrl)) {
+                await enqueueProcess(page, enqueueLinks, browserContext, request);
+              } else {
+                urlsCrawled.notScannedRedirects.push({ fromUrl: request.url, toUrl: actualUrl });
+              }
               return;
             }
 
-            if (isRedirected) {
-              const isLoadedUrlInCrawledUrls = scannedResolvedUrlSet.has(normUrl(actualUrl));
-
-              if (isLoadedUrlInCrawledUrls) {
-                urlsCrawled.notScannedRedirects.push({
-                  fromUrl: request.url,
-                  toUrl: actualUrl, // i.e. actualUrl
-                });
-                return;
-              }
-
-              if (rateController.claimSlot()) {
-                if (savedFindings) {
-                  checkpointProgressTracker?.markScanned(savedFindings);
-                }
-
-                guiInfoLog(guiInfoStatusTypes.SCANNED, {
-                  statusCode: pageStatusCode,
-                  message: pageMessage,
-                  numScanned: urlsCrawled.scanned.length,
-                  urlScanned: request.url,
-                });
-
-                urlsCrawled.scanned.push({
-                  url: request.url,
-                  pageTitle: results.pageTitle,
-                  actualUrl, // i.e. actualUrl
-                });
-                rateController.onSuccess(crawler.autoscaledPool);
-                lastSuccessTime = Date.now();
-                // Request checkpoint pause before potentially slow link/click discovery.
-                recordCheckpointOutcome(request);
-                if (rateController.isLimitReached()) {
-                  isAbortingScanNow = true;
-                  activeCrawler.autoscaledPool.abort();
-                }
-                scannedUrlSet.add(normUrl(request.url));
-                scannedResolvedUrlSet.add(normUrl(actualUrl));
-
-                urlsCrawled.scannedRedirects.push({
-                  fromUrl: request.url,
-                  toUrl: actualUrl, // i.e. actualUrl
-                });
-
-                results.url = request.url;
-                results.actualUrl = actualUrl;
-                if (!checkpointProgressTracker) {
-                  await dataset.pushData(results);
-                }
-              }
-            } else if (rateController.claimSlot()) {
-              if (savedFindings) {
-                checkpointProgressTracker?.markScanned(savedFindings);
-              }
-
+            if (pageSaveOutcome === 'saved') {
               guiInfoLog(guiInfoStatusTypes.SCANNED, {
                 statusCode: pageStatusCode,
                 message: pageMessage,
@@ -1410,7 +1429,7 @@ const crawlDomain = async ({
               });
               urlsCrawled.scanned.push({
                 url: request.url,
-                actualUrl: request.url,
+                actualUrl: isRedirected ? actualUrl : request.url,
                 pageTitle: results.pageTitle,
               });
               rateController.onSuccess(crawler.autoscaledPool);
@@ -1421,9 +1440,14 @@ const crawlDomain = async ({
                 isAbortingScanNow = true;
                 activeCrawler.autoscaledPool.abort();
               }
-              scannedUrlSet.add(normUrl(request.url));
-              scannedResolvedUrlSet.add(normUrl(request.url));
+              if (isRedirected) {
+                urlsCrawled.scannedRedirects.push({ fromUrl: request.url, toUrl: actualUrl });
+                results.url = request.url;
+                results.actualUrl = actualUrl;
+              }
               if (!checkpointProgressTracker) {
+                scannedUrlSet.add(normalizedRequestUrl);
+                scannedResolvedUrlSet.add(normalizedResolvedUrl);
                 await dataset.pushData(results);
               }
             }
@@ -1432,7 +1456,13 @@ const crawlDomain = async ({
           }
 
           if (followRobots)
-            await getUrlsFromRobotsTxt(request.url, browser, userDataDirectory, extraHTTPHeaders, url);
+            await getUrlsFromRobotsTxt(
+              request.url,
+              browser,
+              userDataDirectory,
+              extraHTTPHeaders,
+              url,
+            );
           await enqueueProcess(page, enqueueLinks, browserContext, request);
         } catch (e) {
           if (checkpointProgressTracker?.failure) {
@@ -1486,7 +1516,6 @@ const crawlDomain = async ({
                   }
                 });
               }
-
             }
           } catch {
             // Recovery failed; Crawlee will retry the request automatically
@@ -1511,20 +1540,47 @@ const crawlDomain = async ({
             throw e;
           }
         } finally {
-          if (checkpointProgressTracker && !checkpointProgressTracker.failure && !request.label?.startsWith(CLICK_PASS_LABEL_PREFIX)) {
-            const pageError = urlsCrawled.error.slice(errorsBeforeRequest).find(item => item.url === request.url);
-            const excludedPage = urlsCrawled.userExcluded.slice(exclusionsBeforeRequest).find(item => item.url === request.url);
+          if (
+            checkpointProgressTracker &&
+            !checkpointProgressTracker.failure &&
+            !request.label?.startsWith(CLICK_PASS_LABEL_PREFIX)
+          ) {
+            const pageError = urlsCrawled.error
+              .slice(errorsBeforeRequest)
+              .find(item => item.url === request.url);
+            const excludedPage = urlsCrawled.userExcluded
+              .slice(exclusionsBeforeRequest)
+              .find(item => item.url === request.url);
 
             if (pageError) {
-              checkpointProgressTracker.recordFailure(request.url, pageStatusCode ?? 0, pageError.metadata || 'Accessibility scan failed', pageError.actualUrl);
+              checkpointProgressTracker.recordFailure(
+                request.url,
+                pageStatusCode ?? 0,
+                pageError.metadata || 'Accessibility scan failed',
+                pageError.actualUrl,
+              );
             } else if (excludedPage) {
               if ((excludedPage.httpStatusCode ?? 0) >= 400) {
-                checkpointProgressTracker.recordFailure(request.url, pageStatusCode ?? 0, excludedPage.metadata || pageMessage, excludedPage.actualUrl);
+                checkpointProgressTracker.recordFailure(
+                  request.url,
+                  pageStatusCode ?? 0,
+                  excludedPage.metadata || pageMessage,
+                  excludedPage.actualUrl,
+                );
               } else {
-                checkpointProgressTracker.recordExclusion(request.url, pageStatusCode ?? 0, excludedPage.metadata || 'Page excluded', excludedPage.actualUrl);
+                checkpointProgressTracker.recordExclusion(
+                  request.url,
+                  pageStatusCode ?? 0,
+                  excludedPage.metadata || 'Page excluded',
+                  excludedPage.actualUrl,
+                );
               }
             } else if (pageStatusCode && pageStatusCode >= 400) {
-              checkpointProgressTracker.recordFailure(request.url, pageStatusCode, pageMessage || `HTTP ${pageStatusCode}`);
+              checkpointProgressTracker.recordFailure(
+                request.url,
+                pageStatusCode,
+                pageMessage || `HTTP ${pageStatusCode}`,
+              );
             }
             recordCheckpointOutcome(request);
           }
@@ -1535,7 +1591,8 @@ const crawlDomain = async ({
         const pageMessage =
           (error instanceof Error ? error.message : typeof error === 'string' ? error : '') ||
           request.errorMessages?.join('; ') ||
-          response?.statusText() || '';
+          response?.statusText() ||
+          '';
         if (scanDuration > 0 && Date.now() - crawlStartTime > scanDuration * 1000) {
           durationExceeded = true;
           isAbortingScanNow = true;
@@ -1545,15 +1602,20 @@ const crawlDomain = async ({
           return;
         }
         if (!request.label?.startsWith(CLICK_PASS_LABEL_PREFIX)) {
-          checkpointProgressTracker?.recordFailure(request.url, pageStatusCode ?? 0, pageMessage, request.loadedUrl || request.url);
+          checkpointProgressTracker?.recordFailure(
+            request.url,
+            pageStatusCode ?? 0,
+            pageMessage,
+            request.loadedUrl || request.url,
+          );
           recordCheckpointOutcome(request);
         }
 
         // Handle download-triggered navigation errors: Playwright throws
         // "Download is starting" when page.goto() hits a file download URL.
         // Crawlee retries 3 times (all fail) then lands here.
-        const isDownloadError = request.errorMessages?.some(
-          (msg: string) => msg.includes('Download is starting'),
+        const isDownloadError = request.errorMessages?.some((msg: string) =>
+          msg.includes('Download is starting'),
         );
         if (isDownloadError) {
           if (isScanPdfs) {
@@ -1620,14 +1682,19 @@ const crawlDomain = async ({
           return;
         }
 
-        const isSafeBrowsingBlock = !!process.env.GOOGLE_SAFE_BROWSING &&
-          request.errorMessages?.some((msg: string) =>
-            msg.includes('ERR_BLOCKED_BY_CLIENT') ||
-            msg.includes('ERR_BLOCKED_BY_RESPONSE'),
+        const isSafeBrowsingBlock =
+          !!process.env.GOOGLE_SAFE_BROWSING &&
+          request.errorMessages?.some(
+            (msg: string) =>
+              msg.includes('ERR_BLOCKED_BY_CLIENT') || msg.includes('ERR_BLOCKED_BY_RESPONSE'),
           );
 
         if (isSafeBrowsingBlock) {
-          checkpointProgressTracker?.recordExclusion(request.url, pageStatusCode ?? 0, 'Blocked by Safe Browsing');
+          checkpointProgressTracker?.recordExclusion(
+            request.url,
+            pageStatusCode ?? 0,
+            'Blocked by Safe Browsing',
+          );
           guiInfoLog(guiInfoStatusTypes.SKIPPED, {
             statusCode: pageStatusCode,
             message: pageMessage,
@@ -1699,7 +1766,11 @@ const crawlDomain = async ({
   // arrives during crawler.run() can abort the autoscaledPool. Without this,
   // the container's SIGKILL lands mid-write and produces a corrupted results.zip.
   registerCrawler(crawler);
-  const stopEnforcer = startConcurrencyEnforcer('domain', () => crawler.autoscaledPool, rateController);
+  const stopEnforcer = startConcurrencyEnforcer(
+    'domain',
+    () => crawler.autoscaledPool,
+    rateController,
+  );
   // Real timer: the per-request check only runs after a successful navigation,
   // so failing or hanging requests could keep the crawl past the cap
   // (01a25a5c-asgard-0004).
@@ -1759,7 +1830,10 @@ const crawlDomain = async ({
         .map(item => item.actualUrl || item.url)
         .filter(pageUrl => {
           try {
-            return isSameHostname(new URL(pageUrl).hostname, seedHostname) && !clickPassVisited.has(pageUrl);
+            return (
+              isSameHostname(new URL(pageUrl).hostname, seedHostname) &&
+              !clickPassVisited.has(pageUrl)
+            );
           } catch {
             return false;
           }
@@ -1806,7 +1880,11 @@ const crawlDomain = async ({
       // iteration reuses the crawler instance and re-publishes it so a signal
       // during this pass can still abort the pool cleanly.
       registerCrawler(crawler);
-      const stopClickPassEnforcer = startConcurrencyEnforcer('domain-clickpass', () => crawler.autoscaledPool, rateController);
+      const stopClickPassEnforcer = startConcurrencyEnforcer(
+        'domain-clickpass',
+        () => crawler.autoscaledPool,
+        rateController,
+      );
       // Real deadline timer for this pass: the first run's timer was cleared, and
       // click-pass requests can run long without hitting a per-request check
       // (01a25b21-asgard-0003).
@@ -1873,7 +1951,9 @@ const crawlDomain = async ({
     } else if (scanDiscovery) {
       const snapshot = await scanDiscovery.saveState();
       const queueState = snapshot.queues[0];
-      consoleLogger.info(`Discovery state saved: queue=${queueState.name}, handledRequests=${queueState.handledRequests}, pendingRequests=${queueState.pendingRequests}, path=${scanDiscovery.statePath}.`);
+      consoleLogger.info(
+        `Discovery state saved: queue=${queueState.name}, handledRequests=${queueState.handledRequests}, pendingRequests=${queueState.pendingRequests}, path=${scanDiscovery.statePath}.`,
+      );
     }
     guiInfoLog(guiInfoStatusTypes.COMPLETED, {});
   }

@@ -218,7 +218,7 @@ export class CheckpointScanPageProgressTracker {
     );
   }
 
-  /** Write findings first; the caller commits success only after claiming a scan slot. */
+  /** The crawler reserves a slot before writing and commits success after the files are durable. */
   async saveFindings(
     url: string,
     actualUrl: string,

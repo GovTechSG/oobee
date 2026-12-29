@@ -3,6 +3,8 @@ import fs from 'fs';
 import os from 'os';
 import { consoleLogger } from '../logs.js';
 
+export type PageSaveOutcome = 'saved' | 'duplicate' | 'full';
+
 export interface ConcurrencyPool {
   maxConcurrency: number;
   minConcurrency?: number;
@@ -18,6 +20,8 @@ export interface ConcurrencyPool {
 //   - renderer crashes / sustained container memory pressure (memCap)
 export class CrawlRateController {
   private scannedCount = 0;
+  private readonly pendingWrites = new Map<string, Promise<void>>();
+  private reservedSlots = 0;
   private readonly maxPages: number;
   private consecutiveFailures = 0;
   private successesSinceReduction = 0;
@@ -87,6 +91,63 @@ export class CrawlRateController {
     }
     this.scannedCount++;
     return true;
+  }
+
+  // Serialize only competing URLs or handlers waiting for the last available slot.
+  // A failed write frees its reservation so a waiting retry can still succeed.
+  async saveCheckpointPageFindings(
+    urlDeduplicationKeys: [string, ...string[]],
+    isPageAlreadyScanned: () => boolean,
+    saveFindingsAndMarkScanned: () => Promise<void>,
+  ): Promise<PageSaveOutcome> {
+    while (true) {
+      if (isPageAlreadyScanned()) return 'duplicate';
+
+      let pendingWriteForSameUrl: Promise<void> | undefined;
+      for (const deduplicationKey of urlDeduplicationKeys) {
+        pendingWriteForSameUrl = this.pendingWrites.get(deduplicationKey);
+        if (pendingWriteForSameUrl) {
+          break;
+        }
+      }
+
+      if (pendingWriteForSameUrl) {
+        await pendingWriteForSameUrl;
+      } else if (this.claimSlot()) {
+        break;
+      } else if (this.reservedSlots) {
+        await Promise.race(this.pendingWrites.values());
+      } else {
+        return 'full';
+      }
+    }
+
+    let notifyWaitingHandlers: () => void;
+    const writeFinished = new Promise<void>(resolve => {
+      notifyWaitingHandlers = resolve;
+    });
+
+    for (const deduplicationKey of urlDeduplicationKeys) {
+      this.pendingWrites.set(deduplicationKey, writeFinished);
+    }
+
+    this.reservedSlots++;
+
+    try {
+      await saveFindingsAndMarkScanned();
+      return 'saved';
+    } catch (error) {
+      this.releaseSlot();
+      throw error;
+    } finally {
+      this.reservedSlots--;
+
+      for (const deduplicationKey of urlDeduplicationKeys) {
+        this.pendingWrites.delete(deduplicationKey);
+      }
+
+      notifyWaitingHandlers();
+    }
   }
 
   // Gives back a slot claimed ahead of work that did not end up scanned.
@@ -258,7 +319,7 @@ export class CrawlRateController {
   }
 
   isLimitReached(): boolean {
-    return this.scannedCount >= this.maxPages;
+    return this.scannedCount - this.reservedSlots >= this.maxPages;
   }
 }
 

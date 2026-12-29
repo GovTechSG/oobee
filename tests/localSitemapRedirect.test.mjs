@@ -142,6 +142,29 @@ const worker = `
         checkpointProgressTracker.discover(url);
       }
     }
+    if (config.duplicateResumeRequests || config.competingClaim) {
+      // Distinct screenshot bytes expose orphan assets even for identical pages.
+      const { issueScreenshot, writeIssueScreenshot } = await import('./tests/fixtures/issueScreenshot.mjs');
+      const source = path.join(config.dir, 'attempt');
+      const save = checkpointProgressTracker.saveFindings.bind(checkpointProgressTracker);
+      let sequence = 0;
+      checkpointProgressTracker.saveFindings = async (...args) => {
+        const image = Buffer.concat([issueScreenshot, Buffer.from(String(++sequence))]);
+        const screenshotPath = await writeIssueScreenshot(source, image);
+        args[3].mustFix.rules['fixture-image'] = { items: [{ screenshotPath }] };
+        args[4] = source;
+        return save(...args);
+      };
+    }
+    if (config.competingClaim) {
+      // Simulate another handler taking the last slot just before this one tries.
+      const { CrawlRateController } = await load('crawlers/crawlRateController.js');
+      const claim = CrawlRateController.prototype.claimSlot;
+      CrawlRateController.prototype.claimSlot = function () {
+        claim.call(this);
+        return claim.call(this);
+      };
+    }
     if (config.failFindingsAssetUrl) {
       const saveFindings = checkpointProgressTracker.saveFindings.bind(checkpointProgressTracker);
       checkpointProgressTracker.saveFindings = (...args) => {
@@ -275,7 +298,21 @@ async function crawl(config) {
     assert.equal(result.code, 0, result.log);
     assert.ok(fs.existsSync(path.join(dir, 'outcome.json')), result.log + fs.readdirSync(dir)
       .filter(f => f.endsWith('.txt')).map(f => fs.readFileSync(path.join(dir, f), 'utf8')).join('\n'));
-    return JSON.parse(fs.readFileSync(path.join(dir, 'outcome.json'), 'utf8'));
+    const outcome = JSON.parse(fs.readFileSync(path.join(dir, 'outcome.json'), 'utf8'));
+    if (config.duplicateResumeRequests || config.competingClaim) {
+      const findings = path.join(dir, 'findings');
+      const files = fs.existsSync(findings) ? fs.readdirSync(findings).map(name => 'findings/' + name) : [];
+      const referenced = outcome.progress.map(row => row.findings_file).filter(Boolean);
+      assert.deepEqual(files.sort(), referenced.sort(), 'Every retained findings file must have a scanned row');
+      const images = path.join(dir, 'elemScreenshots', 'html');
+      const screenshots = fs.existsSync(images) ? fs.readdirSync(images) : [];
+      const expected = referenced.map(file => {
+        const { findings } = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+        return path.basename(findings.mustFix.rules['fixture-image'].items[0].screenshotPath);
+      });
+      assert.deepEqual(screenshots.sort(), expected.sort(), 'Only referenced screenshots should be retained');
+    }
+    return outcome;
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -620,6 +657,15 @@ test('tracked sitemap keeps a wholly unavailable response eligible for a later r
   assert.equal(result.progress[0].http_status, 0);
   assert.equal(result.progress[0].findings_file, null);
   assert.match(result.progress[0].reason, /Missing HTTP navigation response/);
+});
+
+test('tracked sitemap writes no findings when another handler claims the last slot', async () => {
+  const result = await crawl({
+    url: proxy, remote: true, trackProgress: true, competingClaim: true, maxPages: 1,
+    routes: { [proxy]: page('Last slot') },
+  });
+  assert.equal(result.scanned.length, 0);
+  assert.ok(result.progress.some(row => row.url === proxy));
 });
 
 test('tracked sitemap accepts concurrent restored retry records for a URL only once', async () => {
