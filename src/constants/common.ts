@@ -1405,12 +1405,15 @@ export const getLinksFromSitemap = async (
       }
       return;
     }
-    if (isDisallowedInRobotsTxt(url)) return;
     if (!isInSitemapScope(url)) return;
     // Page entries, like child sitemaps, must not point a remote sitemap
     // at the local filesystem.
     if (fromRemote && (isFilePath(url.trim()) || !/^https?:\/\//i.test(url.trim()))) {
       consoleLogger.warn(`Refusing non-http(s) entry listed in remote sitemap: ${url}`);
+      return;
+    }
+    if (isDisallowedInRobotsTxt(url)) {
+      onRobotsDisallowed?.(url);
       return;
     }
 

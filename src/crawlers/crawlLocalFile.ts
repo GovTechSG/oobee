@@ -27,6 +27,9 @@ import { consoleLogger, guiInfoLog } from '../logs.js';
 import crawlSitemap from './crawlSitemap.js';
 import { getPdfStoragePath, getStoragePath, register } from '../utils.js';
 import { capturePageData } from './pageCapture.js';
+import type { CheckpointScanPageProgressTracker } from '../resume/checkpointScanPageProgressTracker.js';
+import type { ScanDiscoveryQueue } from '../resume/pageDiscovery/scanDiscoveryQueue.js';
+import type { ScanCheckpointCoordinator } from '../resume/scanCheckpointCoordinator.js';
 
 export const crawlLocalFile = async ({
   url,
@@ -48,6 +51,9 @@ export const crawlLocalFile = async ({
   userUrlInputFromIntelligent = null,
   datasetFromIntelligent = null,
   urlsCrawledFromIntelligent = null,
+  checkpointProgressTracker,
+  scanDiscovery,
+  scanCheckpoint,
 }: {
   url: string;
   randomToken: string;
@@ -68,6 +74,9 @@ export const crawlLocalFile = async ({
   userUrlInputFromIntelligent?: string | null;
   datasetFromIntelligent?: Dataset | null;
   urlsCrawledFromIntelligent?: UrlsCrawled | null;
+  checkpointProgressTracker?: CheckpointScanPageProgressTracker;
+  scanDiscovery?: ScanDiscoveryQueue;
+  scanCheckpoint?: ScanCheckpointCoordinator;
 }) => {
   let dataset: any;
   let urlsCrawled: UrlsCrawled;
@@ -93,7 +102,7 @@ export const crawlLocalFile = async ({
   url = convertLocalFileToPath(url);
 
   // Check if the sitemapUrl is a local file and if it exists
-  if (!fs.existsSync(url) && !isFilePath(url)) {
+  if (!scanDiscovery?.sitemapFetchSummary && !fs.existsSync(url) && !isFilePath(url)) {
     // Convert to an absolute path
     let normalizedPath = path.resolve(url);
 
@@ -137,6 +146,9 @@ export const crawlLocalFile = async ({
       crawledFromLocalFile: true,
       strategy,
       ruleset,
+      checkpointProgressTracker,
+      scanDiscovery,
+      scanCheckpoint,
     });
 
     urlsCrawled = { ...urlsCrawled, ...updatedUrlsCrawled };

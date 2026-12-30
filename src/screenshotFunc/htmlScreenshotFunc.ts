@@ -5,13 +5,14 @@ import path from 'path';
 // import { silentLogger } from '../logs.js';
 import { Result } from 'axe-core';
 import { Frame, Page } from 'playwright';
+import { IssueScreenshotDirectories } from '../constants/scanCapturePaths.js';
 import {
   ContrastDOMContext,
   NodeResultWithScreenshot,
   ResultWithScreenshot,
 } from '../crawlers/commonCrawlerFunc.js';
 
-const screenshotMap: Record<string, string> = {}; // Map of screenshot hashkey to its buffer value and screenshot path
+const pendingScreenshotWrites = new Map<string, Promise<void>>();
 
 // Resolve an axe node target to the frame that owns the element. axe encodes
 // elements inside iframes as [iframeSelector, ..., elementSelector]; shadow DOM
@@ -169,7 +170,7 @@ export const takeScreenshotForHTMLElements = async (
 
             if (isVisible) {
               const buffer = await currLocator.screenshot({ timeout: locatorTimeout });
-              const screenshotPath = getScreenshotPath(buffer, randomToken);
+              const screenshotPath = await getScreenshotPath(buffer, randomToken);
               nodeWithScreenshotPath.screenshotPath = screenshotPath;
               screenshotCount++;
             } else {
@@ -198,40 +199,36 @@ const generateBufferHash = (buffer: Buffer): string => {
   return hash.digest('hex');
 };
 
-const getScreenshotPath = (buffer: Buffer, randomToken: string): string => {
-  let hashKey = generateBufferHash(buffer);
-  const existingPath = screenshotMap[hashKey];
-  // If exists identical entry in screenshot map, get its filepath
-  if (existingPath) {
-    return existingPath;
+const getScreenshotPath = async (buffer: Buffer, randomToken: string): Promise<string> => {
+  const screenshotPath = generateScreenshotPath(generateBufferHash(buffer));
+  const destination = path.resolve(randomToken, screenshotPath);
+  let pendingWrite = pendingScreenshotWrites.get(destination);
+
+  if (!pendingWrite) {
+    if (fs.existsSync(destination)) return screenshotPath;
+    pendingWrite = saveImageBufferToFile(buffer, destination);
+    pendingScreenshotWrites.set(destination, pendingWrite);
   }
-  // Create new entry in screenshot map
-  hashKey = generateBufferHash(buffer);
-  const path = generateScreenshotPath(hashKey);
-  screenshotMap[hashKey] = path;
 
-  // Save image file to local storage
-  saveImageBufferToFile(buffer, `${randomToken}/${path}`);
+  try {
+    // Findings must never reference an image whose write is still in the background.
+    await pendingWrite;
+  } finally {
+    if (pendingScreenshotWrites.get(destination) === pendingWrite) {
+      pendingScreenshotWrites.delete(destination);
+    }
+  }
 
-  return path;
+  return screenshotPath;
 };
 
 const generateScreenshotPath = (hashKey: string) => {
-  return `elemScreenshots/html/${hashKey}.jpeg`;
+  return `${IssueScreenshotDirectories.Html}/${hashKey}.jpeg`;
 };
 
-const saveImageBufferToFile = (buffer: Buffer, fileName: string) => {
-  if (!fileName) return;
-  // Find and create parent directories recursively if not exist
-  const absPath = path.resolve(fileName);
-  const dir = path.dirname(absPath);
-  fs.mkdir(dir, { recursive: true }, err => {
-    if (err) console.log('Error trying to create parent directory(s):', err);
-    // Write the image buffer to file
-    fs.writeFile(absPath, buffer, err => {
-      if (err) console.log('Error trying to write file:', err);
-    });
-  });
+const saveImageBufferToFile = async (buffer: Buffer, fileName: string): Promise<void> => {
+  await fs.promises.mkdir(path.dirname(fileName), { recursive: true });
+  await fs.promises.writeFile(fileName, buffer);
 };
 
 // const hasMultipleLocators = async (locator) => await locator.count() > 1;

@@ -40,25 +40,37 @@ Please ensure the following requirements are met:
 
 #### Node.js
 
-- Node.js 22.15 or above (Node 22 LTS or 24 LTS recommended). The npm scripts start Node with `--use-system-ca`, which older versions reject.
+- Node.js 24.22.1 or above. Node.js 24 is the development and CI baseline, matching the Node.js 24 runtime used by Docker and the portable installers.
 - To check your version of Node, go into terminal and paste the command bellow
 
 ```shell
 node -v
 ```
 
-- If you do not have node, or if there is a need to manage your node versions, you can consider using [Node Version Manager (NVM)](https://github.com/nvm-sh/nvm). After NVM is installed, you can then install an LTS version of Node:
+- If you do not have node, or if there is a need to manage your node versions, you can consider using [Node Version Manager (NVM)](https://github.com/nvm-sh/nvm). After NVM is installed, install the latest Node.js 24 release:
 
 ```shell
 # Install NodeJS version with NVM
-nvm install --lts
+nvm install 24
 
 # For subsequent use, you will need to run the command below each time you open a new terminal
-nvm use --lts
+nvm use 24
 ```
 
 - Install the required NPM packages with `npm install`.
 - Build the project with `npm run build` before you try to run it with `npm start`.
+
+#### SQLite runtime verification
+
+Resume uses Node.js's built-in [`node:sqlite` module](https://nodejs.org/download/release/latest-v24.x/docs/api/sqlite.html); no separate SQLite installation or database server is required. Docker verifies support during its build.
+
+To verify your local runtime:
+
+```shell
+npm run verify:sqlite
+```
+
+The check writes and reopens a temporary database, verifies persistence and removes it. Enable scan checkpoints with `--checkpoint-dir`; see the [resume guide](./RESUME.md).
 
 #### Java JRE/JDK
 
@@ -333,14 +345,14 @@ The help text and CLI messages are shown in Japanese when your terminal or OS la
 ```shell
 Oobee version: <version>
 Usage: npm run cli -- -c <crawler> -d <device> -w <viewport> -u <url> OPTIONS
+Resume: npm run cli -- -c <crawler> --checkpoint-dir <path>
 
 Options:
       --help                         Show help                         [boolean]
   -c, --scanner                      Type of scan, 1) sitemap, 2) website crawl,
-                                     3) custom flow, 4) intelligent 5) local
+                                     3) custom flow, 4) intelligent, 5) local
                                      file                             [required]
-  -u, --url                          Website URL you want to scan
-                                                             [string] [required]
+  -u, --url                          Website URL you want to scan       [string]
   -d, --customDevice                 Device you want to scan            [string]
   -w, --viewportWidth                Viewport width (in pixels) you want to scan
                                                                         [number]
@@ -456,6 +468,17 @@ Options:
   -z, --websiteTag                   Tag to identify the website in telemetry.
                                      Overrides OOBEE_TAGGED_WEBSITE env var.
                                                                         [string]
+      --checkpoint-dir               Local checkpoint location or scan results
+                                     folder; use the original -c scanner with an
+                                     existing checkpoint to resume. auto saves
+                                     inside a new scan's results folder.
+                                     Download cloud checkpoints locally before
+                                     resuming                           [string]
+      --checkpoint-every-outcomes    New scan checkpoint interval in page
+                                     outcomes (default: 20)             [number]
+      --regenerate-reports           Regenerate reports from a checkpoint at its
+                                     successful-page limit without scanning.
+                                     Resume only.                      [boolean]
 
 Examples:
   To scan sitemap of website:
@@ -486,6 +509,41 @@ Any other terminal or OS language, or an unsupported `OOBEE_LANG` value, falls b
 | macOS / Linux | `export LANG=ja_JP.UTF-8` (or a Japanese system language when `LANG` is unset) | add `--lang ja` or `export OOBEE_LANG=ja` |
 | Windows (PowerShell / cmd) | Regional format 日本語 (日本), or `$env:OOBEE_LANG="ja"` | add `--lang ja` or `$env:OOBEE_LANG="ja"` |
 
+
+### Resume scans
+
+Save progress in checkpoints to resume an interrupted scan while keeping saved
+accessibility results. Website, sitemap, Intelligent and local XML/TXT sitemap
+scans support checkpoints.
+
+Start a sitemap scan and save a checkpoint after every two page outcomes:
+
+```shell
+npm run build && OOBEE_VERBOSE=true npm run cli -- -c 1 \
+  -u https://www.tech.gov.sg/sitemap.xml \
+  -k "GovTech Accessibility:accessibility@tech.gov.sg" \
+  -p 5 -t 1 -g yes -a none \
+  --checkpoint-dir auto \
+  --checkpoint-every-outcomes 2
+```
+
+To resume, keep the same scanner and use the results folder printed by the first
+scan instead of `auto`:
+
+```shell
+OOBEE_VERBOSE=true npm run cli -- -c 1 \
+  -k "GovTech Accessibility:accessibility@tech.gov.sg" \
+  --checkpoint-dir "./results/<generated-scan-folder>"
+```
+
+Oobee restores the latest complete checkpoint, reuses saved successful evaluations
+and continues eligible unfinished work. Reports are regenerated in the original
+results folder. If the successful-page limit is already reached, Oobee logs the
+limit and exits. Add `--regenerate-reports` to the resume command to explicitly
+rebuild reports from that completed checkpoint.
+
+See the [resume guide](./RESUME.md) for scanner-specific commands, checkpoint files,
+retry behaviour, cloud integration and report generation.
 
 ### Basic Auth
 
@@ -690,7 +748,7 @@ const URL_NO_COMMAS_REGEX = RegExp('https?://(www\\.)?[\\p{L}0-9][-\\p{L}0-9@:%.
 SyntaxError: Invalid regular expression: /https?://(www\.)?[\p{L}0-9][-\p{L}0-9@:%\._\+~#=]{0,254}[\p{L}0-9]\.[a-z]{2,63}(:\d{1,5})?(/[-\p{L}0-9@:%_\+.~#?&//=\(\)]*)?/: Invalid escape
 ```
 
-**Solution**: Install Node.js 22.15 or above (Node 22 LTS or 24 LTS).
+**Solution**: Install Node.js 24.22.1 or above. Run `nvm install 24` and `nvm use 24` if using NVM.
 
 ### Compiled against a different Node.js version
 
@@ -767,15 +825,8 @@ Oobee may send information to the website or URL where the user chooses to initi
 
 ## Development and Testing Helpers
 
-Useful helpers for Oobee developers
-### Generate new HTML
-When working on EJS (HTML, CSS, JS), use the following helper script to test your changes so that you do not need to run a full scan to get the new report in results directory.
-
-It uses the existing report *.json files for the embedded HTML dataset.
-
-```
-npx tsx dev/runGenerateJustHtmlReport.ts results/<report directory>
-```
+See [report generation tools](./RESUME.md#report-generation-tools) for regenerating
+saved reports, previewing HTML/EJS/CSS changes and merging independent scan results.
 
 ### Update the CLI help in the READMEs
 The CLI help blocks in `README.md` (English) and `README.ja.md` (Japanese) are generated from the built CLI. After changing CLI options or `src/i18n/locales/*/cli.json`, regenerate them:
@@ -792,5 +843,10 @@ npm run test:unit   # fast unit tests (Node's built-in test runner)
 npm run test:e2e    # end-to-end tests (starts real scans, takes several minutes)
 npm run lint        # ESLint, must have zero warnings
 ```
+Unit tests are discovered automatically under `tests/` using the `*.test.mjs`
+suffix, including subfolders. Browser suites (`*.browser.test.mjs` and
+`localSitemapRedirect.test.mjs`) and `e2e.test.mjs` run separately. Adding a unit
+test does not require editing `package.json`.
+
 Run `npm run build` before `npm run test:e2e`. Pull requests run the unit and e2e tests (`PR Tests` workflow); lint is not run in CI at the moment.
 

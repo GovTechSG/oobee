@@ -42,25 +42,37 @@ Oobee を NodeJS モジュールとして使い、エンドツーエンドテス
 
 #### Node.js
 
-- Node.js 22.15 以上（Node 22 LTS または 24 LTS を推奨）。npm スクリプトは Node を `--use-system-ca` 付きで起動するため、それより古いバージョンでは起動できません。
+- Node.js 24.22.1 以上。開発と CI の基準は Node.js 24 で、Docker とポータブル版で使用する Node.js 24 の実行環境に合わせています。
 - Node のバージョンは、ターミナルで次のコマンドを実行して確認できます。
 
 ```shell
 node -v
 ```
 
-- Node がインストールされていない場合や、Node のバージョンを管理したい場合は、[Node Version Manager (NVM)](https://github.com/nvm-sh/nvm) の利用を検討してください。NVM をインストールしたら、LTS 版の Node をインストールします。
+- Node がインストールされていない場合や、Node のバージョンを管理したい場合は、[Node Version Manager (NVM)](https://github.com/nvm-sh/nvm) の利用を検討してください。NVM をインストールしたら、Node.js 24 の最新版をインストールします。
 
 ```shell
 # NVM で NodeJS をインストールする
-nvm install --lts
+nvm install 24
 
 # 以降は、新しいターミナルを開くたびに次のコマンドを実行する必要があります
-nvm use --lts
+nvm use 24
 ```
 
 - `npm install` で必要な npm パッケージをインストールします。
 - `npm start` で実行する前に、`npm run build` でプロジェクトをビルドしてください。
+
+#### SQLite の実行環境の確認
+
+再開機能は Node.js 組み込みの [`node:sqlite` モジュール](https://nodejs.org/download/release/latest-v24.x/docs/api/sqlite.html)を使用するため、SQLite の個別インストールやデータベースサーバーは不要です。Docker ではビルド時に動作を検証します。
+
+ローカルの実行環境は、次のコマンドで確認できます。
+
+```shell
+npm run verify:sqlite
+```
+
+このコマンドは一時データベースに値を書き込み、再度開いて保存を確認した後、一時ファイルを削除します。スキャンのチェックポイントは `--checkpoint-dir` で有効にします。詳細は[再開ガイド（英語）](./RESUME.md)を参照してください。
 
 #### Java JRE/JDK
 
@@ -330,6 +342,7 @@ CLI モードは、継続的インテグレーション（CI）環境での実�
 Oobee バージョン: <version>
 使い方: npm run cli -- -c <クローラー> -d <デバイス> -w <ビューポート> -u <url>
 オプション
+再開: npm run cli -- -c <クローラー> --checkpoint-dir <path>
 
 オプション:
       --help                         ヘルプを表示                         [真偽]
@@ -339,8 +352,7 @@ Oobee バージョン: <version>
                                      custom（カスタムフロー）、4)
                                      intelligent（インテリジェント）、5)
                                      localfile（ローカルファイル）        [必須]
-  -u, --url                          スキャンするウェブサイトの URL
-                                                                 [文字列] [必須]
+  -u, --url                          スキャンするウェブサイトの URL     [文字列]
   -d, --customDevice                 スキャンに使用するデバイス         [文字列]
   -w, --viewportWidth                スキャンに使用するビューポートの幅（ピクセ
                                      ル）                                 [数値]
@@ -460,6 +472,16 @@ Oobee バージョン: <version>
   -z, --websiteTag                   テレメトリーでウェブサイトを識別するための
                                      タグ。環境変数 OOBEE_TAGGED_WEBSITE
                                      より優先されます。                 [文字列]
+      --checkpoint-dir               ローカルのチェックポイント保存先またはスキ
+                                     ャン結果フォルダー。auto
+                                     は新規スキャンの結果フォルダー内に保存しま
+                                     す。クラウドのチェックポイントは再開前にロ
+                                     ーカルへダウンロードしてください   [文字列]
+      --checkpoint-every-outcomes    新規スキャンでチェックポイントを作成するペ
+                                     ージ処理結果の間隔（既定: 20）       [数値]
+      --regenerate-reports           成功したページ数が上限に達したチェックポイ
+                                     ントから、スキャンせずにレポートを再生成し
+                                     ます。再開時のみ使用できます。       [真偽]
 
 例:
   ウェブサイトのサイトマップをスキャンする:
@@ -489,6 +511,33 @@ Oobee バージョン: <version>
 | --- | --- | --- |
 | macOS / Linux | `export LANG=ja_JP.UTF-8`（`LANG` が未設定の場合は、システムの言語を日本語にする） | `--lang ja` を指定するか `export OOBEE_LANG=ja` |
 | Windows（PowerShell / cmd） | 地域設定を「日本語 (日本)」にするか `$env:OOBEE_LANG="ja"` | `--lang ja` を指定するか `$env:OOBEE_LANG="ja"` |
+
+### スキャンの再開
+
+進捗をチェックポイントに保存すると、中断したスキャンを再開し、保存済みのアクセシビリティ評価結果を引き継げます。ウェブサイト、サイトマップ、インテリジェント、およびローカルの XML/TXT サイトマップのスキャンに対応しています。
+
+次のコマンドはサイトマップをスキャンし、ページの処理結果が 2 件記録されるごとにチェックポイントを保存します。
+
+```shell
+npm run build && OOBEE_VERBOSE=true npm run cli -- -c 1 \
+  -u https://www.tech.gov.sg/sitemap.xml \
+  -k "GovTech Accessibility:accessibility@tech.gov.sg" \
+  -p 5 -t 1 -g yes -a none \
+  --checkpoint-dir auto \
+  --checkpoint-every-outcomes 2
+```
+
+再開する場合は、同じスキャナーを指定し、`auto` の代わりに最初のスキャンで表示された結果フォルダーを指定します。
+
+```shell
+OOBEE_VERBOSE=true npm run cli -- -c 1 \
+  -k "GovTech Accessibility:accessibility@tech.gov.sg" \
+  --checkpoint-dir "./results/<generated-scan-folder>"
+```
+
+Oobee は最新の完全なチェックポイントを復元し、保存済みの成功した評価結果を再利用して、再試行の対象となる未完了の処理を続行します。レポートは元の結果フォルダーに再生成されます。成功したページ数が上限に達している場合は、その旨を表示して終了します。完了したチェックポイントからレポートを再生成するには、再開コマンドに `--regenerate-reports` を追加してください。
+
+スキャナー別のコマンド、チェックポイントファイル、再試行の動作、クラウド連携、レポート生成については、[再開機能の詳細ガイド（英語）](./RESUME.md)を参照してください。
 
 ### Basic 認証
 
@@ -692,7 +741,7 @@ const URL_NO_COMMAS_REGEX = RegExp('https?://(www\\.)?[\\p{L}0-9][-\\p{L}0-9@:%.
 SyntaxError: Invalid regular expression: /https?://(www\.)?[\p{L}0-9][-\p{L}0-9@:%\._\+~#=]{0,254}[\p{L}0-9]\.[a-z]{2,63}(:\d{1,5})?(/[-\p{L}0-9@:%_\+.~#?&//=\(\)]*)?/: Invalid escape
 ```
 
-**解決方法**: Node.js 22.15 以上（Node 22 LTS または 24 LTS）をインストールしてください。
+**解決方法**: Node.js 24.22.1 以上をインストールしてください。NVM を使用している場合は、`nvm install 24` と `nvm use 24` を実行してください。
 
 ### 別の Node.js バージョンでコンパイルされたモジュール
 
@@ -769,15 +818,7 @@ Oobee は、ユーザーがスキャンを開始したウェブサイトまた�
 
 ## 開発・テスト用ヘルパー
 
-Oobee の開発者向けの便利なヘルパーです。
-### HTML の再生成
-EJS（HTML、CSS、JS）を編集する際は、次のヘルパースクリプトで変更を確認できます。結果ディレクトリに新しいレポートを得るためにスキャン全体を実行する必要はありません。
-
-既存のレポートの *.json ファイルを、埋め込み HTML のデータセットとして使用します。
-
-```
-npx tsx dev/runGenerateJustHtmlReport.ts results/<report directory>
-```
+保存済みレポートの再生成、HTML/EJS/CSS の変更のプレビュー、独立したスキャン結果の統合については、[レポート生成ツール（英語）](./RESUME.md#report-generation-tools)を参照してください。
 
 ### README の CLI ヘルプの更新
 `README.md`（英語）と `README.ja.md`（日本語）の CLI ヘルプは、ビルドした CLI から生成しています。CLI のオプションや `src/i18n/locales/*/cli.json` を変更したら、次のコマンドで再生成してください。
@@ -787,3 +828,15 @@ npm run build && node scripts/updateReadmeCliHelp.mjs
 ```
 
 `node scripts/updateReadmeCliHelp.mjs --check` は、どちらかのブロックが古い場合にエラーで終了します。
+
+### テストの実行
+
+```
+npm run test:unit   # 単体テスト（Node.js 組み込みのテストランナー）
+npm run test:e2e    # エンドツーエンドテスト（実際のスキャンを開始するため、数分かかります）
+npm run lint        # ESLint。警告は 0 件である必要があります
+```
+
+単体テストは、サブフォルダーを含む `tests/` 配下の `*.test.mjs` ファイルから自動検出されます。ブラウザーを使用するテスト（`*.browser.test.mjs` と `localSitemapRedirect.test.mjs`）、および `e2e.test.mjs` は別途実行します。単体テストを追加する際に `package.json` を編集する必要はありません。
+
+`npm run test:e2e` の前に `npm run build` を実行してください。プルリクエストでは、単体テストとエンドツーエンドテストが `PR Tests` ワークフローで実行されます。現在、CI では lint を実行していません。

@@ -99,6 +99,7 @@ RUN npm install --omit=dev
 
 # Copy source and compile TypeScript
 COPY --chown=purple:purple . .
+RUN npm run verify:sqlite
 # Fail the image build if oobee doesn't compile, instead of shipping an image with no dist/cli.js.
 RUN npm run build && node dist/cli.js --help > /dev/null
 

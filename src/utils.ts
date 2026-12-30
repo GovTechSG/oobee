@@ -18,6 +18,8 @@ import { consoleLogger, errorsTxtPath, silentLogger } from './logs.js';
 import { getAxeConfiguration } from './crawlers/custom/getAxeConfiguration.js';
 import JSZip from 'jszip';
 import { createReadStream, createWriteStream } from 'fs';
+import { pipeline } from 'node:stream/promises';
+import { ScreenshotAndPageCaptureDirectories, ReportCheckpointAssetsDirectory, PageCaptureRootDirectory } from './constants/scanCapturePaths.js';
 import { randomBytes } from 'crypto';
 
 // Shared telemetry opt-out check: OOBEE_DISABLE_TELEMETRY=1 (or true/yes)
@@ -32,6 +34,21 @@ export const getVersion = () => {
   const versionNum = loadJSON('../package.json').version;
 
   return versionNum;
+};
+
+export const formatScanDuration = (durationMs: number): string => {
+  // Round before splitting units so 59.95 seconds becomes 1 minute.
+  const totalTenths = Math.round(durationMs / 100);
+  const hours = Math.floor(totalTenths / 36_000);
+  const minutes = Math.floor(totalTenths / 600) % 60;
+  const seconds = (totalTenths % 600) / 10;
+  const parts: string[] = [];
+
+  if (hours > 0) parts.push(`${hours} hour${hours === 1 ? '' : 's'}`);
+  if (minutes > 0) parts.push(`${minutes} minute${minutes === 1 ? '' : 's'}`);
+  if (seconds > 0 || parts.length === 0) parts.push(`${seconds} second${seconds === 1 ? '' : 's'}`);
+
+  return parts.join(' ');
 };
 
 export const getHost = (url: string): string => new URL(url).host;
@@ -1145,7 +1162,12 @@ const assertReplaceableZipTarget = (zipFilePath: string): void => {
   }
 };
 
-export const zipResults = async (zipName: string, resultsPath: string): Promise<void> => {
+export const zipResults = async (
+  zipName: string,
+  resultsPath: string,
+  checkpointDirectory?: string,
+  resumeScanAssets?: { reportAssetFiles: Set<string> },
+): Promise<void> => {
   const zipFilePath = resolveZipOutputPath(zipName, resultsPath);
   assertReplaceableZipTarget(zipFilePath);
 
@@ -1161,56 +1183,91 @@ export const zipResults = async (zipName: string, resultsPath: string): Promise<
   if (!stats.isDirectory()) {
     throw new Error(`resultsPath is not a directory: ${resultsPath}`);
   }
+  const zipAbortController = new AbortController();
+  const inputStreams: ReturnType<typeof createReadStream>[] = [];
+  const addFileToZip = (zipFolder: JSZip, name: string, filePath: string): void => {
+    const input = createReadStream(filePath);
+    // A queued JSZip input can fail before JSZip starts reading it.
+    input.on('error', error => zipAbortController.abort(error));
+    inputStreams.push(input);
+    zipFolder.file(name, input);
+  };
+
   async function addFolderToZip(folderPath: string, zipFolder: JSZip, isRoot = false): Promise<void> {
     const items = await fs.readdir(folderPath);
     for (const item of items) {
       if (isRoot && (item === 'datasets' || item === 'request_queues' || item === 'key_value_stores')) continue;
       const fullPath = path.join(folderPath, item);
+      // Retained scan state lives beside reports when --checkpoint-dir auto is used.
+      const isResumeScanCheckpointDirectory =
+        (checkpointDirectory && path.resolve(fullPath) === path.resolve(checkpointDirectory)) ||
+        (resumeScanAssets && path.resolve(fullPath) === path.resolve(resultsPath, ReportCheckpointAssetsDirectory));
+      if (isResumeScanCheckpointDirectory) {
+        continue;
+      }
       const stats = await fs.stat(fullPath);
       if (stats.isDirectory()) {
         const folder = zipFolder.folder(item);
         await addFolderToZip(fullPath, folder);
       } else {
         // Add file as a stream so that it doesn't load the entire file into memory
-        zipFolder.file(item, createReadStream(fullPath));
+        addFileToZip(zipFolder, item, fullPath);
       }
     }
   }
 
-  const zip = new JSZip();
-  await addFolderToZip(resultsPath, zip, true);
-
-  const zipStream = zip.generateNodeStream({
-    type: 'nodebuffer',
-    streamFiles: true,
-    compression: 'DEFLATE',
-  });
-
-  // Write to a fresh, never-followed temp name in the same directory and
-  // rename it into place, so a symlink planted at zipFilePath after the
-  // check above is replaced rather than written through.
-  const tmpZipPath = path.join(
-    path.dirname(zipFilePath),
-    `.${path.basename(zipFilePath)}.${randomBytes(8).toString('hex')}.tmp`,
-  );
-  const fd = fs.openSync(
-    tmpZipPath,
-    fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0),
-    0o666,
-  );
   try {
-    await new Promise((resolve, reject) => {
-      const outStream = createWriteStream(tmpZipPath, { fd });
-      zipStream.on('error', reject);
-      zipStream.pipe(outStream)
-        .on('finish', () => resolve(undefined))
-        .on('error', reject);
+    const zip = new JSZip();
+    await addFolderToZip(resultsPath, zip, true);
+    if (resumeScanAssets) {
+      for (const file of resumeScanAssets.reportAssetFiles) {
+        const isResumeScanScreenshotOrPageCaptureFile = ScreenshotAndPageCaptureDirectories.some(
+          directory => file.startsWith(`${directory}/`),
+        );
+        const isPageCaptureManifest = file === `${PageCaptureRootDirectory}/domManifest.json`;
+        if (!isResumeScanScreenshotOrPageCaptureFile && !isPageCaptureManifest) {
+          throw new Error(`Invalid report capture reference: ${file}`);
+        }
+        const relativeReportPath = `${ReportCheckpointAssetsDirectory}/${file}`;
+        addFileToZip(zip, relativeReportPath, path.join(resultsPath, relativeReportPath));
+      }
+    }
+
+    zipAbortController.signal.throwIfAborted();
+    const zipStream = zip.generateNodeStream({
+      type: 'nodebuffer',
+      streamFiles: true,
+      compression: 'DEFLATE',
     });
-    assertReplaceableZipTarget(zipFilePath);
-    fs.renameSync(tmpZipPath, zipFilePath);
-  } catch (err) {
-    try { fs.unlinkSync(tmpZipPath); } catch { /* already gone */ }
-    throw err;
+
+    // Write to a fresh, never-followed temp name in the same directory and
+    // rename it into place, so a symlink planted at zipFilePath after the
+    // check above is replaced rather than written through.
+    const tmpZipPath = path.join(
+      path.dirname(zipFilePath),
+      `.${path.basename(zipFilePath)}.${randomBytes(8).toString('hex')}.tmp`,
+    );
+    const fd = fs.openSync(
+      tmpZipPath,
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0),
+      0o666,
+    );
+    try {
+      await pipeline(zipStream, createWriteStream(tmpZipPath, { fd }), { signal: zipAbortController.signal });
+      const archive = await fs.stat(tmpZipPath);
+      if (archive.size === 0) {
+        throw new Error('ZIP archive is empty');
+      }
+      assertReplaceableZipTarget(zipFilePath);
+      fs.renameSync(tmpZipPath, zipFilePath);
+    } catch (error) {
+      await fs.unlink(tmpZipPath).catch(() => {});
+      throw error;
+    }
+  } catch (error) {
+    throw zipAbortController.signal.reason ?? error;
+  } finally {
+    inputStreams.forEach(input => input.destroy());
   }
 };
 

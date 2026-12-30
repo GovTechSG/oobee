@@ -1,6 +1,7 @@
 import crawlee, { EnqueueStrategy, LaunchContext, Request, RequestList, Dataset } from 'crawlee';
-import { CrawlRateController, startConcurrencyEnforcer } from './crawlRateController.js';
 import fs from 'fs';
+import type { Response } from 'playwright';
+import { CrawlRateController, type PageSaveOutcome, startConcurrencyEnforcer } from './crawlRateController.js';
 import {
   createCrawleeSubFolders,
   getPreLaunchHook,
@@ -30,7 +31,6 @@ import {
   getLinksFromSitemap,
   getEgressLaunchOptions,
   isDisallowedInRobotsTxt,
-  isSkippedUrl,
   waitForPageLoaded,
   isFilePath,
   isEntryInternal,
@@ -43,7 +43,13 @@ import {
   getResponseHopUrls,
   clonedProfileHasCookies,
 } from '../constants/common.js';
-import { areLinksEqual, isFollowStrategy, isWhitelistedContentType, normUrl, register } from '../utils.js';
+import {
+  areLinksEqual,
+  isFollowStrategy,
+  isWhitelistedContentType,
+  normUrl,
+  register,
+} from '../utils.js';
 import {
   handlePdfDownload,
   runPdfScan,
@@ -56,6 +62,43 @@ import { ViewportSettingsClass } from '../combine.js';
 import { capturePageData } from './pageCapture.js';
 import { addUrlGuardScript } from './guards/urlGuard.js';
 import { registerCrawler, unregisterCrawler, isShutdownRequested } from '../shutdownController.js';
+import type { CheckpointScanPageProgressTracker } from '../resume/checkpointScanPageProgressTracker.js';
+import type { ScanDiscoveryQueue } from '../resume/pageDiscovery/scanDiscoveryQueue.js';
+import type { ScanCheckpointCoordinator } from '../resume/scanCheckpointCoordinator.js';
+
+export const SitemapCrawlStopReasons = {
+  Completed: 'completed',
+  FailureThreshold: 'failure-threshold',
+  IdleTimeout: 'idle-timeout',
+  PageLimit: 'page-limit',
+  DurationLimit: 'duration-limit',
+  Shutdown: 'shutdown',
+  CheckpointFailure: 'checkpoint-failure',
+} as const;
+
+export type SitemapCrawlStopReason =
+  (typeof SitemapCrawlStopReasons)[keyof typeof SitemapCrawlStopReasons];
+
+export type SitemapCrawlResult = {
+  urlsCrawled: UrlsCrawled;
+  durationExceeded: boolean;
+  stopReason: SitemapCrawlStopReason;
+};
+
+// Operator exclusion patterns apply to every sitemap-listed and enqueued URL,
+// not only redirected pages, matching crawlDomain's isBlacklisted
+// (01a25de4-asgard-0004).
+export const isExcludedByOperator = (target: string, blacklistedPatterns: string[]): boolean => {
+  if (!blacklistedPatterns || blacklistedPatterns.length === 0) return false;
+  try {
+    const { hostname } = new URL(target);
+    return blacklistedPatterns.some(
+      pattern => new RegExp(pattern).test(hostname) || new RegExp(pattern).test(target),
+    );
+  } catch {
+    return false;
+  }
+};
 
 const crawlSitemap = async ({
   sitemapUrl,
@@ -76,12 +119,17 @@ const crawlSitemap = async ({
   userUrl = '',
   scanDuration = 0,
   fromCrawlIntelligentSitemap = false,
-  userUrlInputFromIntelligent = null,
-  datasetFromIntelligent = null,
-  urlsCrawledFromIntelligent = null,
+  userUrlInputFromIntelligent = '',
+  datasetFromIntelligent,
+  urlsCrawledFromIntelligent,
   crawledFromLocalFile = false,
   ruleset = [],
   requestQueueName,
+  discoveredPageRequestQueue,
+  sitemapPageUrls,
+  checkpointProgressTracker,
+  scanDiscovery,
+  scanCheckpoint,
   scannedSitemapsFromIntelligent,
 }: {
   sitemapUrl: string;
@@ -108,52 +156,111 @@ const crawlSitemap = async ({
   ruleset?: RuleFlags[];
   requestQueueName?: string;
   scannedSitemapsFromIntelligent?: Set<string>;
-}) => {
+  discoveredPageRequestQueue?: crawlee.RequestQueue;
+  sitemapPageUrls?: Set<string>;
+  checkpointProgressTracker?: CheckpointScanPageProgressTracker;
+  scanDiscovery?: ScanDiscoveryQueue;
+  scanCheckpoint?: ScanCheckpointCoordinator;
+}): Promise<SitemapCrawlResult | undefined> => {
   const crawlStartTime = Date.now();
   let dataset: crawlee.Dataset;
   let urlsCrawled: UrlsCrawled;
   let durationExceeded = false;
   let isAbortingScan = false;
+  let stopReason: SitemapCrawlStopReason = SitemapCrawlStopReasons.Completed;
   let lastSuccessTime = Date.now();
   // Default 0 = disabled (no idle-timeout abort). Any positive value enables
   // aborting after that many minutes without a successful scan.
   const maxIdleMinutes = Number(process.env.OOBEE_MAX_IDLE_MINUTES) || 0;
   const maxIdleMs = maxIdleMinutes > 0 ? maxIdleMinutes * 60 * 1000 : 0;
-  const remainingBudget = fromCrawlIntelligentSitemap
-    ? Math.max(0, maxRequestsPerCrawl - urlsCrawledFromIntelligent.scanned.length)
-    : maxRequestsPerCrawl;
-  const rateController = new CrawlRateController(
-    remainingBudget,
-    specifiedMaxConcurrency || constants.maxConcurrency,
-  );
   const initialNoSuccessFailureAbortThreshold = Math.max(5, Math.min(maxRequestsPerCrawl, 25));
 
   if (fromCrawlIntelligentSitemap) {
+    if (!datasetFromIntelligent || !urlsCrawledFromIntelligent) {
+      throw new Error('Intelligent sitemap scans require a shared dataset and crawl results.');
+    }
+
     dataset = datasetFromIntelligent;
     urlsCrawled = urlsCrawledFromIntelligent;
   } else {
-    ({ dataset } = await createCrawleeSubFolders(randomToken, requestQueueName));
+    ({ dataset } = await createCrawleeSubFolders(
+      randomToken,
+      requestQueueName,
+      scanDiscovery?.queue,
+    ));
     urlsCrawled = { ...constants.urlsCrawledObj };
   }
+
+  // Visiting already scanned pages just to find links does not count as a new checkpoint outcome.
+  const retainedSuccessfulUrls = new Set<string>();
+
+  if (checkpointProgressTracker) {
+    for (const saved of checkpointProgressTracker
+      .getPages()
+      .filter(page => page.status === 'scanned')) {
+      const findings = await checkpointProgressTracker.readFindings(saved);
+
+      urlsCrawled.scanned.push({
+        url: saved.url,
+        actualUrl: saved.actual_url || saved.url,
+        pageTitle: findings.pageTitle,
+      });
+
+      retainedSuccessfulUrls.add(saved.url);
+    }
+  }
+
+  if (retainedSuccessfulUrls.size > 0) {
+    consoleLogger.info(
+      `Retained accessibility findings available: crawler=crawlSitemap, scannedPages=${retainedSuccessfulUrls.size}, ` +
+        `remainingPageAllowance=${Math.max(0, maxRequestsPerCrawl - urlsCrawled.scanned.length)}; saved evaluations will be reused.`,
+    );
+  }
+
+  const remainingBudget =
+    fromCrawlIntelligentSitemap || checkpointProgressTracker
+      ? Math.max(0, maxRequestsPerCrawl - urlsCrawled.scanned.length)
+      : maxRequestsPerCrawl;
+
+  const requestedMaxConcurrency = specifiedMaxConcurrency || constants.maxConcurrency;
+  const rateController = new CrawlRateController(
+    remainingBudget,
+    scanCheckpoint?.limitConcurrencyToCheckpointInterval(requestedMaxConcurrency) ??
+      requestedMaxConcurrency,
+  );
 
   if (!crawledFromLocalFile && isFilePath(sitemapUrl)) {
     console.log('Local file crawling not supported for sitemap. Please provide a valid URL.');
     return;
   }
 
-  const linksFromSitemap = await getLinksFromSitemap(
-    sitemapUrl,
-    maxRequestsPerCrawl,
-    browser,
-    userDataDirectory,
-    userUrlInputFromIntelligent,
-    fromCrawlIntelligentSitemap,
-    extraHTTPHeaders,
-    strategy,
-    userUrl || sitemapUrl,
-    robotsUrl => recordUserExcluded(urlsCrawled, robotsUrl, 4),
-    scannedSitemapsFromIntelligent,
-  );
+  // A restored queue is the retained work list. Do not add URLs from a newer sitemap.
+  const linksFromSitemap = scanDiscovery?.sitemapFetchSummary
+    ? []
+    : await getLinksFromSitemap(
+        sitemapUrl,
+        maxRequestsPerCrawl,
+        browser,
+        userDataDirectory,
+        userUrlInputFromIntelligent,
+        fromCrawlIntelligentSitemap,
+        extraHTTPHeaders,
+        strategy,
+        userUrl || sitemapUrl,
+        robotsUrl =>
+          recordUserExcluded(urlsCrawled, robotsUrl, 4, robotsUrl, checkpointProgressTracker),
+        scannedSitemapsFromIntelligent,
+      );
+
+  if (scanDiscovery) {
+    scanDiscovery.sitemapFetchSummary ??= structuredClone(
+      constants.sitemapFetchedLinks ?? {
+        totalLinksFetchedFromSitemaps: 0,
+        fetchedSitemaps: [],
+      },
+    );
+    constants.sitemapFetchedLinks = scanDiscovery.sitemapFetchSummary;
+  }
 
   sitemapUrl = encodeURI(sitemapUrl);
 
@@ -166,9 +273,10 @@ const crawlSitemap = async ({
   // RequestList from the sitemap XML — RequestList entries bypass queue dedup.
   // Track previously scanned URLs so we can filter the RequestList upfront and
   // short-circuit the handler for any that slip through.
-  const scannedUrlSet = fromCrawlIntelligentSitemap
-    ? new Set<string>(urlsCrawled.scanned.map(item => normUrl(item.url)))
-    : null;
+  const scannedUrlSet =
+    fromCrawlIntelligentSitemap || checkpointProgressTracker
+      ? new Set<string>(urlsCrawled.scanned.map(item => normUrl(item.url)))
+      : null;
   const { playwrightDeviceDetailsObject } = viewportSettings;
   const { maxConcurrency } = constants;
   // Bind Basic-auth credentials to the entry URL's origin so Playwright
@@ -189,9 +297,16 @@ const crawlSitemap = async ({
   );
   const attachOperatorHeaders = Boolean(credentialEntryUrl);
   if (!attachOperatorHeaders && Object.keys(extraHTTPHeaders || {}).length > 0) {
-    consoleLogger.warn('[crawlSitemap] Authorization and scoped operator headers not sent: the sitemap lists no http(s) page to bind them to');
-  } else if (credentialEntryUrl !== (userUrl || sitemapUrl) && Object.keys(extraHTTPHeaders || {}).length > 0) {
-    consoleLogger.info(`[crawlSitemap] Operator headers bound to ${new URL(credentialEntryUrl).origin}`);
+    consoleLogger.warn(
+      '[crawlSitemap] Authorization and scoped operator headers not sent: the sitemap lists no http(s) page to bind them to',
+    );
+  } else if (
+    credentialEntryUrl !== (userUrl || sitemapUrl) &&
+    Object.keys(extraHTTPHeaders || {}).length > 0
+  ) {
+    consoleLogger.info(
+      `[crawlSitemap] Operator headers bound to ${new URL(credentialEntryUrl).origin}`,
+    );
   }
 
   // asgard-0004: operator headers (Cookie, X-Api-Key, WAF bypass tokens, ...)
@@ -225,29 +340,12 @@ const crawlSitemap = async ({
     clonedProfileHasCookies(userDataDirectory);
   const allowInsecureTls =
     !hasCredentials &&
-    ['1', 'true', 'yes'].includes(
-      String(process.env.OOBEE_ALLOW_INSECURE_TLS || '').toLowerCase(),
-    );
+    ['1', 'true', 'yes'].includes(String(process.env.OOBEE_ALLOW_INSECURE_TLS || '').toLowerCase());
   if (hasCredentials) {
     consoleLogger.info(
       '[crawlSitemap] Credentials detected — enforcing TLS certificate validation for this scan',
     );
   }
-
-  // Operator exclusion patterns apply to every sitemap-listed and enqueued URL,
-  // not only redirected pages, matching crawlDomain's isBlacklisted
-  // (01a25de4-asgard-0004).
-  const isExcludedByOperator = (target: string): boolean => {
-    if (!blacklistedPatterns || blacklistedPatterns.length === 0) return false;
-    try {
-      const { hostname } = new URL(target);
-      return blacklistedPatterns.some(
-        pattern => new RegExp(pattern).test(hostname) || new RegExp(pattern).test(target),
-      );
-    } catch {
-      return false;
-    }
-  };
 
   // Filter out URLs already scanned in previous phases to avoid navigating to
   // them at all (the handler-level check is a safety net, not the primary gate).
@@ -256,8 +354,8 @@ const crawlSitemap = async ({
     : linksFromSitemap;
 
   const filteredSources = notScannedSources.filter(req => {
-    if (isExcludedByOperator(req.url)) {
-      recordUserExcluded(urlsCrawled, req.url, 0);
+    if (isExcludedByOperator(req.url, blacklistedPatterns)) {
+      recordUserExcluded(urlsCrawled, req.url, 0, req.url, checkpointProgressTracker);
       return false;
     }
     return true;
@@ -269,15 +367,60 @@ const crawlSitemap = async ({
     );
   }
 
-  const requestList = await RequestList.open({
-    sources: filteredSources,
-  });
+  const requestList = scanDiscovery
+    ? undefined
+    : await RequestList.open({
+        sources: filteredSources,
+      });
 
-  // Always create a request queue alongside the request list. An empty queue
-  // has zero impact on crawl behavior (Crawlee processes RequestList first).
-  // Having it available enables: download re-enqueue for PDF scanning,
-  // 403 rate-limit retry, and enqueueLinks for intelligent sitemap discovery.
-  const { requestQueue } = await createCrawleeSubFolders(randomToken, requestQueueName);
+  // Ordinary scans pair RequestList with a queue for retries, PDF downloads and
+  // intelligent discovery. Tracked scans use only the retained queue.
+  const { requestQueue } = await createCrawleeSubFolders(
+    randomToken,
+    requestQueueName,
+    scanDiscovery?.queue,
+  );
+
+  if (scanDiscovery) {
+    for (const source of filteredSources) {
+      const added = await requestQueue.addRequest(source);
+
+      if (!added.wasAlreadyPresent) {
+        checkpointProgressTracker?.discover(source.url);
+      }
+    }
+
+    await scanCheckpoint?.initialize();
+
+    if (!scanCheckpoint) {
+      await scanDiscovery.saveState();
+    }
+  }
+
+  const navigationResponses = new WeakMap<Request, { response?: Response; stop: () => void }>();
+  const checkpointedAttempts = new WeakMap<Request, number>();
+
+  const recordCheckpointOutcome = (request: Request) => {
+    if (
+      !scanCheckpoint ||
+      retainedSuccessfulUrls.has(request.url) ||
+      checkpointedAttempts.get(request) === request.retryCount
+    ) {
+      return;
+    }
+
+    const progress = checkpointProgressTracker?.getPage(request.url);
+
+    if (!progress || progress.status === 'pending' || progress.status === 'in_progress') {
+      return;
+    }
+
+    checkpointedAttempts.set(request, request.retryCount);
+    scanCheckpoint.recordOutcome(
+      crawler.autoscaledPool,
+      () => !isAbortingScan && !isShutdownRequested(),
+    );
+  };
 
   // asgard-0004: PDF downloads may reach internal addresses only when the
   // operator's own entry URL is internal (localhost / intranet scans).
@@ -306,8 +449,9 @@ const crawlSitemap = async ({
   // would let a host that rebound to an internal address pass.
   const isRefusedEgressUrlNow = async (target: string): Promise<boolean> =>
     isRefusedHostKind(await classifyUrlHost(target), entryIsInternal);
-  const egressGuardedContexts = new WeakSet<object>();
-  const recordRefusedEgress = (requestUrl: string, statusCode?: number) => {
+  const routeSetupByContext = new WeakMap<object, Promise<void>>();
+  const recordRefusedEgress = (request: Request, statusCode?: number) => {
+    const requestUrl = request.url;
     guiInfoLog(guiInfoStatusTypes.SKIPPED, {
       numScanned: urlsCrawled.scanned.length,
       urlScanned: requestUrl,
@@ -321,6 +465,13 @@ const crawlSitemap = async ({
       metadata: STATUS_CODE_METADATA[0],
       httpStatusCode: 0,
     });
+    checkpointProgressTracker?.recordExclusion(
+      requestUrl,
+      statusCode ?? 0,
+      'Navigation to an internal/metadata address refused',
+      requestUrl,
+    );
+    recordCheckpointOutcome(request);
   };
 
   // Shared with handlePdfDownload so PDFs stream through the same client the crawler uses.
@@ -366,6 +517,20 @@ const crawlSitemap = async ({
       requestQueue,
       maxRequestRetries: 3,
       postNavigationHooks: [
+        async context => {
+          const navigationResponseCapture = navigationResponses.get(context.request);
+
+          if (!context.response && navigationResponseCapture?.response) {
+            context.response = navigationResponseCapture.response;
+          }
+
+          navigationResponseCapture?.stop();
+
+          if (checkpointProgressTracker && !context.response && !context.request.skipNavigation) {
+            context.request.noRetry = true;
+            throw new Error(`Missing HTTP navigation response for ${context.request.url}`);
+          }
+        },
         async ({ page, response }) => {
           // Blocked responses are recorded/retried without being scanned, so
           // there's nothing to wait for. Without this, every 403/429 paid the
@@ -424,7 +589,7 @@ const crawlSitemap = async ({
             });
           } catch (err) {
             // Handle page navigation errors gracefully
-            if (err.message.includes('was destroyed')) {
+            if (err instanceof Error && err.message.includes('was destroyed')) {
               return; // Page navigated or closed, no need to handle
             }
             throw err; // Rethrow unknown errors
@@ -432,10 +597,40 @@ const crawlSitemap = async ({
         },
       ],
       preNavigationHooks: [
+        async ({ page, request }) => {
+          if (!checkpointProgressTracker) {
+            return;
+          }
+
+          checkpointProgressTracker.beginAttempt(request.url);
+          navigationResponses.get(request)?.stop();
+
+          const capture = (response: Response) => {
+            if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) {
+              const navigationResponseCapture = navigationResponses.get(request);
+
+              if (navigationResponseCapture) {
+                navigationResponseCapture.response = response;
+              }
+            }
+          };
+
+          const stop = () => {
+            page.off('response', capture);
+            page.off('close', stop);
+            navigationResponses.delete(request);
+          };
+
+          navigationResponses.set(request, { stop });
+          page.on('response', capture);
+          page.once('close', stop);
+        },
         ...preNavigationHooks(navHeaders),
         // Renderer crashes are almost always OOM; let the controller shed load.
         async ({ page, request }) => {
-          page.once('crash', () => rateController.onRendererCrash(crawler.autoscaledPool, request.url));
+          page.once('crash', () =>
+            rateController.onRendererCrash(crawler.autoscaledPool, request.url),
+          );
         },
         // asgard-0004: attach non-Authorization operator headers per request,
         // only when the request is within headerScope.
@@ -454,13 +649,16 @@ const crawlSitemap = async ({
         // browser requests them.
         async ({ page }) => {
           const ctx = page.context();
-          if (egressGuardedContexts.has(ctx)) return;
-          egressGuardedContexts.add(ctx);
+          let routeReady = routeSetupByContext.get(ctx);
           // Shared guard (01a25b21-asgard-0002): same egress policy as the other
           // crawlers, and in PAC mode it also follows and checks redirect hops of
           // sub-resources and frames. No fallbackUrl: the sitemap URL is not a page
           // to restore, so a refused landing goes to about:blank.
-          addUrlGuardScript(ctx, { refuseNavigation: isRefusedEgressUrlNow });
+          if (!routeReady) {
+            routeReady = addUrlGuardScript(ctx, { refuseNavigation: isRefusedEgressUrlNow });
+            routeSetupByContext.set(ctx, routeReady);
+          }
+          await routeReady;
         },
         async ({ request, page }, gotoOptions) => {
           if (await isRefusedEgressUrl(request.url, request)) {
@@ -488,17 +686,29 @@ const crawlSitemap = async ({
           }
 
           try {
-            const pathname = new URL(url).pathname;
+            const { pathname } = new URL(url);
             const ext = pathname.split('.').pop();
             if (ext && blackListedFileExtensions.includes(ext)) {
               request.skipNavigation = true;
               request.userData.isNotSupportedDocument = true;
-              return;
             }
           } catch {}
         },
       ],
-      errorHandler: async ({ request }, error) => {
+      errorHandler: async ({ request, response }, error) => {
+        if (checkpointProgressTracker?.failure) {
+          request.noRetry = true;
+          isAbortingScan = true;
+          crawler.autoscaledPool?.abort();
+          return;
+        }
+
+        checkpointProgressTracker?.recordFailure(
+          request.url,
+          response?.status() ?? 0,
+          error.message,
+          request.loadedUrl || request.url,
+        );
         const msg = error?.message || '';
         if (msg.includes('ERR_BLOCKED_BY_CLIENT') || msg.includes('ERR_BLOCKED_BY_RESPONSE')) {
           request.noRetry = true;
@@ -508,9 +718,84 @@ const crawlSitemap = async ({
       requestHandler: async ({ page, request, response, enqueueLinks, session }) => {
         const pageStatusCode = response?.status();
         const pageMessage = response?.statusText() || '';
+        const errorsBeforeRequest = urlsCrawled.error.length;
+        const exclusionsBeforeRequest = urlsCrawled.userExcluded.length;
+        const invalidBeforeRequest = urlsCrawled.invalid.length;
+        const redirectsBeforeRequest = urlsCrawled.notScannedRedirects.length;
+        if (scanDiscovery) scanDiscovery.setPageLinkDiscoveryCompleted(request, false);
+        const enqueueIntelligentLinks = async () => {
+          if (!fromCrawlIntelligentSitemap) {
+            return;
+          }
+
+          try {
+            // Checkpoint-enabled intelligent scans keep discovered pages in a separate queue.
+            // For resume restoring a shared queue could put discovered pages ahead of pending sitemap URLs.
+            const targetQueue = discoveredPageRequestQueue ?? requestQueue;
+
+            const { processedRequests } = await enqueueLinks({
+              selector: `a:not(${disallowedSelectorPatterns})`,
+              strategy,
+              requestQueue: targetQueue,
+              waitForAllRequestsToBeAdded: Boolean(checkpointProgressTracker),
+              transformRequestFunction: req => {
+                try {
+                  req.url = req.url.replace(/(?<=&|\?)utm_.*?(&|$)/gim, '');
+                } catch {}
+
+                if (isDisallowedInRobotsTxt(req.url)) {
+                  recordUserExcluded(urlsCrawled, req.url, 4, req.url, checkpointProgressTracker);
+                  return false;
+                }
+
+                if (isExcludedByOperator(req.url, blacklistedPatterns)) {
+                  recordUserExcluded(urlsCrawled, req.url, 0, req.url, checkpointProgressTracker);
+                  return false;
+                }
+
+                // Keep sitemap URLs out of the separate discovery queue.
+                if (sitemapPageUrls?.has(normUrl(req.url))) {
+                  return false;
+                }
+
+                if (scannedUrlSet?.has(normUrl(req.url))) {
+                  return false;
+                }
+
+                if (isUrlPdf(req.url)) {
+                  req.skipNavigation = true;
+                }
+
+                req.label = req.url;
+                return req;
+              },
+            });
+
+            if (checkpointProgressTracker) {
+              for (const accepted of processedRequests) {
+                if (accepted.wasAlreadyPresent) {
+                  continue;
+                }
+
+                const queued = await targetQueue.getRequest(accepted.requestId);
+
+                if (queued) {
+                  checkpointProgressTracker.discover(queued.url);
+                }
+              }
+            }
+
+            scanDiscovery?.setPageLinkDiscoveryCompleted(request, true);
+          } catch (error) {
+            // Keep unfinished discovery retryable, but never swallow a storage failure.
+            if (checkpointProgressTracker?.failure) {
+              throw error;
+            }
+          }
+        };
         // asgard-0004: refused before navigation (internal/metadata target).
         if (request.userData?.isRefusedEgress) {
-          recordRefusedEgress(request.url, pageStatusCode);
+          recordRefusedEgress(request, pageStatusCode);
           return;
         }
 
@@ -534,12 +819,15 @@ const crawlSitemap = async ({
             const directIp = await getDirectServerAddr(response);
             if (directIp) {
               const kind = classifyServerAddress(directIp);
-              if (kind === 'metadata' || (kind === 'internal' && !entryIsInternal)) refusedHop = directIp;
+              if (kind === 'metadata' || (kind === 'internal' && !entryIsInternal))
+                refusedHop = directIp;
             }
           }
           if (refusedHop) {
-            consoleLogger.warn(`Refusing content from internal address ${refusedHop} (${request.url})`);
-            recordRefusedEgress(request.url, pageStatusCode);
+            consoleLogger.warn(
+              `Refusing content from internal address ${refusedHop} (${request.url})`,
+            );
+            recordRefusedEgress(request, pageStatusCode);
             return;
           }
         }
@@ -559,7 +847,13 @@ const crawlSitemap = async ({
             metadata: STATUS_CODE_METADATA[1],
             httpStatusCode: 1,
           });
-
+          checkpointProgressTracker?.recordExclusion(
+            request.url,
+            pageStatusCode ?? 0,
+            STATUS_CODE_METADATA[1],
+            request.url,
+          );
+          recordCheckpointOutcome(request);
           return;
         }
 
@@ -573,11 +867,13 @@ const crawlSitemap = async ({
           }
 
           // Cross-phase dedup for intelligent scans: skip URLs already scanned by a
-          // previous phase (shared urlsCrawled). Standalone sitemap scans have
-          // scannedUrlSet === null and fall through unchanged. Placed after
+          // previous phase or a restored checkpoint. Ordinary standalone scans
+          // have scannedUrlSet === null and fall through unchanged. Placed after
           // waitForPageLoaded so every loaded page still stabilizes the browser
           // context before we return.
           if (scannedUrlSet?.has(normUrl(request.url))) {
+            if (checkpointProgressTracker && pageStatusCode !== undefined && pageStatusCode < 400)
+              await enqueueIntelligentLinks();
             return;
           }
 
@@ -604,7 +900,9 @@ const crawlSitemap = async ({
             scanDuration > 0 && Date.now() - crawlStartTime > scanDuration * 1000;
 
           if (hasExceededDuration) {
-            consoleLogger.info(`Crawl duration of ${scanDuration}s exceeded. Aborting sitemap crawl.`);
+            consoleLogger.info(
+              `Crawl duration of ${scanDuration}s exceeded. Aborting sitemap crawl.`,
+            );
             durationExceeded = true;
             isAbortingScan = true;
             crawler.autoscaledPool.abort();
@@ -673,6 +971,7 @@ const crawlSitemap = async ({
                 `Aborting crawl: consecutive HTTP failures threshold reached (site may be rate-limiting). Successfully scanned ${urlsCrawled.scanned.length} pages.`,
               );
               isAbortingScan = true;
+              stopReason = SitemapCrawlStopReasons.FailureThreshold;
               crawler.autoscaledPool?.abort();
             }
             // Retry once (at the back of the queue, after concurrency has
@@ -740,8 +1039,11 @@ const crawlSitemap = async ({
               return;
             }
 
-            // This logic is different from crawlDomain, as it also checks if the pae is redirected before checking if it is excluded using exclusions.txt
-            if (isExcludedByOperator(actualUrl) || isExcludedByOperator(request.url)) {
+            // Recheck both the queued URL and its final destination after navigation.
+            if (
+              isExcludedByOperator(actualUrl, blacklistedPatterns) ||
+              isExcludedByOperator(request.url, blacklistedPatterns)
+            ) {
               urlsCrawled.userExcluded.push({
                 url: request.url,
                 pageTitle: request.url,
@@ -810,13 +1112,20 @@ const crawlSitemap = async ({
               if (!movedTo || movedTo === actualUrl || !(await isRefusedEgressUrlNow(movedTo))) {
                 return false;
               }
-              consoleLogger.warn(`Refusing content from internal address ${movedTo} (${request.url})`);
-              recordRefusedEgress(request.url, pageStatusCode);
+              consoleLogger.warn(
+                `Refusing content from internal address ${movedTo} (${request.url})`,
+              );
+              recordRefusedEgress(request, pageStatusCode);
               return true;
             };
             if (await refuseMovedPage(page.url())) return;
 
-            await capturePageData(page, actualUrl, randomToken);
+            const pageCapture = await capturePageData(
+              page,
+              actualUrl,
+              randomToken,
+              checkpointProgressTracker?.temporaryScanStateDirectory,
+            );
 
             // Detect JS redirects that fire during/after axe scan.
             // Listen for navigation, then give a brief window for pending redirects to complete.
@@ -833,7 +1142,11 @@ const crawlSitemap = async ({
 
               const postScanUrl = navigatedToUrl || page.url();
               if (await refuseMovedPage(postScanUrl)) return;
-              if (postScanUrl && postScanUrl !== 'about:blank' && !isFollowStrategy(postScanUrl, request.url, redirectStrategy)) {
+              if (
+                postScanUrl &&
+                postScanUrl !== 'about:blank' &&
+                !isFollowStrategy(postScanUrl, request.url, redirectStrategy)
+              ) {
                 urlsCrawled.notScannedRedirects.push({
                   fromUrl: request.url,
                   toUrl: postScanUrl,
@@ -857,7 +1170,36 @@ const crawlSitemap = async ({
               // Page/context was destroyed during navigation — handled by outer catch
             }
 
-            if (rateController.claimSlot()) {
+            const normalizedRequestUrl = normUrl(request.url);
+            let pageSaveOutcome: PageSaveOutcome;
+
+            if (checkpointProgressTracker) {
+              const urlDeduplicationKeys: [string] = [normalizedRequestUrl];
+              const isPageAlreadyScanned = () => scannedUrlSet.has(normalizedRequestUrl);
+
+              const saveFindingsAndMarkScanned = async () => {
+                const savedFindings = await checkpointProgressTracker.saveFindings(
+                  request.url,
+                  actualUrl,
+                  pageStatusCode ?? 0,
+                  results,
+                  randomToken,
+                  pageCapture,
+                );
+                checkpointProgressTracker.markScanned(savedFindings);
+                scannedUrlSet.add(normalizedRequestUrl);
+              };
+
+              pageSaveOutcome = await rateController.saveCheckpointPageFindings(
+                urlDeduplicationKeys,
+                isPageAlreadyScanned,
+                saveFindingsAndMarkScanned,
+              );
+            } else {
+              pageSaveOutcome = rateController.claimSlot() ? 'saved' : 'full';
+            }
+
+            if (pageSaveOutcome === 'saved') {
               guiInfoLog(guiInfoStatusTypes.SCANNED, {
                 statusCode: pageStatusCode,
                 message: pageMessage,
@@ -870,9 +1212,11 @@ const crawlSitemap = async ({
                 pageTitle: results.pageTitle,
                 actualUrl, // i.e. actualUrl
               });
-              scannedUrlSet?.add(normUrl(request.url));
+              if (!checkpointProgressTracker) scannedUrlSet?.add(normalizedRequestUrl);
               rateController.onSuccess(crawler.autoscaledPool);
               lastSuccessTime = Date.now();
+              // Intelligent link discovery can continue while the pool drains.
+              recordCheckpointOutcome(request);
               if (rateController.isLimitReached()) {
                 isAbortingScan = true;
                 crawler.autoscaledPool.abort();
@@ -886,45 +1230,12 @@ const crawlSitemap = async ({
               results.url = request.url;
               results.actualUrl = actualUrl;
 
-              await dataset.pushData(results);
-
-              // Discover <a> links from this page for the intelligent sitemap flow.
-              // This eliminates the need for a separate crawlDomain supplement phase
-              // that would re-visit all these pages just to extract links.
-              if (fromCrawlIntelligentSitemap) {
-                try {
-                  await enqueueLinks({
-                    selector: `a:not(${disallowedSelectorPatterns})`,
-                    strategy,
-                    requestQueue,
-                    transformRequestFunction: (req) => {
-                      try {
-                        req.url = req.url.replace(/(?<=&|\?)utm_.*?(&|$)/gim, '');
-                      } catch {}
-                      if (isDisallowedInRobotsTxt(req.url)) {
-                        recordUserExcluded(urlsCrawled, req.url, 4);
-                        return null;
-                      }
-                      if (isExcludedByOperator(req.url)) {
-                        recordUserExcluded(urlsCrawled, req.url, 0);
-                        return null;
-                      }
-                      // Drop URLs already scanned in this or a previous phase —
-                      // no point enqueuing them at all.
-                      if (scannedUrlSet?.has(normUrl(req.url))) {
-                        return null;
-                      }
-                      if (isUrlPdf(req.url)) {
-                        req.skipNavigation = true;
-                      }
-                      req.label = req.url;
-                      return req;
-                    },
-                  });
-                } catch {
-                  // Best-effort link discovery; don't fail the scan
-                }
+              if (!checkpointProgressTracker) {
+                await dataset.pushData(results);
               }
+
+              // Intelligent scans retain accepted child URLs before acknowledging the parent.
+              await enqueueIntelligentLinks();
             }
           } else {
             guiInfoLog(guiInfoStatusTypes.SKIPPED, {
@@ -969,6 +1280,11 @@ const crawlSitemap = async ({
             }
           }
         } catch (e) {
+          if (checkpointProgressTracker?.failure) {
+            isAbortingScan = true;
+            crawler.autoscaledPool?.abort();
+            throw e;
+          }
           // Rethrow so Crawlee retries (up to maxRequestRetries) and, once
           // retries are exhausted, failedRequestHandler records the URL as an
           // error. Swallowing here made the request look successful, so the URL
@@ -980,6 +1296,52 @@ const crawlSitemap = async ({
           if (!isAbortingScan && !alreadyScanned) {
             throw e;
           }
+        } finally {
+          if (checkpointProgressTracker && !checkpointProgressTracker.failure) {
+            const pageFailure =
+              urlsCrawled.error.slice(errorsBeforeRequest).find(item => item.url === request.url) ??
+              urlsCrawled.invalid
+                .slice(invalidBeforeRequest)
+                .find(item => item.url === request.url);
+            const excluded = urlsCrawled.userExcluded
+              .slice(exclusionsBeforeRequest)
+              .find(item => item.url === request.url);
+            const redirected = urlsCrawled.notScannedRedirects
+              .slice(redirectsBeforeRequest)
+              .find(item => item.fromUrl === request.url);
+
+            if (pageStatusCode !== undefined && pageStatusCode >= 400) {
+              checkpointProgressTracker.recordFailure(
+                request.url,
+                pageStatusCode,
+                pageMessage || `HTTP ${pageStatusCode}`,
+                request.loadedUrl || request.url,
+              );
+            } else if (pageFailure) {
+              checkpointProgressTracker.recordFailure(
+                request.url,
+                pageStatusCode ?? 0,
+                pageFailure.metadata || 'Accessibility scan failed',
+                pageFailure.actualUrl,
+              );
+            } else if (excluded || redirected) {
+              checkpointProgressTracker.recordExclusion(
+                request.url,
+                pageStatusCode ?? 0,
+                excluded?.metadata || 'Redirect target already scanned',
+                excluded?.actualUrl || redirected?.toUrl || request.url,
+              );
+            }
+
+            if (
+              !fromCrawlIntelligentSitemap &&
+              checkpointProgressTracker.getPage(request.url)?.status === 'scanned'
+            ) {
+              scanDiscovery?.setPageLinkDiscoveryCompleted(request, true);
+            }
+
+            recordCheckpointOutcome(request);
+          }
         }
       },
       failedRequestHandler: async ({ request, response, error }) => {
@@ -987,15 +1349,30 @@ const crawlSitemap = async ({
         const pageMessage =
           (error instanceof Error ? error.message : typeof error === 'string' ? error : '') ||
           request.errorMessages?.join('; ') ||
-          response?.statusText() || '';
+          response?.statusText() ||
+          '';
         if (isAbortingScan) {
           return;
         }
 
+        if (checkpointProgressTracker?.failure) {
+          isAbortingScan = true;
+          await crawler.autoscaledPool?.abort();
+          return;
+        }
+
+        checkpointProgressTracker?.recordFailure(
+          request.url,
+          pageStatusCode ?? 0,
+          pageMessage,
+          request.loadedUrl || request.url,
+        );
+        recordCheckpointOutcome(request);
+
         // Handle download-triggered navigation errors: Playwright throws
         // "Download is starting" when page.goto() hits a file download URL.
-        const isDownloadError = request.errorMessages?.some(
-          (msg: string) => msg.includes('Download is starting'),
+        const isDownloadError = request.errorMessages?.some((msg: string) =>
+          msg.includes('Download is starting'),
         );
         if (isDownloadError) {
           if (isScanPdfs) {
@@ -1015,13 +1392,7 @@ const crawlSitemap = async ({
               numScanned: urlsCrawled.scanned.length,
               urlScanned: request.url,
             });
-            urlsCrawled.userExcluded.push({
-              url: request.url,
-              pageTitle: request.url,
-              actualUrl: request.url,
-              metadata: STATUS_CODE_METADATA[1],
-              httpStatusCode: 1,
-            });
+            recordUserExcluded(urlsCrawled, request.url, 1, request.url, checkpointProgressTracker);
           }
           return;
         }
@@ -1054,6 +1425,7 @@ const crawlSitemap = async ({
             `Aborting crawl: consecutive HTTP failures threshold reached (site may be rate-limiting). Successfully scanned ${urlsCrawled.scanned.length} pages.`,
           );
           isAbortingScan = true;
+          stopReason = SitemapCrawlStopReasons.FailureThreshold;
           crawler.autoscaledPool?.abort();
           return;
         }
@@ -1064,17 +1436,24 @@ const crawlSitemap = async ({
             `Aborting crawl: no successful scan in ${Math.round(timeSinceLastSuccess / 1000)}s. Generating partial report with ${urlsCrawled.scanned.length} pages.`,
           );
           isAbortingScan = true;
+          stopReason = SitemapCrawlStopReasons.IdleTimeout;
           crawler.autoscaledPool?.abort();
           return;
         }
 
-        const isSafeBrowsingBlock = !!process.env.GOOGLE_SAFE_BROWSING &&
-          request.errorMessages?.some((msg: string) =>
-            msg.includes('ERR_BLOCKED_BY_CLIENT') ||
-            msg.includes('ERR_BLOCKED_BY_RESPONSE'),
+        const isSafeBrowsingBlock =
+          !!process.env.GOOGLE_SAFE_BROWSING &&
+          request.errorMessages?.some(
+            (msg: string) =>
+              msg.includes('ERR_BLOCKED_BY_CLIENT') || msg.includes('ERR_BLOCKED_BY_RESPONSE'),
           );
 
         if (isSafeBrowsingBlock) {
+          checkpointProgressTracker?.recordExclusion(
+            request.url,
+            pageStatusCode ?? 0,
+            STATUS_CODE_METADATA[3],
+          );
           guiInfoLog(guiInfoStatusTypes.SKIPPED, {
             statusCode: pageStatusCode,
             message: pageMessage,
@@ -1120,6 +1499,7 @@ const crawlSitemap = async ({
             `Aborting sitemap crawl: ${urlsCrawled.error.length} failed pages with 0 successful scans.`,
           );
           isAbortingScan = true;
+          stopReason = SitemapCrawlStopReasons.FailureThreshold;
           crawler.autoscaledPool?.abort();
         }
       },
@@ -1150,6 +1530,7 @@ const crawlSitemap = async ({
         `Aborting crawl: no successful scan in ${Math.round(timeSinceLastSuccess / 1000)}s. Generating partial report with ${urlsCrawled.scanned.length} pages.`,
       );
       isAbortingScan = true;
+      stopReason = SitemapCrawlStopReasons.IdleTimeout;
       crawler.autoscaledPool?.abort();
     }
   }, 30_000);
@@ -1158,9 +1539,15 @@ const crawlSitemap = async ({
   // arrives during crawler.run() can abort the autoscaledPool. Without this,
   // the container's SIGKILL lands mid-write and produces a corrupted results.zip.
   registerCrawler(crawler);
-  const stopEnforcer = startConcurrencyEnforcer('sitemap', () => crawler.autoscaledPool, rateController);
+  const stopEnforcer = startConcurrencyEnforcer(
+    'sitemap',
+    () => crawler.autoscaledPool,
+    rateController,
+  );
   try {
-    await crawler.run();
+    if (!checkpointProgressTracker || remainingBudget > 0) {
+      await crawler.run();
+    }
   } finally {
     stopEnforcer();
     // Always unregister and clear the idle watchdog, even if crawler.run()
@@ -1168,6 +1555,10 @@ const crawlSitemap = async ({
     // interval could keep firing after the crawler has exited.
     unregisterCrawler(crawler);
     clearInterval(idleCheckInterval);
+    await scanCheckpoint?.waitForPublication();
+    if (fromCrawlIntelligentSitemap && scanCheckpoint && crawler.autoscaledPool) {
+      await scanCheckpoint.waitForIdle(crawler.autoscaledPool);
+    }
   }
   // If we got here because of SIGTERM/SIGINT (not a natural finish), route
   // into the same partial-report finalization path that idle-abort and
@@ -1176,7 +1567,14 @@ const crawlSitemap = async ({
     isAbortingScan = true;
   }
 
-  await requestList.isFinished();
+  await requestList?.isFinished();
+  if (scanCheckpoint) {
+    if (!fromCrawlIntelligentSitemap) {
+      await scanCheckpoint.finish(crawler.autoscaledPool);
+    }
+  } else if (scanDiscovery) {
+    await scanDiscovery.saveState();
+  }
 
   if (pdfDownloads.length > 0) {
     // wait for pdf downloads to complete
@@ -1209,7 +1607,18 @@ const crawlSitemap = async ({
     console.log(`Crawl ended after ${elapsed}s (limit: ${scanDuration}s).`);
   }
 
-  return { urlsCrawled, durationExceeded };
+  // These limits take priority if another handler also stopped the crawl.
+  if (checkpointProgressTracker?.failure || scanCheckpoint?.failure) {
+    stopReason = SitemapCrawlStopReasons.CheckpointFailure;
+  } else if (isShutdownRequested()) {
+    stopReason = SitemapCrawlStopReasons.Shutdown;
+  } else if (durationExceeded) {
+    stopReason = SitemapCrawlStopReasons.DurationLimit;
+  } else if (rateController.isLimitReached()) {
+    stopReason = SitemapCrawlStopReasons.PageLimit;
+  }
+
+  return { urlsCrawled, durationExceeded, stopReason };
 };
 
 export default crawlSitemap;

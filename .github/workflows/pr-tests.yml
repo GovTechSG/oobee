@@ -37,18 +37,21 @@ jobs:
       OOBEE_DISABLE_TELEMETRY: '1'
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ inputs.ref }}
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version: '24'
           cache: 'npm'
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Verify built-in SQLite persistence
+        run: npm run verify:sqlite
 
       - name: Build
         run: npm run build
@@ -63,14 +66,14 @@ jobs:
       OOBEE_DISABLE_TELEMETRY: '1'
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ inputs.ref }}
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version: '24'
           cache: 'npm'
 
       - name: Install dependencies
@@ -84,3 +87,68 @@ jobs:
 
       - name: Run e2e tests
         run: npm run test:e2e
+
+  resume-browser-tests:
+    name: Resume Browser Tests (${{ matrix.suite }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        suite:
+          - resumeQueueOrder
+          - resumeSitemap
+          - resumeIntelligent
+          - resumeRetries
+    env:
+      OOBEE_DISABLE_TELEMETRY: '1'
+      OOBEE_RESUME_TEST_BROWSER: chromium
+      OOBEE_RESUME_TEST_SCREENSHOTS: '1'
+      OOBEE_RESUME_TEST_PAGE_CAPTURES: '1'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright Browsers (Chromium)
+        run: npx playwright install --with-deps chromium
+
+      - name: Build
+        run: npm run build
+
+      - name: Configure and verify Chromium sandbox
+        run: |
+          # Allow Chromium's sandbox namespaces on this disposable Ubuntu runner.
+          if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          node --input-type=module <<'NODE'
+          import { chromium } from 'playwright';
+          const browser = await chromium.launch({ channel: 'chromium', headless: true, chromiumSandbox: true });
+          await browser.close();
+          console.log('Sandboxed Chromium started successfully.');
+          NODE
+
+      - name: Run resume browser suite
+        env:
+          OOBEE_RESUME_TEST_DIR: ${{ runner.temp }}/${{ matrix.suite }}
+        run: node --use-system-ca --test tests/${{ matrix.suite }}.browser.test.mjs
+
+      - name: Upload failure logs and reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resume-browser-${{ matrix.suite }}
+          path: ${{ runner.temp }}/${{ matrix.suite }}*
+          if-no-files-found: ignore
+          retention-days: 7

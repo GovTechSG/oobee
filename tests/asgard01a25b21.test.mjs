@@ -28,11 +28,11 @@ describe('01a25b21-asgard-0002: crawlSitemap uses the shared URL guard', () => {
 describe('01a25b21-asgard-0003: the duration cap covers click-discovery passes', () => {
   test('click-pass requests check the duration and each pass has its own deadline timer', () => {
     const src = readDist('crawlDomain.js');
-    const clickReq = src.slice(src.indexOf("startsWith('__clickpass__')"));
+    assert.match(src, /const CLICK_PASS_LABEL_PREFIX = '__clickpass__'/);
+    const clickReq = src.slice(src.indexOf('if (request.label?.startsWith(CLICK_PASS_LABEL_PREFIX))'));
     assert.match(clickReq.slice(0, 700), /scanDuration > 0 && Date\.now\(\) - crawlStartTime > scanDuration \* 1000/);
     assert.match(src, /clickPassDeadlineTimer/);
     assert.match(src, /clearTimeout\(clickPassDeadlineTimer\)/);
     assert.match(src, /if \(durationExceeded\)\s*break;/);
   });
 });
-

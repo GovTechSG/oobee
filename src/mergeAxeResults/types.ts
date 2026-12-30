@@ -1,3 +1,19 @@
+import type { CheckpointScanAttempt } from '../resume/checkpointScanAttemptHistory.js';
+
+export type ScanHistoryDetails = {
+  attempts: Pick<CheckpointScanAttempt, 'attemptNumber' | 'pageOutcomes'>[];
+};
+
+export type ScanHistorySummary = {
+  attempts: (Omit<CheckpointScanAttempt, 'pageOutcomes'> & {
+    wcagScore: { passed: number; total: number } | null;
+    newWcagMustFix: string[];
+    newWcagGoodToFix: string[];
+    newWcagNeedsReview: string[];
+    newWcagPassedChecks: string[];
+  })[];
+};
+
 export type ItemsInfo = {
   html: string;
   message: string;
@@ -61,6 +77,8 @@ export type AllIssues = {
   siteName: string;
   startTime: Date;
   endTime: Date;
+  activeScanDurationMs?: number;
+  resumeScanHistory?: ScanHistorySummary;
   urlScanned: string;
   scanType: string;
   deviceChosen: string;
