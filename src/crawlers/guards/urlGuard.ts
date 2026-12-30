@@ -87,7 +87,7 @@ export function addUrlGuardScript(context, opts = {}) {
   // Guards every frame — not just the main frame — because a scripted <iframe>
   // pointed at `javascript:`, `data:`, or `file://` can be used to exfiltrate
   // credentials attached to the parent context.
-  context
+  const navigationRouteReady: Promise<void> = context
     .route('**/*', async (route, request) => {
       try {
         if (!request.isNavigationRequest()) {
@@ -126,10 +126,10 @@ export function addUrlGuardScript(context, opts = {}) {
       } catch {
         try { await route.abort('blockedbyclient'); } catch { /* route already resolved */ }
       }
-    })
-    .catch(() => {
-      // context may have closed before route setup; safe to ignore
     });
+  // Some callers install guards without waiting and may close the context
+  // during setup. Awaiting callers still receive the original rejection.
+  navigationRouteReady.catch(() => {});
 
   // WebSockets never reach context.route, so apply the sub-resource policy here.
   if (isRefusedSubresource && typeof context.routeWebSocket === 'function') {
@@ -464,6 +464,7 @@ export function addUrlGuardScript(context, opts = {}) {
   // Guard existing and future pages
   for (const page of context.pages()) attachGuardsToPage(page);
   context.on('page', attachGuardsToPage);
+  return navigationRouteReady;
 }
 
 export default addUrlGuardScript;

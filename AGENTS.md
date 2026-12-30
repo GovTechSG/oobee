@@ -203,6 +203,9 @@ report tools. Update these references when behaviour or source paths change.
 - Preserve ordinary scanner routing. Saved scheduling order does not guarantee
   completion order under concurrency; do not introduce homepage priority or sorting.
   Discovery reads current links and cannot reconstruct disappeared, undiscovered URLs.
+- Website and sitemap pre-navigation hooks must await the shared URL guard's
+  HTTP route registration for each browser context, including concurrent pages.
+  Starting navigation during setup can lose the document response in Chromium.
 - For tracked navigation, capture main-document HTTP responses when navigation
   returns none. Without either response source, retain an unknown failure rather
   than accept the DOM as success. Remove listeners after navigation or page close.

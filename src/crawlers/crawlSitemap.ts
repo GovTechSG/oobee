@@ -449,7 +449,7 @@ const crawlSitemap = async ({
   // would let a host that rebound to an internal address pass.
   const isRefusedEgressUrlNow = async (target: string): Promise<boolean> =>
     isRefusedHostKind(await classifyUrlHost(target), entryIsInternal);
-  const egressGuardedContexts = new WeakSet<object>();
+  const routeSetupByContext = new WeakMap<object, Promise<void>>();
   const recordRefusedEgress = (request: Request, statusCode?: number) => {
     const requestUrl = request.url;
     guiInfoLog(guiInfoStatusTypes.SKIPPED, {
@@ -649,13 +649,16 @@ const crawlSitemap = async ({
         // browser requests them.
         async ({ page }) => {
           const ctx = page.context();
-          if (egressGuardedContexts.has(ctx)) return;
-          egressGuardedContexts.add(ctx);
+          let routeReady = routeSetupByContext.get(ctx);
           // Shared guard (01a25b21-asgard-0002): same egress policy as the other
           // crawlers, and in PAC mode it also follows and checks redirect hops of
           // sub-resources and frames. No fallbackUrl: the sitemap URL is not a page
           // to restore, so a refused landing goes to about:blank.
-          addUrlGuardScript(ctx, { refuseNavigation: isRefusedEgressUrlNow });
+          if (!routeReady) {
+            routeReady = addUrlGuardScript(ctx, { refuseNavigation: isRefusedEgressUrlNow });
+            routeSetupByContext.set(ctx, routeReady);
+          }
+          await routeReady;
         },
         async ({ request, page }, gotoOptions) => {
           if (await isRefusedEgressUrl(request.url, request)) {

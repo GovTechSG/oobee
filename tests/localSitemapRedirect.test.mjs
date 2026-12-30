@@ -22,6 +22,7 @@ const worker = `
   import { Minimatch } from 'minimatch';
   const config = JSON.parse(process.env.OOBEE_REDIRECT_CASE);
   let suppressedNavigationResponses = 0;
+  const routeReadyAtNavigation = [];
   let checkpointPauseRequested = false;
   let injectedPeriodicFailures = 0;
   const navigationVisits = [];
@@ -108,6 +109,23 @@ const worker = `
         });
         return route.abort();
       });
+      if (config.slowRouteSetup) {
+        // Keep the fixture route active while the crawler installs its own guard.
+        const registerRoute = context.route.bind(context);
+        let routeReady = false;
+        context.route = async (...args) => {
+          await new Promise(resolve => setTimeout(resolve, 150));
+          await registerRoute(...args);
+          routeReady = true;
+        };
+        context.on('page', page => {
+          const goto = page.goto.bind(page);
+          page.goto = (url, options) => {
+            if (url === config.url) routeReadyAtNavigation.push(routeReady);
+            return goto(url, options);
+          };
+        });
+      }
       return context;
     };
   }
@@ -254,6 +272,7 @@ const worker = `
     ...urlsCrawled,
     ...(config.intelligentStop && { navigationVisits }),
     ...(config.missingNavigationResponse && { suppressedNavigationResponses }),
+    ...(config.slowRouteSetup && { routeReadyAtNavigation }),
     ...(config.failFirstPeriodicCheckpoint && { injectedPeriodicFailures }),
     ...(checkpointProgressTracker && { progress: checkpointProgressTracker.getPages() }),
     ...(scanDiscovery && { discovery: JSON.parse(fs.readFileSync(scanDiscovery.statePath, 'utf8')) }),
@@ -549,6 +568,19 @@ test('website resume accepts a successful URL only once when restored retry reco
   assert.equal(result.scanned.length, 1, 'Duplicate requests must not claim two successful-page slots');
   assert.equal(result.scanned[0].url, proxy);
 });
+
+for (const scanner of ['website', 'sitemap']) {
+  test(`tracked ${scanner} waits for route setup before the first navigation`, async () => {
+    const result = await crawl({
+      url: proxy, domain: scanner === 'website', remote: scanner === 'sitemap',
+      trackProgress: true, slowRouteSetup: true,
+      routes: { [proxy]: page('Entry page') },
+    });
+    assert.deepEqual(result.routeReadyAtNavigation, [true]);
+    assert.equal(result.progress[0].status, 'scanned');
+    assert.equal(result.progress[0].http_status, 200);
+  });
+}
 
 test('website progress uses the observed document response when navigation returns no response', async () => {
   const result = await crawl({

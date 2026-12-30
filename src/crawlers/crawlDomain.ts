@@ -776,12 +776,17 @@ const crawlDomain = async ({
         // filter below by catching in-page navigations (window.open,
         // form submissions, redirects) that would otherwise bypass the check.
         (() => {
-          const guardedContexts = new WeakSet<BrowserContext>();
+          const routeSetupByContext = new WeakMap<BrowserContext, Promise<void>>();
           return async ({ page }: PlaywrightCrawlingContext) => {
             const ctx = page.context();
-            if (guardedContexts.has(ctx)) return;
-            guardedContexts.add(ctx);
-            addUrlGuardScript(ctx, { fallbackUrl: url, refuseNavigation: isRefusedEgressUrlNow });
+            // Every page must wait for interception before navigating, including
+            // concurrent pages sharing a context that's still being configured.
+            let routeReady = routeSetupByContext.get(ctx);
+            if (!routeReady) {
+              routeReady = addUrlGuardScript(ctx, { fallbackUrl: url, refuseNavigation: isRefusedEgressUrlNow });
+              routeSetupByContext.set(ctx, routeReady);
+            }
+            await routeReady;
           };
         })(),
         async ({ request }) => {
